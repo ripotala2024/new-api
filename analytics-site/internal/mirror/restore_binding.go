@@ -157,7 +157,7 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
  // handoff rescans a bounded overlap rather than resetting to today's date.
  next:=m;seq:=time.Now().UnixNano();if seq<=m.Sequence{seq=m.Sequence+1}
  next.Sequence=seq;next.ID=newID(seq);next.Parent=original.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
- if trustedUntil!=0{next.RestoreFloorSequence=seq}
+ if trustedUntil!=0{next.RestoreFloorSequence=seq;next.RestoreTrustedUntil=trustedUntil}
  from:=m.DataAsOf-int64(overlap);if from<m.CoverageStart{from=m.CoverageStart}
  for _,kind:=range kinds{
   p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}

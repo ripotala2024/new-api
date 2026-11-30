@@ -33,7 +33,7 @@ func TestPGMaintenanceAssessment(t *testing.T) {
   {"死元组正常但可见页未知", `{"estimated_rows":10000,"dead_rows":0,"modified_since_analyze":0,"request_id_exists":true,"request_id_stats":true}`, "unknown","not_needed","PG_MAINTENANCE_ASSESSMENT_UNAVAILABLE",nil},
   {"可见页正好90", `{"estimated_rows":10000,"dead_rows":0,"visible_pct":90,"modified_since_analyze":0,"request_id_exists":true,"request_id_stats":true}`, "not_needed","not_needed","PG_MAINTENANCE_NOT_NEEDED",nil},
 		{"统计不可见时拒绝执行", `{"estimated_rows":10000,"dead_rows":null,"request_id_exists":true,"request_id_stats":null}`, "unknown", "unknown", "PG_MAINTENANCE_ASSESSMENT_UNAVAILABLE", nil},
-		{"有一项无需执行时拒绝组合操作", `{"estimated_rows":10000,"dead_rows":5,"request_id_exists":true,"request_id_stats":false}`, "not_needed", "recommended", "PG_MAINTENANCE_NOT_NEEDED", nil},
+		{"有一项无需执行时拒绝组合操作", `{"estimated_rows":10000,"dead_rows":5,"visible_pct":95,"request_id_exists":true,"request_id_stats":false}`, "not_needed", "recommended", "PG_MAINTENANCE_NOT_NEEDED", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			advice := assessPGMaintenance(pgHealthSection{OK: true, Data: json.RawMessage(tc.logs)}, settings, now, tc.previous)

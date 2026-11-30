@@ -74,3 +74,27 @@ func TestCountSlicePrioritizesQueuedReaderAndCancellation(t *testing.T){
  canceled,stop:=context.WithCancel(ctx);stop()
  if e:=store.acquireCountSlice(canceled);e!=context.Canceled||len(store.gate)!=0{t.Fatal("canceled count took slot",e)}
 }
+
+func TestLogCountDayLoaderReusesUnchangedHistory(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),60*time.Second);defer cancel()
+ start:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ store,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{{ID:1,CreatedAt:start+1,Type:2,Username:"alice"},{ID:2,CreatedAt:start+86401,Type:2,Username:"alice"},{ID:3,CreatedAt:start+86402,Type:2,Username:"bob"}}
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,start+86410,nil);if e!=nil{t.Fatal(e)}
+ q:=Query{SnapshotID:m.ID,Category:"common",Start:start,End:m.DataAsOf,Filters:map[string]string{"username":"alice"}}
+ cache:=map[string]int64{};keys:=&ResultCache{prefix:"fixture:"}
+ scans:=0
+ run:=func(m Manifest,q Query)(int64,error){return store.countLogsWithDays(ctx,m,q,func(work context.Context,daily Query,compute func(context.Context)(int64,error))(int64,error){
+  key:=keys.key(adminCacheQuery(m,daily,logDayCountShape),logDayCountShape)
+  if n,ok:=cache[key];ok{return n,nil}
+  scans++;n,e:=compute(work);if e==nil&&daily.End-daily.Start==86400{cache[key]=n};return n,e
+ })}
+ n,e:=run(m,q);if e!=nil||n!=2||scans!=2{t.Fatalf("first=%d scans=%d err=%v",n,scans,e)}
+ row:=Row{ID:4,CreatedAt:start+86415,Type:2,Username:"alice"}
+ if e=row.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e:=store.Apply(ctx,map[string][]Row{"common":{row}},nil,start+86420,nil);if e!=nil{t.Fatal(e)}
+ q.SnapshotID=next.ID;q.End=next.DataAsOf
+ n,e=run(next,q);if e!=nil||n!=3||scans!=3{t.Fatalf("second=%d scans=%d err=%v",n,scans,e)}
+ want,e:=store.CountLogs(ctx,next,q);if e!=nil||want!=n{t.Fatalf("reference=%d cached=%d err=%v",want,n,e)}
+}

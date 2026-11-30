@@ -20,10 +20,11 @@ type SnapshotInfo struct{
  RowsPhysical int64 `json:"physical_rows"`
  Progress map[string]Progress `json:"progress"`
  RuleVersion string `json:"rule_version"`
+ RestoreTrustedUntil int64 `json:"restore_trusted_until,omitempty"`
 }
 func Info(m Manifest)SnapshotInfo{
  var rows int64;for _,f:=range m.Files{k,_,ok:=pathKindDay(f.Path);if ok&&kindValid(k){rows+=f.Rows}}
- return SnapshotInfo{m.ID,m.Parent,m.DataAsOf,m.GeneratedAt,m.CoverageStart,len(m.Files),rows,copyProgress(m.Progress),m.RuleVersion}
+ return SnapshotInfo{m.ID,m.Parent,m.DataAsOf,m.GeneratedAt,m.CoverageStart,len(m.Files),rows,copyProgress(m.Progress),m.RuleVersion,m.RestoreTrustedUntil}
 }
 func(s *Store) Snapshots()[]SnapshotInfo{
  s.mu.RLock();defer s.mu.RUnlock();result:=[]SnapshotInfo{}

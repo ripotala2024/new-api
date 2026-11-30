@@ -163,8 +163,8 @@ func(s *Server) countLogsCachedDays(ctx context.Context,m Manifest,q Query)(int6
   if daily.End-daily.Start==86400&&day(daily.Start)==day(daily.End-1){
    // Reuse only exact daily counts, not physical Parquet row totals.
    if raw,ok,_:=s.cache.getCached(work,cacheQuery,logDayCountShape);ok{
-    var n int64
-    if json.Unmarshal(raw,&n)==nil&&n>=0{return n,nil}
+    var n *int64
+    if json.Unmarshal(raw,&n)==nil&&n!=nil&&*n>=0{return *n,nil}
    }
   }
   // Do not cache unfinished or failed slices. The ordinary cache fallback

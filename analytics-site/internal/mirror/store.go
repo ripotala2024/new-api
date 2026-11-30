@@ -31,6 +31,7 @@ type Manifest struct{
 	Progress map[string]Progress `json:"progress"`
 	Bulk *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
  RestoreFloorSequence int64 `json:"restore_floor_sequence,omitempty"`
+ RestoreTrustedUntil int64 `json:"restore_trusted_until,omitempty"`
 }
 
 // Store owns one Go writer and serialized DuckDB heavy jobs. Active and recently
@@ -237,7 +238,7 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil}
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
