@@ -148,3 +148,18 @@ func TestForegroundDoesNotCancelMaintenance(t *testing.T){
  j.Cancel(admin.ID)
  awaitJob(t,j,admin.ID,func(v QueryJob)bool{return v.State=="canceled"})
 }
+
+func TestCommittedConsistencyRepairLateCancelReportsSuccess(t *testing.T){
+ j:=NewQueryJobs()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ committed:=make(chan struct{})
+ job,e:=j.Start(ctx,"repair","data-consistency-repair","old",time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  close(committed);<-ctx.Done()
+  return json.RawMessage(`{"snapshot_id":"new"}`),nil
+ })
+ if e!=nil{t.Fatal(e)}
+ select{case <-committed:case <-ctx.Done():t.Fatal(ctx.Err())}
+ j.Cancel(job.ID)
+ got:=awaitJob(t,j,job.ID,func(v QueryJob)bool{return !jobActive(v.State)})
+ if got.State!="success"||string(got.Result)!=`{"snapshot_id":"new"}`{t.Fatalf("lost committed repair result: %+v",got)}
+}

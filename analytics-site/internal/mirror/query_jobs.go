@@ -192,7 +192,10 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
    j.mu.Lock();defer j.mu.Unlock()
    v.view.Finished=time.Now().Unix()
    if v.waiters!=nil{clear(v.waiters);v.view.Waiters=0}
-   if err==nil&&ctx.Err()!=nil{err=ctx.Err()}
+   // A repair only returns a nonempty success receipt AFTER CURRENT has
+   // committed. A late cancellation must not describe committed data as undone.
+   committedRepair:=op=="data-consistency-repair"&&err==nil&&len(result)>0
+   if err==nil&&ctx.Err()!=nil&&!committedRepair{err=ctx.Err()}
    if err!=nil{
     if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err)};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T)",op,snapshot,v.view.Phase,v.view.Error,err)}
    }else{v.view.State="success";v.view.Phase="done";v.view.Result=result}

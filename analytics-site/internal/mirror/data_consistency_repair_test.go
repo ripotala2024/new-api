@@ -21,6 +21,13 @@ func TestConsistencyRepairReplacesOnlyAuthorizedDay(t *testing.T){
  wrong:=d;wrong.PGRows++
  if _,e=store.repairConsistencyDay(ctx,m.ID,src,wrong,nil);!errors.Is(e,errConsistencyChanged){t.Fatalf("changed audit accepted: %v",e)}
  if store.Current().ID!=m.ID{t.Fatal("failed repair published")}
+ // Same row counts and difference classes do not authorize a changed source.
+ oldSource:=src.rows["common"]
+ changed:=c;changed.row.RowHash="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+ src.rows["common"]=[]bulkTestRow{a,changed,other}
+ if _,e=store.repairConsistencyDay(ctx,m.ID,src,d,nil);!errors.Is(e,errConsistencyChanged){t.Fatalf("changed content accepted: %v",e)}
+ if store.Current().ID!=m.ID{t.Fatal("changed source published")}
+ src.rows["common"]=oldSource
  next,e:=store.repairConsistencyDay(ctx,m.ID,src,d,nil);if e!=nil{t.Fatal(e)}
  if next.ID==m.ID||next.DataAsOf!=m.DataAsOf||next.CoverageStart!=m.CoverageStart{t.Fatal("repair changed coverage or failed to publish")}
  report,e=store.auditDataConsistency(ctx,next,src,from,to,nil);if e!=nil||!report.AllMatched{t.Fatalf("post-repair %+v %v",report,e)}

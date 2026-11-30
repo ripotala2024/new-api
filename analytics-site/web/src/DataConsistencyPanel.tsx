@@ -20,11 +20,11 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
    const t=++ticket.current
    try{
     const all:Obj[]=await api('/query-jobs')
-    const latest=all.filter(j=>j.operation==='data-consistency'||j.operation==='data-consistency-repair').sort((a,b)=>b.started-a.started)[0]
+    const latest=all.filter(j=>j.operation==='data-consistency'||j.operation==='data-consistency-repair').sort((a,b)=>Number(active(b))-Number(active(a))||b.started-a.started)[0]
     if(latest){
      const current=await api('/query-jobs/'+latest.id)
      if(!stopped&&ticket.current===t)setJob(current)
-    }
+    }else if(!stopped&&ticket.current===t){setJob(null)}
    }catch(e:any){if(!stopped&&ticket.current===t)reportError(e.message)}
    finally{if(!stopped)timer=setTimeout(poll,2000)}
   }
@@ -47,7 +47,7 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
  const result=job?.operation==='data-consistency'?job?.result:null
  const repairResult=job?.operation==='data-consistency-repair'&&job.state==='success'?job.result:null
  const stale=result&&result.snapshot_id!==status?.snapshot?.snapshot_id
- const repairAllowed=!!result&&!stale&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&!active(job)&&!busy
+ const repairAllowed=!!result&&job?.state==='success'&&!stale&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&!active(job)&&!busy
  async function repair(){
   if(!selection||!repairAllowed||!retention||!backup||!repairQuiet)return
   setBusy(true);ticket.current++
