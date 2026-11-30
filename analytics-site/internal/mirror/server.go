@@ -617,9 +617,15 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, e.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
 	operation := r.PathValue("operation")
+	timeout := 30*time.Second
+	if operation=="export" {
+		timeout=5*time.Minute
+		// The normal server write deadline is 90 seconds; large log exports need a scoped extension.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6*time.Minute))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
 	values := r.URL.Query()
 	limit, e := paramInt(r, "limit", 50, 1, 200)
 	if e != nil {
@@ -699,20 +705,22 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "EXPORT_FAILED")
 			return
 		}
-		f, err := os.CreateTemp(dir, "export-*.csv")
+		f, err := os.CreateTemp(dir, "export-*")
 		if err != nil {
 			fail(w, 500, "EXPORT_FAILED")
 			return
 		}
 		defer os.Remove(f.Name())
 		defer f.Close()
-		writer := &boundedWriter{W: f, Remaining: 64 * 1024 * 1024}
+		archive := false
 		if operation == "ranking-export" {
+			writer := &boundedWriter{W: f, Remaining: 64 * 1024 * 1024}
 			e = s.store.ExportRank(ctx, m, q, values.Get("dimension"), writer, s.currency())
 		} else {
-			e = s.store.Export(ctx, m, q, writer, s.currency())
+			archive,e = s.store.ExportPartitioned(ctx, m, q, f, s.currency(),dir)
 		}
 		if e != nil {
+			log.Printf("analytics export %s snapshot=%s failed: %s (%T)", operation,m.ID,queryError(e),e)
 			fail(w, 422, "EXPORT_BUDGET_OR_QUERY_FAILED")
 			return
 		}
@@ -723,9 +731,13 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		if operation == "ranking-export" {
 			w.Header().Set("Content-Disposition", "attachment; filename=analytics-ranking.csv")
+		} else if archive {
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", "attachment; filename=analytics-logs.zip")
 		} else {
 			w.Header().Set("Content-Disposition", "attachment; filename=analytics-logs.csv")
 		}
+		if info,err:=f.Stat();err==nil{w.Header().Set("Content-Length",strconv.FormatInt(info.Size(),10))}
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.Copy(w, f)
 		return
