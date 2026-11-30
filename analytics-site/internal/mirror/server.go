@@ -356,6 +356,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/release",s.auth(s.releaseQueryWaiter))
  m.HandleFunc("GET "+apiPrefix+"/preaggregates",s.auth(s.preaggregateStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/self-ranking/identity-check",s.auth(s.startSelfIdentityAudit))
+ m.HandleFunc("POST "+apiPrefix+"/admin/data-consistency/check",s.auth(s.startDataConsistencyAudit))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/rebuild",s.auth(s.startDerivedRebuild))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/warm",s.auth(s.startManualWarm))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/daily-warm",s.auth(s.startDailyWarm))

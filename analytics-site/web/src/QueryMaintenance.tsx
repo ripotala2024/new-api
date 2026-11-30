@@ -14,9 +14,9 @@ export const queryJobErrors:Obj={
  PARQUET_MISMATCH:'预聚合文件逐字段校验不一致，未发布',
  DAILY_WARM_ACTIVE:'已有自然日预热任务，请先完成或停止',DAILY_WARM_CHANGED:'预热任务状态已改变，请刷新',REDIS_CACHE_WRITE_FAILED:'Redis 缓存读取或写入失败，请检查连接及容量',SNAPSHOT_CHANGED:'快照已更新，等待重新检查',SYNC_BUSY:'同步或维护任务执行中',WINDOW_NOT_COVERED:'所选日期不再处于快照覆盖范围',INVALID_QUERY_JOB:'无效的后台计算请求'
 }
-const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',restore_connect:'连接对象存储',restore_stream:'流式校验解包',restore_verify:'校验恢复目录',restore_bind:'校验源身份并准备恢复',self_identity:'逐日检查原始请求 ID',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
+const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',restore_connect:'连接对象存储',restore_stream:'流式校验解包',restore_verify:'校验恢复目录',restore_bind:'校验源身份并准备恢复',self_identity:'逐日检查原始请求 ID',consistency:'逐日核对 PG 与 Parquet',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
 const states:Obj={queued:'排队中',running:'计算中',canceling:'正在取消',canceled:'已取消',success:'已完成',failed:'失败'}
-const operations:Obj={statistics:'经营总览',rankings:'五维排行',ranking:'排行明细','log-count':'日志总数','self-ranking':'对外用户排行','self-identity':'个人排行原始 ID 检查','backup-restore':'备份恢复','backup-prepare':'恢复来源校验',rebuild:'补建预聚合',warm:'缓存预热'}
+const operations:Obj={statistics:'经营总览',rankings:'五维排行',ranking:'排行明细','log-count':'日志总数','self-ranking':'对外用户排行','self-identity':'个人排行原始 ID 检查','data-consistency':'数据一致性检查','backup-restore':'备份恢复','backup-prepare':'恢复来源校验',rebuild:'补建预聚合',warm:'缓存预热'}
 const presets=[['today','今天'],['yesterday','昨天'],['7d','近7天'],['30d','近30天'],['60d','近60天']]
 const active=(j:Obj)=>['queued','running','canceling'].includes(j?.state)
 const date=(v:any)=>v?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'

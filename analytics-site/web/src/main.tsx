@@ -11,6 +11,7 @@ import PGHealthCenter from './PGHealthCenter'
 import RestorePanel from './RestorePanel'
 import BackupTaskPanel,{backupTaskErrors,useBackupTask} from './BackupTaskPanel'
 import QueryMaintenance,{JobProgress,waitForQueryJob,queryJobErrors} from './QueryMaintenance'
+import DataConsistencyPanel from './DataConsistencyPanel'
 import BillExportPanel from './BillExportPanel'
 import CustomerAPICenter from './CustomerAPICenter'
 import ResourceDiagnostics,{formatBytes,formatCPUQuota} from './ResourceDiagnostics'
@@ -145,7 +146,7 @@ function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;
   }}>{text}</button>)}
  </div>
 }
-const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['resources','资源与 I/O'],['history','同步记录']] as const
+const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['consistency','数据一致性'],['resources','资源与 I/O'],['history','同步记录']] as const
 const syncKinds=['common','login','drawing','task'] as const
 function Ops({status,reload,reportError,toast}:any){
  const [liveSync,setLiveSync]=useState<{data:Obj;receivedAt:number;requestedAt:number}|null>(null)
@@ -212,6 +213,9 @@ function Ops({status,reload,reportError,toast}:any){
      return <tr key={key}><td>{catName[key]}</td><td className="num">{pretty(p.new?.stamp)}</td><td>{pretty(p.new?.id)}</td><td>{key==='task'?<><span>{date(p.repair?.stamp)}</span><div className="text-[10px] text-muted">updated_at · ID {pretty(p.repair?.id)}</div></>:pretty(p.repair?.stamp)}</td><td>{pretty(p.repair_end)}</td><td>{date(p.history_checked_at)}</td><td>{date(p.as_of)}</td></tr>
     })}</tbody></table></div>
    </Panel>
+  </div>
+  <div role="tabpanel" id="sync-panel-consistency" aria-labelledby="sync-tab-consistency" hidden={tab!=='consistency'}>
+   {tab==='consistency'&&<DataConsistencyPanel status={effectiveStatus} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge}/>}
   </div>
   <div role="tabpanel" id="sync-panel-resources" aria-labelledby="sync-tab-resources" hidden={tab!=='resources'} className="space-y-4">
    <Panel title="容器实际 I/O（按块设备）">
