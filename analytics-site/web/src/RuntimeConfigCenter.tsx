@@ -1,3 +1,4 @@
+import KubeConfigPanel from './KubeConfigPanel'
 import {useEffect,useRef,useState} from 'react'
 import {formatBytes,formatCPUQuota} from './ResourceDiagnostics'
 
@@ -133,6 +134,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
     {dirty>0&&<div className="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4"><span className="text-xs text-muted">共 {dirty} 项未保存，跨分类保留草稿。</span><div className="flex gap-2"><Btn disabled={disabled} onClick={()=>{setDraft({});setReplacing({});setTestResult('')}}>放弃修改</Btn><Btn primary disabled={disabled} onClick={()=>inspect()}>预览并保存</Btn></div></div>}
    </Panel>
   </div>
+  <KubeConfigPanel api={api} post={post} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal} status={status} disabled={disabled||dirty>0} reloadRuntime={load}/>
   <Panel title="配置历史与回退"><div className="overflow-auto"><table><thead><tr><th>历史版本</th><th>保存时间</th><th>操作</th></tr></thead><tbody>{view.history.map(r=><tr key={r.version}><td>v{r.version}</td><td>{stamp(r.at)}</td><td><Btn disabled={disabled||dirty>0} onClick={()=>inspect(r.version)}>预览回退</Btn></td></tr>)}</tbody></table></div><p className="px-5 py-3 text-xs text-muted">最近12个版本。回退会生成新版本，并遵守当前部署锁定项及连接校验；密钥和旧值不回显。</p></Panel>
   {preview&&<Modal title="确认配置变更" onClose={()=>{if(!busy)setPreview(null)}} wide><div className="space-y-4">
    <p className="text-sm text-muted">{preview.result.restart_required?'本组包含重启项，全部保存为待生效配置，不会部分热更新。':'本组可在安全计算边界热更新；有写任务或断点时拒绝保存。'}</p>
