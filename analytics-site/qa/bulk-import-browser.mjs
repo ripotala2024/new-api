@@ -82,6 +82,37 @@ try{
  await bulk.scrollIntoViewIfNeeded()
  await bulk.screenshot({path:path.join(dir,'bulk-import-mobile.png')})
  await page.setViewportSize({width:1440,height:1000})
+ // Reproduce the original failure independently of import speed: a full
+ // diagnostic response takes longer than the old 2s interval, while
+ // committed batch status continues to advance on the lightweight route.
+ const slowStatus='**/api/analytics/v1/status'
+ const liveStatus='**/api/analytics/v1/admin/sync/status'
+ let livePolls=0,fullInFlight=0,maxFullInFlight=0
+ await page.route(slowStatus,async route=>{
+  fullInFlight++;maxFullInFlight=Math.max(maxFullInFlight,fullInFlight)
+  try{await new Promise(resolve=>setTimeout(resolve,3500));await route.continue()}
+  finally{fullInFlight--}
+ })
+ await page.route(liveStatus,async route=>{
+  livePolls++
+  const observed=Math.floor(Date.now()/1000)
+  const advanced=livePolls>=2,rows=advanced?2036765:1499508,pages=advanced?1174:1000
+  const original=status.sync.bulk_import
+  await route.fulfill({json:{...status.sync,running:true,paused:true,rows,observed_at:observed,
+   bulk_import:{...original,id:'bulk-live-regression',state:'running',started:observed-120,finished:0,phase:'scan',kind:'common',completed_kinds:0,kind_rows:[rows,0,0,0],rows,pages,last_page_at:observed,rows_per_second:500}}})
+ })
+ await page.reload()
+ await page.getByRole('button',{name:'数据源与同步',exact:true}).click()
+ await importTab.click()
+ await page.getByTestId('bulk-job-rows').getByText('2,036,765',{exact:false}).waitFor({timeout:30000})
+ const liveProgress=page.getByTestId('bulk-import-progress')
+ assert.match(await liveProgress.innerText(),/1,174\s*批/)
+ assert.match(await liveProgress.innerText(),/500\s*行\/秒/)
+ assert.ok(livePolls>=2)
+ assert.ok(maxFullInFlight<=1,'periodic full status requests must not overlap')
+ await page.unroute(liveStatus)
+ await page.unroute(slowStatus)
+ await page.getByTestId('bulk-job-state').getByText('已完成',{exact:true}).waitFor({timeout:30000})
  await page.getByRole('button',{name:'恢复同步',exact:true}).click()
  assert.deepEqual(errors,[])
  console.log('PASS Portal bulk import pause gate, parameter validation, confirmation, service job survives refresh, seven source rows, all four kinds and manual resume')

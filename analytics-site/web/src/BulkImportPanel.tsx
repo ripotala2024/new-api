@@ -16,11 +16,11 @@ const fieldClass='w-full rounded-lg border border-line bg-white px-3 py-2.5 text
 
 type Budget={memory_mb:number;threads:number;spill_mb:number}
 type Job={id:string;state:string;catchup?:boolean;io_bytes_per_second?:number;auto_resume?:boolean;task_repair_from?:number;task_repair_done?:boolean;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
-export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncFailed,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
+export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncRequestedAt,liveSyncFailed,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
  const [from,setFrom]=useState(()=>localDate(-30)),[to,setTo]=useState(()=>localDate())
  const [batch,setBatch]=useState('5000'),[confirm,setConfirm]=useState<'start'|'resume'|'stop'|null>(null),[ack,setAck]=useState(false)
  const [pending,setPending]=useState(false),[localJob,setLocalJob]=useState<Job|null>(null),[now,setNow]=useState(()=>Math.floor(Date.now()/1000))
- const lock=useRef(false)
+ const lock=useRef(false),ackAt=useRef(0)
  const sync=status?.sync||{}
  const checkpoint=sync.bulk_checkpoint
  const ceilings=status?.engine_budget_limits||{}
@@ -35,8 +35,10 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncFaile
  const active=job?.state==='running'||job?.state==='stopping'
  useEffect(()=>{
   if(!localJob)return
+  // A successful poll begun after acknowledgment may reveal a service restart.
+  if(!pending&&!serverJob&&liveSyncRequestedAt>ackAt.current){setLocalJob(null);return}
   if(serverJob&&(localJob.id===serverJob.id&&!(localJob.state==='stopping'&&serverJob.state==='running')||serverJob.started>localJob.started))setLocalJob(null)
- },[serverJob?.id,serverJob?.state,serverJob?.started,localJob?.id,localJob?.state,pending,status])
+ },[serverJob?.id,serverJob?.state,serverJob?.started,localJob?.id,localJob?.state,pending,liveSyncRequestedAt])
  useEffect(()=>{if(!active)return;setNow(Math.floor(Date.now()/1000));const timer=setInterval(()=>setNow(Math.floor(Date.now()/1000)),1000);return()=>clearInterval(timer)},[active])
  const days=Math.round((Date.parse(to+'T00:00:00+08:00')-Date.parse(from+'T00:00:00+08:00'))/86400000)
  const batchNumber=Number(batch)
@@ -52,18 +54,18 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncFaile
   lock.current=true;setPending(true);setConfirm(null)
   try{
    const result:Job=action==='stop'?await post('/admin/bulk-import/stop',{id:job!.id}):await post('/admin/bulk-import/start',{from_date:action==='resume'?dateAt(checkpoint.from):from,to_date:action==='resume'?dateAt(checkpoint.to):to,batch_size:batchNumber,resources:budget,...(action==='resume'?{resume_id:checkpoint.id}:{})})
-   setLocalJob(result);setNow(Math.floor(Date.now()/1000))
+   ackAt.current=Date.now();setLocalJob(result);setNow(Math.floor(Date.now()/1000))
    await reload()
    toast(action==='stop'?'已请求停止，等待任务安全退出':action==='resume'?'已从持久化断点恢复':'历史批量导入已启动')
   }catch(e:any){reportError(e.message);await reload()}finally{lock.current=false;setPending(false)}
  }
  const current=job?keys.indexOf(job.kind):-1
- const elapsed=job?Math.max(0,(job.finished||now)-job.started):0
  const age=liveSyncReceivedAt?Math.max(0,now-Math.floor(liveSyncReceivedAt/1000)):0
  const serverNow=sync.observed_at&&liveSyncReceivedAt?sync.observed_at+age:now
+ const elapsed=job?Math.max(0,(job.finished||serverNow)-job.started):0
  const stale=active&&(liveSyncFailed||!!liveSyncReceivedAt&&age>15)
  const recent=job&&job.last_page_at>0&&serverNow-job.last_page_at<=15
- const speed=active?(stale?'进度刷新延迟':job.phase==='rank'?'重建汇总中':job.phase==='publish'?'发布快照中':job.phase==='retry'?'批次重试中':recent?(job.rows_per_second>0?fmt(job.rows_per_second):'速度待更新'):'等待下一批'):'—'
+ const speed=active&&job?(stale?'进度刷新延迟':job.phase==='rank'?'重建汇总中':job.phase==='publish'?'发布快照中':job.phase==='retry'?'批次重试中':recent?(job.rows_per_second>0?fmt(job.rows_per_second):'速度待更新'):'等待下一批'):'—'
  return <section data-testid="bulk-import-panel" className="rounded-xl border border-line bg-white shadow-[0_2px_7px_#132a4610]">
   <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><h3 className="font-semibold text-[15px]">历史批量导入</h3><p className="mt-1 text-xs text-muted">首次初始化 · 停服期间补录历史数据</p></div><Badge tone="warn">维护操作</Badge></header>
   <div className="p-4 sm:p-5 space-y-5">
@@ -98,7 +100,7 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncFaile
      {active&&<Btn danger disabled={pending||job.state==='stopping'} onClick={()=>setConfirm('stop')}>{job.state==='stopping'?'正在停止…':'停止导入'}</Btn>}
     </div>
     <div className="grid grid-cols-2 gap-3 border-y border-line px-4 py-4 sm:grid-cols-4">
-     {[['累计导入',fmt(job.rows),'行'],['最近批次速度',speed,active&&!stale&&recent&&job.rows_per_second>0&&['scan','task_repair'].includes(job.phase||'')?'行/秒':''],['已耗时',elapsedText(elapsed),''],['已完成类别',job.completed_kinds+' / 4','']].map(([label,value,unit])=><div key={label} data-testid={label==='累计导入'?'bulk-job-rows':undefined}><div className="text-xs text-muted">{label}</div><div className="num mt-1 text-lg font-semibold break-words">{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div></div>)}
+     {[['累计导入',fmt(job.rows),'行'],['最近批次速度',speed,active&&!stale&&recent&&job&&job.rows_per_second>0&&['scan','task_repair'].includes(job.phase||'')?'行/秒':''],['已耗时',elapsedText(elapsed),''],['已完成类别',job.completed_kinds+' / 4','']].map(([label,value,unit])=><div key={label} data-testid={label==='累计导入'?'bulk-job-rows':undefined}><div className="text-xs text-muted">{label}</div><div className="num mt-1 text-lg font-semibold break-words">{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div></div>)}
     </div>
     <div className="px-4 py-3">
      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{kinds.map((label,i)=>{const done=i<job.completed_kinds,running=active&&i===current;return <div key={label} className={'rounded-md border px-3 py-2 '+(done?'border-emerald-200 bg-emerald-50':running?'border-teal-300 bg-teal-50':'border-line bg-white')}><div className="flex justify-between gap-1 text-xs"><span>{label}</span><span className={done||running?'text-accent':'text-muted'}>{done?'完成':running?'处理中':i===current&&job.state==='stopped'?'已停止':i===current&&job.state==='failed'?'失败':'待处理'}</span></div><div className="num mt-1 font-semibold">{fmt(job.kind_rows?.[i]||0)} 行</div></div>})}</div>

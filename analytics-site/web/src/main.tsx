@@ -148,17 +148,17 @@ function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;
 const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['resources','资源与 I/O'],['history','同步记录']] as const
 const syncKinds=['common','login','drawing','task'] as const
 function Ops({status,reload,reportError,toast}:any){
- const [liveSync,setLiveSync]=useState<{data:Obj;receivedAt:number}|null>(null)
+ const [liveSync,setLiveSync]=useState<{data:Obj;receivedAt:number;requestedAt:number}|null>(null)
  const [liveSyncFailed,setLiveSyncFailed]=useState(false)
  const liveErrorRef=useRef(false)
  useEffect(()=>{
   let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined
   const poll=async()=>{
-   controller=new AbortController();const c=controller
+   controller=new AbortController();const c=controller,requestedAt=Date.now()
    const deadline=setTimeout(()=>c.abort(),10000)
    try{
     const data=await api("/admin/sync/status",{signal:c.signal,cache:"no-store"})
-    if(!stopped){setLiveSync({data,receivedAt:Date.now()});setLiveSyncFailed(false);liveErrorRef.current=false}
+    if(!stopped){setLiveSync({data,receivedAt:Date.now(),requestedAt});setLiveSyncFailed(false);liveErrorRef.current=false}
    }catch(e:any){if(!stopped){setLiveSyncFailed(true);if(!liveErrorRef.current){liveErrorRef.current=true;reportError(e.status===401?e.message:"导入进度刷新暂时失败，正在自动重试")}}}
    finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,2000)}
   }
@@ -197,7 +197,7 @@ function Ops({status,reload,reportError,toast}:any){
    </Panel>
   </div>
   <div role="tabpanel" id="sync-panel-import" aria-labelledby="sync-tab-import" hidden={tab!=='import'}>
-   <BulkImportPanel status={effectiveStatus} liveSyncReceivedAt={liveSync?.receivedAt} liveSyncFailed={liveSyncFailed} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/>
+   <BulkImportPanel status={effectiveStatus} liveSyncReceivedAt={liveSync?.receivedAt} liveSyncRequestedAt={liveSync?.requestedAt} liveSyncFailed={liveSyncFailed} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/>
   </div>
   <div role="tabpanel" id="sync-panel-source" aria-labelledby="sync-tab-source" hidden={tab!=='source'} className="space-y-4">
    <Panel title="数据源表检查">
@@ -392,7 +392,7 @@ function App(){
   }
   void bootstrap();return()=>{disposed=true}
  },[])
- async function reload(signal?:AbortSignal){
+ async function reloadStatus(signal?:AbortSignal){
   const ticket=++statusSeq.current
   try{
    const v=await api('/status',{signal,cache:'no-store'})
@@ -403,13 +403,14 @@ function App(){
    return null
   }
  }
+ const reload=()=>reloadStatus()
  useEffect(()=>{
   if(!session)return
   let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined
   const poll=async()=>{
    controller=new AbortController();const c=controller
    const deadline=setTimeout(()=>c.abort(),15000)
-   try{await reload(c.signal)}finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,5000)}
+   try{await reloadStatus(c.signal)}finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,5000)}
   }
   void poll();return()=>{stopped=true;clearTimeout(timer);controller?.abort()}
  },[session,page])
