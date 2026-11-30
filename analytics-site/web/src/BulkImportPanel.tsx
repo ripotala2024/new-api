@@ -15,9 +15,10 @@ const states:Record<string,string>={running:'导入中',stopping:'正在停止',
 const fieldClass='w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm disabled:bg-slate-100'
 
 type Budget={memory_mb:number;threads:number;spill_mb:number}
-type Job={id:string;state:string;catchup?:boolean;io_bytes_per_second?:number;auto_resume?:boolean;task_repair_from?:number;task_repair_done?:boolean;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
+type Job={id:string;state:string;catchup?:boolean;io_bytes_per_second?:number;auto_resume?:boolean;task_repair_from?:number;task_repair_done?:boolean;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;source_retries?:number;source_timeout_seconds?:number;source_retry_reason?:string;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
 export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncRequestedAt,liveSyncFailed,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
  const [from,setFrom]=useState(()=>localDate(-30)),[to,setTo]=useState(()=>localDate())
+ const [pgTimeout,setPGTimeout]=useState('60')
  const [batch,setBatch]=useState('5000'),[confirm,setConfirm]=useState<'start'|'resume'|'stop'|null>(null),[ack,setAck]=useState(false)
  const [pending,setPending]=useState(false),[localJob,setLocalJob]=useState<Job|null>(null),[now,setNow]=useState(()=>Math.floor(Date.now()/1000))
  const lock=useRef(false),ackAt=useRef(0)
@@ -41,9 +42,11 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncReque
  },[serverJob?.id,serverJob?.state,serverJob?.started,localJob?.id,localJob?.state,pending,liveSyncRequestedAt])
  useEffect(()=>{if(!active)return;setNow(Math.floor(Date.now()/1000));const timer=setInterval(()=>setNow(Math.floor(Date.now()/1000)),1000);return()=>clearInterval(timer)},[active])
  const days=Math.round((Date.parse(to+'T00:00:00+08:00')-Date.parse(from+'T00:00:00+08:00'))/86400000)
+ useEffect(()=>{setPGTimeout(String(checkpoint?.source_timeout_seconds||60))},[checkpoint?.id])
+ const timeoutNumber=Number(pgTimeout),timeoutValid=Number.isInteger(timeoutNumber)&&timeoutNumber>=5&&timeoutNumber<=120
  const batchNumber=Number(batch)
  const valid=Number.isInteger(days)&&days>0&&days<=365&&Number.isInteger(batchNumber)&&batchNumber>=1&&batchNumber<=10000
- const canRun=status?.mode==='mirror'&&sync.paused&&!sync.running&&!active&&!pending&&resourceValid&&Number.isInteger(batchNumber)&&batchNumber>=1&&batchNumber<=10000
+ const canRun=status?.mode==='mirror'&&sync.paused&&!sync.running&&!active&&!pending&&resourceValid&&timeoutValid&&Number.isInteger(batchNumber)&&batchNumber>=1&&batchNumber<=10000
  const eligible=canRun&&valid&&!checkpoint?.catchup
  const canResume=canRun&&!!checkpoint?.id&&!checkpoint?.catchup
  const rangeError=!(days>0&&days<=365)?'起始日期必须早于截止日期，且最多365天。':!Number.isInteger(batchNumber)||batchNumber<1||batchNumber>10000?'请输入1至10000之间的整数。':''
@@ -53,7 +56,7 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncReque
   if(action==='stop'&&(!job?.id||job.state!=='running'))return
   lock.current=true;setPending(true);setConfirm(null)
   try{
-   const result:Job=action==='stop'?await post('/admin/bulk-import/stop',{id:job!.id}):await post('/admin/bulk-import/start',{from_date:action==='resume'?dateAt(checkpoint.from):from,to_date:action==='resume'?dateAt(checkpoint.to):to,batch_size:batchNumber,resources:budget,...(action==='resume'?{resume_id:checkpoint.id}:{})})
+   const result:Job=action==='stop'?await post('/admin/bulk-import/stop',{id:job!.id}):await post('/admin/bulk-import/start',{from_date:action==='resume'?dateAt(checkpoint.from):from,to_date:action==='resume'?dateAt(checkpoint.to):to,batch_size:batchNumber,source_timeout_seconds:timeoutNumber,resources:budget,...(action==='resume'?{resume_id:checkpoint.id}:{})})
    ackAt.current=Date.now();setLocalJob(result);setNow(Math.floor(Date.now()/1000))
    await reload()
    toast(action==='stop'?'已请求停止，等待任务安全退出':action==='resume'?'已从持久化断点恢复':'历史批量导入已启动')
@@ -65,7 +68,7 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncReque
  const elapsed=job?Math.max(0,(job.finished||serverNow)-job.started):0
  const stale=active&&(liveSyncFailed||!!liveSyncReceivedAt&&age>15)
  const recent=job&&job.last_page_at>0&&serverNow-job.last_page_at<=15
- const speed=active&&job?(stale?'进度刷新延迟':job.phase==='rank'?'重建汇总中':job.phase==='publish'?'发布快照中':job.phase==='retry'?'批次重试中':recent?(job.rows_per_second>0?fmt(job.rows_per_second):'速度待更新'):'等待下一批'):'—'
+ const speed=active&&job?(stale?'进度刷新延迟':job.phase==='rank'?'重建汇总中':job.phase==='publish'?'发布快照中':job.phase==='source_retry'?'PG 读取退避':job.phase==='retry'?'批次重试中':recent?(job.rows_per_second>0?fmt(job.rows_per_second):'速度待更新'):'等待下一批'):'—'
  return <section data-testid="bulk-import-panel" className="rounded-xl border border-line bg-white shadow-[0_2px_7px_#132a4610]">
   <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><h3 className="font-semibold text-[15px]">历史批量导入</h3><p className="mt-1 text-xs text-muted">首次初始化 · 停服期间补录历史数据</p></div><Badge tone="warn">维护操作</Badge></header>
   <div className="p-4 sm:p-5 space-y-5">
@@ -77,6 +80,8 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncReque
      <label className="flex min-w-0 flex-1 flex-col gap-1.5 sm:max-w-[230px]"><span className="text-xs font-medium text-muted">每批最大行数</span><input type="number" min={1} max={10000} step={1} className={fieldClass} value={batch} onChange={e=>setBatch(e.target.value)}/></label>
      <div className="flex gap-1.5">{[1000,5000,10000].map(n=><button key={n} type="button" onClick={()=>setBatch(String(n))} className={'rounded-lg border px-3 py-2.5 text-xs font-medium '+(batch===String(n)?'border-teal-600 bg-teal-50 text-accent':'border-line bg-white text-muted')}>{fmt(n)}</button>)}</div>
     </div>
+    <label className="flex max-w-[230px] flex-col gap-1.5"><span className="text-xs font-medium text-muted">PG 单条语句超时（秒，5–120）</span><input aria-label="历史导入 PG 超时" type="number" min={5} max={120} step={1} className={fieldClass} value={pgTimeout} onChange={e=>setPGTimeout(e.target.value)}/></label>
+    <p className="text-xs text-muted">默认 60 秒，仅本次历史导入生效。源端读取超时自动缩批，原游标最多重试四次；普通同步仍为 5 秒。</p>{!timeoutValid&&<p className="text-xs text-rose-700">PG 超时须为 5–120 秒的整数。</p>}
     <div className="rounded-lg border border-line p-4 space-y-3" data-testid="bulk-resources">
      <div className="flex flex-wrap justify-between gap-2"><b className="text-sm">本次导入资源预算</b><button type="button" className="text-xs text-accent" onClick={()=>setResources(null)}>恢复推荐配置</button></div>
      <div className="text-xs text-muted">实际容器：{formatCPUQuota(status?.resource?.sample?.cpu_max)} · {formatBytes(status?.resource?.sample?.memory_max,true)}；可用磁盘 {formatBytes(ceilings.disk_free_bytes)}。硬限制由部署层调整，内存预算最多使用已观测容器上限的 50%。</div>
@@ -104,10 +109,10 @@ export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncReque
     </div>
     <div className="px-4 py-3">
      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{kinds.map((label,i)=>{const done=i<job.completed_kinds,running=active&&i===current;return <div key={label} className={'rounded-md border px-3 py-2 '+(done?'border-emerald-200 bg-emerald-50':running?'border-teal-300 bg-teal-50':'border-line bg-white')}><div className="flex justify-between gap-1 text-xs"><span>{label}</span><span className={done||running?'text-accent':'text-muted'}>{done?'完成':running?'处理中':i===current&&job.state==='stopped'?'已停止':i===current&&job.state==='failed'?'失败':'待处理'}</span></div><div className="num mt-1 font-semibold">{fmt(job.kind_rows?.[i]||0)} 行</div></div>})}</div>
-     <p className="mt-3 text-xs leading-5 text-muted">{active?(job.phase==='rank'?'正在重建日级排行和经营总览 '+(job.rank_day||'')+'，剩余 '+(job.rank_days_remaining??0)+' 天':job.phase==='retry'?'资源不足，正在缩小批次重试':job.phase==='publish'?'正在发布最终覆盖范围与水位':job.phase==='task_repair'?'按 updated_at 补齐旧任务状态 · 游标 '+timeAt(job.cursor_unix):current>=0?'当前游标：'+timeAt(job.cursor_unix):'正在检查 PG 数据源'):'结束时间：'+timeAt(job.finished)} · 已提交 {fmt(job.pages)} 批。行数包括已存在的重复扫描记录；源总行数未预先统计，不显示估算百分比。</p>
+     <p className="mt-3 text-xs leading-5 text-muted">{active?(job.phase==='rank'?'正在重建日级排行和经营总览 '+(job.rank_day||'')+'，剩余 '+(job.rank_days_remaining??0)+' 天':job.phase==='source_retry'?'PG 读取失败，原游标缩批退避 · '+(job.source_retry_reason||''):job.phase==='retry'?'资源不足，正在缩小批次重试':job.phase==='publish'?'正在发布最终覆盖范围与水位':job.phase==='task_repair'?'按 updated_at 补齐旧任务状态 · 游标 '+timeAt(job.cursor_unix):current>=0?'当前游标：'+timeAt(job.cursor_unix):'正在检查 PG 数据源'):'结束时间：'+timeAt(job.finished)} · 已提交 {fmt(job.pages)} 批。行数包括已存在的重复扫描记录；源总行数未预先统计，不显示估算百分比。</p>
      {job.catchup&&job.task_repair_from&&<p className="mt-2 text-xs text-muted">任务状态修正区间：{timeAt(job.task_repair_from)} — {timeAt(job.to)}（不含） · {job.task_repair_done?'已扫描完成':'待完成'}</p>}
      {active&&<p className="mt-2 text-xs text-muted" data-testid="bulk-progress-freshness">{stale?"进度刷新延迟，显示最近一次已确认状态；导入任务仍由服务端管理。":liveSyncReceivedAt?"进度最近更新："+timeAt(sync.observed_at)+"（服务端时间）":"正在读取服务端实时进度…"}</p>}
-      <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
+      <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · PG 读取超时 {job.source_timeout_seconds||60} 秒 · PG 重试 {fmt(job.source_retries||0)} 次 · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
      {job.error&&<p role="alert" className="mt-2 break-all text-sm text-rose-700">{job.error}</p>}
      {['stopped','failed','interrupted'].includes(job.state)&&<p className="mt-2 text-xs text-amber-800">已提交批次保留；如有断点，请在对应导入/追平入口继续。未完整扫描的范围不会推进同步水位。</p>}
      {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">{job.catchup?(job.auto_resume?'已发布追平水位，按选项恢复普通同步；仍需核对修正窗口和数据完整性。':'已发布追平水位，普通同步保持暂停；核对后可手动恢复。'):'已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。'}</p>}

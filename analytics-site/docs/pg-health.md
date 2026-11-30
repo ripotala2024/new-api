@@ -87,3 +87,8 @@ ANALYTICS_TEST_PG_MAINTENANCE_ACK=disposable-fixture \
 该用例先确认错误密码登录失败且不执行任何维护语句，再实际执行白名单 VACUUM 与 ANALYZE，检查结果和审计脱敏。不具备专用数据库及显式 ACK 时自动跳过。未通过独立 fixture 验收之前，不要在镜像站开启维护开关。当前绑定来源及 mirror 配置不能独立证明目标不是生产；停服、备份可恢复和磁盘/WAL 余量依赖人工核对。
 
 浏览器用例见 qa/pg-health-browser.mjs。取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。
+
+### 历史导入源 PG 超时与分页索引
+普通同步及常规检查维持 5 秒 statement_timeout；历史导入、快速追平按任务指定 5–120 秒（默认 60），使用只读短事务，单页客户端总预算为语句预算 +10 秒。该参数随断点保存，旧断点缺省使用 60 秒，可在恢复时覆盖。已提交批次不回滚。PG statement_timeout（57014）、锁不可用（55P03）、客户端读超时及无详细原因的只读事务回滚可在同一游标/截止时间最多重试四次，行数上限逐次减半，1/2/4/8 秒退避；管理员取消和其他 SQL 错误不自动重试。错误只公开安全分类及 SQLSTATE，不公开原始服务器消息、DSN 或行内容。
+
+`logs(created_at,id)` 为历史导入 keyset 查询的匹配索引前缀，反向 `(id,created_at)` 不等价。诊断页检查有效完整 B-tree 前缀，部分索引需 DBA 确认查询谓词与索引谓词相容。先用 `EXPLAIN (COSTS, VERBOSE)` 对实际断点附近的完整投影 SQL 观察计划；测试镜像可进一步用 `EXPLAIN (ANALYZE, BUFFERS)`（会真正执行 SQL），比较 Index Scan、Sort、实际行数和读块。生产需授权并评估负载、磁盘及已有同名索引；候选为 `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_logs_created_at_id ON public.logs (created_at,id);`，事务块外执行。可选部分索引 `WHERE type <> 7` 需单独评估，不能仅凭名称判断适用性。分析站不自动执行 DDL。
