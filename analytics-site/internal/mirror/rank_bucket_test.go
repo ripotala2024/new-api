@@ -80,3 +80,33 @@ func TestDailyLogPageMatchesReference(t *testing.T){
   }
  }
 }
+
+func TestRankStageReusesUnchangedDaysAndRetainsCrossDayRetry(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ start:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ store,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{
+ {ID:1,CreatedAt:start+10,Type:5,RequestID:"retry",UserID:1,Username:"alice",ChannelID:1},
+ {ID:2,CreatedAt:start+86401,Type:2,RequestID:"retry",UserID:1,Username:"alice",ChannelID:2,Quota:20},
+ }
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,start+86410,nil);if e!=nil{t.Fatal(e)}
+ q:=Query{Category:"common",Start:start,End:m.DataAsOf}
+ got,e:=store.rankBundleBuckets(ctx,m,q,50,4);if e!=nil{t.Fatal(e)}
+ want,e:=store.referenceRankBundle(ctx,m,q,50);if e!=nil||!rankBundlesEqual(got,want){t.Fatalf("cold mismatch: %v",e)}
+ added:=Row{ID:3,CreatedAt:start+86411,Type:2,RequestID:"new",Quota:30}
+ if e=added.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e:=store.Apply(ctx,map[string][]Row{"common":{added}},nil,start+86420,nil);if e!=nil{t.Fatal(e)}
+ q.End=next.DataAsOf
+ got,e=store.rankBundleBuckets(ctx,next,q,50,4);if e!=nil{t.Fatal(e)}
+ store.engineMu.Lock();metrics:=store.engine.LastRank;store.engineMu.Unlock()
+ if metrics==nil||metrics.ReusedStageChunks<1||metrics.ReusedStageBytes<=0{t.Fatalf("history not reused: %+v",metrics)}
+ want,e=store.referenceRankBundle(ctx,next,q,50);if e!=nil||!rankBundlesEqual(got,want){t.Fatalf("warm mismatch: %v",e)}
+ corrected:=rows[0];corrected.Quota=9;corrected.ModelName="corrected"
+ if e=corrected.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e=store.Apply(ctx,map[string][]Row{"common":{corrected}},nil,next.DataAsOf,nil);if e!=nil{t.Fatal(e)}
+ got,e=store.rankBundleBuckets(ctx,next,q,50,4);if e!=nil{t.Fatal(e)}
+ store.engineMu.Lock();metrics=store.engine.LastRank;store.engineMu.Unlock()
+ if metrics==nil||metrics.ReusedStageChunks!=0{t.Fatalf("changed day reused: %+v",metrics)}
+ want,e=store.referenceRankBundle(ctx,next,q,50);if e!=nil||!rankBundlesEqual(got,want){t.Fatalf("correction mismatch: %v",e)}
+}

@@ -24,12 +24,14 @@ type RankWorkMetrics struct{
  Completed int `json:"completed"`
  SplitRetries int `json:"split_retries"`
  StagedBytes int64 `json:"staged_bytes"`
+ ReusedStageBytes int64 `json:"reused_stage_bytes"`
+ ReusedStageChunks int `json:"reused_stage_chunks"`
  StageMS int64 `json:"stage_ms"`
  AggregateMS int64 `json:"aggregate_ms"`
  ScratchLimitBytes int64 `json:"scratch_limit_bytes"`
  SpillLimitMB int `json:"spill_limit_mb"`
 }
-type rankInputChunk struct{sql string;rows int64}
+type rankInputChunk struct{sql string;rows int64;fingerprint string}
 
 // Complete days are streamed from the pinned rank-state inventory. A partial
 // or missing day is deduplicated by bounded source-identity shards before
@@ -38,28 +40,30 @@ func(s *Store) rankChunks(m Manifest,q Query)(chunks []rankInputChunk,estimate i
  facts:=map[string]int64{};states:=map[string][]rankInputChunk{}
  for _,f:=range m.Files{
   k,d,ok:=pathKindDay(f.Path);if !ok||d<day(q.Start)||d>day(q.End-1){continue}
-  if k=="common"{facts[d]+=f.Rows}else if k=="rank-state"{states[d]=append(states[d],rankInputChunk{quote(filepath.Join(s.Root,f.Path)),f.Rows})}
+  if k=="common"{facts[d]+=f.Rows}else if k=="rank-state"{states[d]=append(states[d],rankInputChunk{sql:quote(filepath.Join(s.Root,f.Path)),rows:f.Rows,fingerprint:f.SHA256})}
  }
  dates:=[]string{};for d:=range facts{dates=append(dates,d)};sort.Strings(dates)
- paths:=[]string{};var count int64
- flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM read_parquet(["+strings.Join(paths,",")+"],union_by_name=true)",count});estimate+=count;paths=nil;count=0}
+ paths:=[]string{};fingerprints:=[]string{};var count int64
+ flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{sql:"SELECT "+adminRankColumns+" FROM read_parquet(["+strings.Join(paths,",")+"],union_by_name=true)",rows:count,fingerprint:rankStageFingerprint(m,paths,fingerprints)});estimate+=count;paths=nil;fingerprints=nil;count=0}
  for _,d:=range dates{
   dt,e:=time.ParseInLocation("2006-01-02",d,tz);if e!=nil{continue}
   left,right:=dt.Unix(),dt.Unix()+86400
   if q.Start<=left&&q.End>=right&&hasCurrentDerivedDay(m,"rank-state",d){
-   for _,p:=range states[d]{if len(paths)>=256||count+p.rows>rankStageChunkRows{flush()};paths=append(paths,p.sql);count+=p.rows}
+   sort.Slice(states[d],func(i,j int)bool{return states[d][i].sql<states[d][j].sql})
+   for _,p:=range states[d]{if len(paths)>=256||count+p.rows>rankStageChunkRows{flush()};paths=append(paths,p.sql);fingerprints=append(fingerprints,p.fingerprint);count+=p.rows}
+   flush() // isolate each historical day for precise invalidation
    continue
   }
   if left<q.Start{left=q.Start};if right>q.End{right=q.End}
   parts:=segmentCount(facts[d],32768)
   for b:=0;b<parts;b++{
    base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection+",detail")
-   chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right),false)+")",facts[d]/int64(parts)+1})
+   chunks=append(chunks,rankInputChunk{sql:"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right),false)+")",rows:facts[d]/int64(parts)+1})
   }
   estimate+=facts[d]
  }
  flush()
- if len(chunks)==0{chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")",0})}
+ if len(chunks)==0{chunks=append(chunks,rankInputChunk{sql:"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")"})}
  return
 }
 func rankUnion(chunks []rankInputChunk)string{
@@ -135,25 +139,47 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   dir,e:=os.MkdirTemp(scratchRoot,"query-");if e!=nil{return e}
   defer os.RemoveAll(dir)
   paths=make([][]string,coarse)
+  // The single store admission gate protects this process-local cache.
+  // Cached files count against exactly the same staging budget as new files.
+  // Evict unrelated/invalid chunks before building any new ones.
+  if e=s.pruneRankStage(chunks,coarse,scratchLimit);e!=nil{return e}
+  // A failed or canceled query must not retain a newly built cache set.
+  defer func(){if err!=nil||ctx.Err()!=nil{s.clearRankStage()}}()
   for i,c:=range chunks{
    if e=ctx.Err();e!=nil{return e}
    if e=checkFree(s.workRoot());e!=nil{return e}
    reportQueryPhase(ctx,"rank_partition",i,len(chunks))
+   key:=rankStageKey(c,coarse)
+   if entry,ok:=s.rankStage[key];key!=""&&ok{
+    metrics.StagedBytes+=entry.bytes
+    metrics.ReusedStageBytes+=entry.bytes
+    metrics.ReusedStageChunks++
+    if metrics.StagedBytes>scratchLimit{return errRankScratch}
+    for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...)}
+    continue
+   }
    chunkDir:=filepath.Join(dir,fmt.Sprintf("chunk-%05d",i))
-   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE 16384)",adminRankColumns,coarse,c.sql,quote(chunkDir))
-   if _,e=db.ExecContext(ctx,stmt);e!=nil{return fmt.Errorf("rank partition chunk %d: %w",i,e)}
-   // Explicitly enumerate only files in this query's unique scratch tree.
-   for b:=0;b<coarse;b++{
-    dirName:=filepath.Join(chunkDir,fmt.Sprintf("rank_bucket=%d",b))
-    files,e:=os.ReadDir(dirName);if errors.Is(e,os.ErrNotExist){continue};if e!=nil{return e}
-    for _,file:=range files{
-     if filepath.Ext(file.Name())!=".parquet"{continue}
-     info,e:=file.Info();if e!=nil{return e}
-     metrics.StagedBytes+=info.Size()
-     if metrics.StagedBytes>scratchLimit{return errRankScratch}
-     paths[b]=append(paths[b],quote(filepath.Join(dirName,file.Name())))
+   cacheDir:=""
+   if key!=""{
+    // Use a separate scratch root so cleanup of the current query does not
+    // remove a completed stable chunk. All roots have the startup cleanup prefix.
+    if reuseRoot,createErr:=os.MkdirTemp(scratchRoot,"query-reuse-");createErr==nil{
+     cacheDir=reuseRoot;chunkDir=filepath.Join(reuseRoot,"parts")
     }
    }
+   if cacheDir!=""{
+    // Until registration, the directory is an orphan and must be removed
+    // on any SQL, validation, resource or cancellation failure.
+    defer func(root string,k string){if entry,ok:=s.rankStage[k];!ok||entry.root!=root{_ = os.RemoveAll(root)}}(cacheDir,key)
+   }
+   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE 16384)",adminRankColumns,coarse,c.sql,quote(chunkDir))
+   if _,e=db.ExecContext(ctx,stmt);e!=nil{return fmt.Errorf("rank partition chunk %d: %w",i,e)}
+   entry,e:=readRankStage(cacheDir,chunkDir,coarse);if e!=nil{return e}
+   if c.fingerprint!=""&&c.rows>0&&entry.bytes==0{return errors.New("rank stage produced no files for nonempty state")}
+   metrics.StagedBytes+=entry.bytes
+   if metrics.StagedBytes>scratchLimit{return errRankScratch}
+   for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...)}
+   if cacheDir!=""{if s.rankStage==nil{s.rankStage=map[string]rankStageEntry{}};s.rankStage[key]=entry}
    _,free,known:=storageCapacity(s.workRoot())
    if !known||free<512*1024*1024+uint64(stageEngineMB)*1000000{return errRankScratch}
   }
