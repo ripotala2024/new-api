@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -368,40 +369,88 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 		g := groupOf(it.ID)
 		grp, ok := byGroup[g]
 		if !ok {
-			grp = &navGroup{Group: g, Order: groupOrder(g)}
+			grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
 			byGroup[g] = grp
 		}
 		grp.Items = append(grp.Items, it)
 	}
-	// datasource 可见时，在「监控」组注入余额监控虚拟项（复用 datasource 权限，不单独建权限实体）。
-	for _, it := range nav {
-		if it.ID != "datasource" {
-			continue
-		}
-		// 虚拟项复用 datasource 的 level，避免前端对其取不到权限而误禁用写按钮。
-		mon := navItem{ID: "datasource-monitor", Title: "渠道余额监控", Path: "/f/datasource/monitor", Level: it.Level}
-		g := groupOf(mon.ID)
-		grp, ok := byGroup[g]
-		if !ok {
-			grp = &navGroup{Group: g, Order: groupOrder(g)}
-			byGroup[g] = grp
-		}
-		grp.Items = append(grp.Items, mon)
-		break
+	// 合并后的本地监控入口复用原 feature 的权限，不另建 RBAC 权限实体。
+	if level := maxNavLevel(nav, "errmon", "latmon", "billingalert"); level != "" {
+		appendNavItem(byGroup, "error-monitor", "错误监控", "/f/errmon/", level)
+	}
+	if level := maxNavLevel(nav, "datasource", "userbalance"); level != "" {
+		appendNavItem(byGroup, "balance-monitor", "余额监控", "/f/datasource/monitor", level)
+	}
+
+	// 分析站是独立只读站点，当前嵌入票据只授予超级管理员；配置缺失时不展示死链。
+	if s.isSuperAdmin(s.currentUser(r)) && strings.TrimSpace(os.Getenv("OPS_ANALYTICS_EMBED_URL")) != "" {
+		appendNavItem(byGroup, "analytics-overview", "经营总览", "/analytics/embed?page=overview", authz.LevelWrite)
+		appendNavItem(byGroup, "analytics-rank", "分类排行", "/analytics/embed?page=rank", authz.LevelWrite)
+		appendNavItem(byGroup, "analytics-bills", "账单中心", "/analytics/embed?page=bills", authz.LevelWrite)
+		appendNavItem(byGroup, "analytics-logs", "日志查询", "/analytics/embed?page=logs", authz.LevelWrite)
+	}
+
+	// 监测站由数据源设置中的监控站点 registry 驱动；页面内部再按智力/可用性选择站点。
+	if level := maxNavLevel(nav, "datasource"); level != "" {
+		appendNavItem(byGroup, "probe-intelligence", "智力监测", "/f/mhome/monitor?kind=intelligence", level)
+		appendNavItem(byGroup, "probe-availability", "可用性监测", "/f/mhome/monitor?kind=availability", level)
 	}
 	out := make([]navGroup, 0, len(byGroup))
 	for _, g := range byGroup {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
-	// 超管追加「系统管理」分组，指向 /admin/ 控制台。
+	// 用户与角色属于「系统与运维」，不再单独占一个顶层分组。
 	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
-		out = append(out, navGroup{
-			Group: "系统管理", Order: 9999,
-			Items: []navItem{{ID: "admin", Title: "用户与角色", Path: "/admin/"}},
-		})
+		g := groupOps
+		grp, ok := byGroup[g]
+		if !ok {
+			grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
+			byGroup[g] = grp
+			out = append(out, *grp)
+		}
+		for i := range out {
+			if out[i].Group == groupTitle(g) {
+				out[i].Items = append(out[i].Items, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
+				break
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
 	}
 	writeJSON(w, out)
+}
+
+func appendNavItem(groups map[string]*navGroup, id, title, path, level string) {
+	g := groupOf(id)
+	grp, ok := groups[g]
+	if !ok {
+		grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
+		groups[g] = grp
+	}
+	for _, item := range grp.Items {
+		if item.ID == id {
+			return
+		}
+	}
+	grp.Items = append(grp.Items, navItem{ID: id, Title: title, Path: path, Level: level})
+}
+
+func maxNavLevel(items []navItem, ids ...string) string {
+	best := ""
+	for _, id := range ids {
+		for _, item := range items {
+			if item.ID != id {
+				continue
+			}
+			if item.Level == authz.LevelWrite {
+				return authz.LevelWrite
+			}
+			if item.Level == authz.LevelRead {
+				best = authz.LevelRead
+			}
+		}
+	}
+	return best
 }
 
 // handleDingTalkMiniAppLogin 使用一次性 authCode 换取本地 Bearer Session。
