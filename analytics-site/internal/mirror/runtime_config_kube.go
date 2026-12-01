@@ -19,19 +19,20 @@ type kubeRuntimePlan struct {
 }
 func(s *Server) routesKubeEdit(req runtimeEdit)bool{
  if req.KubeRollback{return true}
- if s.kube==nil{return false}
+ if s.kube==nil&&s.kubeError==""{return false}
  for k:=range req.Changes{if kubeEditable(k){return true}}
  return false
 }
 func(s *Server) bindLegacyKubeVersion(ctx context.Context,req *runtimeEdit)error{
  if !s.routesKubeEdit(*req){return nil}
+ if s.kube==nil{return errors.New("K3S_CONFIG_DISABLED")}
  m,e:=s.kube.get(ctx);if e!=nil{return e};req.KubeVersion=m.Metadata.ResourceVersion;return nil
 }
 func(s *Server) localRuntimeCandidate(req runtimeEdit)(map[string]string,error){
  c:=s.opt.Runtime
  values,e:=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{return nil,e}
  // A local history rollback must not undo a ConfigMap-owned parameter.
- if s.kube!=nil&&req.RestoreVersion!=nil{
+ if (s.kube!=nil||s.kubeError!="")&&req.RestoreVersion!=nil{
   for k:=range c.fields{if kubeEditable(k){if v,ok:=c.state.Current.Values[k];ok{values[k]=v}else{delete(values,k)}}}
  }
  return values,nil
@@ -64,7 +65,7 @@ func kubeNeedsRestart(c *runtimeConfig,desired map[string]string)bool{
 func(s *Server) unifiedConfigView(ctx context.Context)map[string]any{
  c:=s.opt.Runtime;v:=c.view()
  if s.kube==nil{
-  if s.kubeError!=""{v["k3s"]=map[string]any{"enabled":false,"error":s.kubeError}}
+  if s.kubeError!=""{fields:=v["fields"].([]runtimeFieldView);for i:=range fields{if kubeEditable(fields[i].Key){fields[i].Editable=false;fields[i].Storage="configmap"}};v["fields"]=fields;v["k3s"]=map[string]any{"enabled":false,"error":s.kubeError}}
   return v
  }
  fields:=v["fields"].([]runtimeFieldView)
@@ -135,10 +136,10 @@ func(s *Server) kubeRuntimePreview(p kubeRuntimePlan)map[string]any{
  diff:=c.diff(c.active,p.desired)
  for i:=range diff{if p.restart{diff[i].Apply="restart"}}
  // Include ownership-only migration and rollback even when values match.
- for k,v:=range p.change.After{
+ for k:=range p.change.After{
   if k==kubeLockKey{continue}
   found:=false;for _,d:=range diff{if d.Key==k{found=true;break}}
-  if !found{f:=c.fields[k];mode:=f.Apply;if p.restart{mode="restart"};diff=append(diff,runtimeConfigDiff{Key:k,Label:f.Label,From:c.active[k],To:v,Apply:mode})}
+  if !found{f:=c.fields[k];mode:=f.Apply;if p.restart{mode="restart"};diff=append(diff,runtimeConfigDiff{Key:k,Label:f.Label,From:c.active[k],To:p.desired[k],Apply:mode})}
  }
  return map[string]any{"version":c.state.Current.Version,"restart_required":p.restart,"changes":diff,"active_changes":diff,"tests_required":[]string{},"storage":"configmap"}
 }
@@ -155,6 +156,8 @@ func(s *Server) applyKubeRuntime(ctx context.Context,p kubeRuntimePlan)(kubeConf
  if s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().Bulk!=nil||s.activationBlocked(){return kubeConfigMap{},errBulkBusy}
  updated,e:=s.kube.patch(ctx,p.current,p.change);if e!=nil{return kubeConfigMap{},e}
  for k,v:=range p.change.After{if updated.Data[k]!=v{return kubeConfigMap{},errors.New("K3S_PATCH_UNCONFIRMED")}}
+ for k,v:=range p.current.Data{if _,changed:=p.change.After[k];!changed&&updated.Data[k]!=v{return kubeConfigMap{},errors.New("K3S_PATCH_UNCONFIRMED")}}
+ for k:=range updated.Data{if _,existed:=p.current.Data[k];!existed{if _,changed:=p.change.After[k];!changed{return kubeConfigMap{},errors.New("K3S_PATCH_UNCONFIRMED")}}}
  // ConfigMap and its lock history are the only durable write. No local
  // overlay rewrite can fail after the cluster has accepted a change.
  c.base=p.base;c.locked=p.locks
