@@ -42,7 +42,7 @@ func runtimeFields()[]runtimeField{
   n("CORRECTION_SECONDS","sync","近期修正窗口（秒）","300","hot",300,86400),
   n("IO_BYTES_PER_SEC","sync","应用估算 I/O 字节/秒","4000000","hot",1,1000000000),
   n("IO_OPS_PER_SEC","sync","应用操作数/秒（0=不限）","0","hot",0,100000),
-  b("START_PAUSED","sync","启动时暂停普通同步","0","restart"),
+  f("START_PAUSED","sync","首次初始化暂停普通同步","1","restart","choice",false,0,0,[]string{"0","1"},"仅空仓库且无持久启停记录时生效；正常重启恢复管理员最后确认的启停意图，维护/恢复安全门禁优先。"),
   n("CATCHUP_BATCH_SIZE","sync","快速追平默认批次","5000","restart",1,10000),
   n("CATCHUP_IO_BYTES_PER_SEC","sync","快速追平默认字节/秒","4000000","restart",1000000,16000000),
   n("DUCKDB_MEMORY_MB","resources","管理端 DuckDB 内存 MB","400","hot",128,512),

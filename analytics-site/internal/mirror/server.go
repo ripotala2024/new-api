@@ -812,15 +812,16 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	case "trigger":
 		s.syncer.Trigger()
 	case "pause":
-  if !s.syncer.RequestPause(){fail(w,409,"CATCHUP_AUTO_RESUME_ACTIVE");return}
+  if e:=s.syncer.requestPause();e!=nil{
+   if errors.Is(e,errSyncIntentWrite){fail(w,500,e.Error())}else{fail(w,409,e.Error())};return
+  }
 		s.jobs.stopWarm()
 	case "resume":
   if s.syncer.Status().PGMaintenanceHold{fail(w,409,"PG_MAINTENANCE_ACTIVE");return}
   if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
-		if !s.syncer.Resume() {
-			fail(w, 409, "BULK_IMPORT_ACTIVE")
-			return
-		}
+		if e:=s.syncer.requestResume();e!=nil{
+   if errors.Is(e,errSyncIntentWrite){fail(w,500,e.Error())}else{fail(w,409,"BULK_IMPORT_ACTIVE")};return
+  }
 		s.syncer.Trigger()
 	default:
 		fail(w, 400, "INVALID_ACTION")
@@ -1110,7 +1111,11 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
 	defer cache.Close()
 	syncer := NewSyncer(store, o.Source, cfg, o.HistoryDays)
- if o.Mode=="mirror"&&get("ANALYTICS_START_PAUSED")=="1"{syncer.Pause(true)}
+ if o.Mode=="mirror"{
+  identity,e:=o.Source.Identity();if e!=nil{return e}
+  activation,e:=syncActivationGeneration(control);if e!=nil{return e}
+  syncer.initializeSyncIntent(identity,activation,get("ANALYTICS_START_PAUSED")=="0")
+ }
 	if o.Mode == "demo" {
 		if _, e = SeedDemo(ctx, store); e != nil {
 			return e

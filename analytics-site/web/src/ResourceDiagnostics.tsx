@@ -41,6 +41,9 @@ export default function ResourceDiagnostics({status}:{status:Obj}){
  const running=d.active_job==='read'?'查询 / 读取':d.active_job==='write'?'写入 / 预聚合':d.busy?'快照维护':'空闲'
  const redisState=status.redis_ok===true?'连接正常':status.redis_ok===false?'连接异常':'待检查'
  return <div data-testid="resource-diagnostics">
+  <Section title="同步启停与重启恢复" description="普通同步按持久化意图恢复，首次安装、旧版本未知状态及维护/恢复安全门禁优先。">
+   <FieldGrid items={[['运行状态',status.sync?.paused?'已暂停':status.sync?.running?'同步中':'待命'],['已持久化意图',status.sync?.intent?.known?(status.sync.intent.enabled?'开启':'暂停'):'未知'],['恢复原因',({first_start:'首次初始化',legacy_state_unknown:'旧版本状态未知',persisted_pause:'保持暂停',restart_recovered:'重启自动恢复',operator_pause:'人工暂停',operator_resume:'人工恢复',interrupted_import:'导入中断',pg_maintenance:'PG 维护',pg_maintenance_interrupted:'PG 维护中断',catchup_completed:'追平完成',source_or_restore_changed:'恢复代次或来源变化',invalid_state:'状态无效',persistence_failed:'持久化失败',pg_maintenance_completed:'PG 维护完成'} as Obj)[status.sync?.intent?.reason]||'—'],['自动恢复时间',time(status.sync?.intent?.recovered_at)],['状态更新时间',time(status.sync?.intent?.updated_at)],['状态错误',status.sync?.intent?.error||'—']]}/>
+  </Section>
   <Section title="Analytics Site · Go 进程" description="应用自身运行时内存及缓存统计；不包含独立 Redis 实例的内存。">
    <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
   </Section>
