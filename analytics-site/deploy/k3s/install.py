@@ -248,6 +248,20 @@ def pinned_image(value):
     return value
 
 
+def tagged_image(value):
+    repository, sep, tag=value.rpartition(':')
+    if (not sep or not re.fullmatch(r'[a-z0-9][a-z0-9._:/-]*',repository)
+            or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}',tag)
+            or tag.lower() in ('latest','replace-me') or repository.startswith('registry.example.invalid/')
+            or ':' in repository.rsplit('/',1)[-1] or any(part in ('','.','..') for part in repository.split('/'))):
+        fail('请输入实际发布的明确版本标签（例如 registry/team/analytics-site:v0.1.0），不要使用 latest；也支持完整 sha256 摘要')
+    return value
+
+
+def analytics_image(value):
+    return pinned_image(value) if '@' in value else tagged_image(value)
+
+
 def image_version(image):
     reference, _, sha = image.partition('@')
     _, _, tag = reference.rsplit('/', 1)[-1].partition(':')
@@ -305,9 +319,8 @@ def registry_auth(ctx, ns, pull, registry):
 def resolve_image(value, ctx, ns, pull):
     if '@' in value:
         return pinned_image(value)
-    repository, sep, tag=value.rpartition(':')
-    if not sep or not re.fullmatch(r'[a-z0-9][a-z0-9._:/-]*',repository) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}',tag):
-        fail('请输入明确的镜像标签，例如 registry/team/analytics-site:v0.1.0，或直接输入摘要')
+    value=tagged_image(value)
+    repository=value.rpartition(':')[0]
     registry=image_registry(repository)
     cfg=registry_auth(ctx,ns,pull,registry) if pull else {'auths':{}}
     # 将必要凭据限在进程私有的临时目录；不修改当前 Docker 登录，不下载镜像层。
@@ -322,6 +335,8 @@ def resolve_image(value, ctx, ns, pull):
             fail('读取仓库清单超时，请检查本机到镜像仓库的网络')
     if result.returncode:
         error=result.stderr.lower()
+        if any(x in error for x in ('not a docker command','unknown command','unknown flag','not installed')):
+            fail('可选摘要查询不可用；返回后选择直接使用版本标签，不需要 Docker Buildx')
         if any(x in error for x in ('unauthorized','denied','401','403')):
             fail('仓库拒绝读取该镜像清单，请检查拉取 Secret 权限')
         if 'manifest unknown' in error or 'name unknown' in error or '404 not found' in error:
@@ -659,6 +674,10 @@ def app_templates(ns, name, node, host, image, pull, owner, settings_digest):
         if '# render:' in text:
             fail('应用模板还有未解析的参数')
         if fn == 'statefulset.yaml':
+            # Version tags are checked by the target node on every Pod start.
+            # Existing digest-pinned references keep the original pull policy.
+            if '@' not in image:
+                text = text.replace('        image: '+json.dumps(image)+'\n','        image: '+json.dumps(image)+'\n        imagePullPolicy: Always\n',1)
             text = text.replace('  template:\n    metadata:\n', f'  template:\n    metadata:\n      annotations:\n        analytics-site/settings-checksum: "{settings_digest}"\n', 1)
             if pull:
                 text = text.replace('      # imagePullSecrets: [{name: analytics-registry}]', f'      imagePullSecrets: [{{name: {pull}}}]')
@@ -781,14 +800,23 @@ class SetupSession:
         if pull=='-': pull=''
         if pull: label(pull)
         if saved_image and requested_image==default_image:
-            # 未改版本时保留原摘要，不因标签被重新发布而换镜像。
-            image=pinned_image(saved_image)
+            # 保留已有摘要或标签，不因同标签被重新发布而偷偷转换引用。
+            image=analytics_image(saved_image)
         else:
-            image=resolve_image(requested_image,a.context,a.namespace,pull)
-            if image!=requested_image:
-                print(f'已验证镜像 {requested_image}，并固定仓库返回的摘要。')
-                if a.wizard and choose(f'采用镜像版本 {image_version(image)}？',[('yes','确认采用'),('no','取消设置')])!='yes':
-                    fail('未确认使用该镜像版本，未保存')
+            image=analytics_image(requested_image)
+            if '@' not in image:
+                mode=choose('镜像引用方式',[('tag','直接使用版本标签（推荐，无需 Docker / Buildx）'),('pin','查询仓库并锁定摘要（可选，需要 Buildx）')]) if a.wizard else 'tag'
+                if mode is None:
+                    fail('未确认镜像引用方式，未保存')
+                if mode=='pin':
+                    image=resolve_image(image,a.context,a.namespace,pull)
+                    print(f'已读取镜像 {requested_image} 的仓库摘要。')
+                    if choose(f'采用镜像版本 {image_version(image)}？',[('yes','确认采用'),('no','取消设置')])!='yes':
+                        fail('未确认使用该镜像版本，未保存')
+                else:
+                    print('已使用明确版本标签；安装器未验证仓库清单，K3s 将在目标节点使用拉取 Secret 拉取镜像。')
+        if '@' not in image:
+            print('请确保版本标签不会被重新发布；如需完全固定镜像内容，可直接输入仓库@sha256摘要。')
         old.update(image=image,pull=pull)
 
     def edit_pg(self):
@@ -995,6 +1023,7 @@ class SetupSession:
         path=self.path
         vals=dict(old)
         name,node,site,display,host,image,pull=(vals[k] for k in ('name','node','site','display','host','image','pull'))
+        image=analytics_image(image)
         dsn,admin,master,redis_url,redis_mode,redis_image,redis_password=(vals[k] for k in ('dsn','admin','master','redis_url','redis_mode','redis_image','redis_password'))
         backup,endpoint,bucket,region,prefix=(vals[k] for k in ('backup','endpoint','bucket','region','prefix'))
         ak,sk,sts=(vals.get(k,'') for k in ('ak','sk','sts'))

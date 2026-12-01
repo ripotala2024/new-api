@@ -253,6 +253,39 @@ class InstallationTest(unittest.TestCase):
         with self.assertRaises(helpers['ConfigError']):
             resolve('unknown.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
 
+    def test_direct_version_image_needs_no_docker_or_registry_secret_read(self):
+        from unittest.mock import patch
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        step=helpers['SetupSession'].edit_image if 'SetupSession' in helpers else None
+        if step is None:
+            step=next(c.edit_image for c in helpers.values() if isinstance(c,type) and 'edit_image' in c.__dict__)
+        env=step.__globals__
+        image='registry.local:5000/team/analytics-site:v0.1.9'
+        def no_registry(*args,**kwargs):
+            self.fail('direct tag mode must not inspect registry or read its Secret')
+        env['resolve_image']=no_registry
+        env['registry_auth']=no_registry
+        env['pull_secret_suggestion']=lambda *args:''
+        values={}
+        session=Namespace(a=Namespace(context='fixture',namespace='newapi-master',wizard=True),values=values,previous=None)
+        replies=iter((image,'pull-secret'))
+        env['ask']=lambda *args,**kwargs:next(replies)
+        env['choose']=lambda title,options,*args,**kwargs:options[0][0]
+        with patch.object(subprocess,'run',side_effect=no_registry), contextlib.redirect_stdout(io.StringIO()):
+            step(session)
+        self.assertEqual(values,{'image':image,'pull':'pull-secret'})
+        replies=iter((image,'pull-secret'))
+        with patch.object(subprocess,'run',side_effect=no_registry), contextlib.redirect_stdout(io.StringIO()):
+            step(session)
+        self.assertEqual(values['image'],image)
+        self.assertEqual(helpers['analytics_image'](image),image)
+        for bad in ('registry.local/team/image','registry.local/team/image:latest','registry.example.invalid/image:v1','registry.local/team/image:v1 bad'):
+            with self.assertRaises(helpers['ConfigError']):
+                helpers['analytics_image'](bad)
+        yaml=helpers['app_templates']('fixture','app','fixture-node','/data/analytics-site',image,'pull-secret','owner','a'*64)
+        self.assertIn('image: "'+image+'"',yaml)
+        self.assertIn('imagePullPolicy: Always',yaml)
+
     def test_legacy_image_pin_keeps_working_without_inventing_a_version(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         image='registry.local:5000/team/analytics-site@sha256:'+'a'*64
