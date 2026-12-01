@@ -269,6 +269,12 @@ type BulkImportStatus struct {
  LastBatchBytes int `json:"last_batch_bytes,omitempty"`
  LastBatchStop string `json:"last_batch_stop,omitempty"`
  LastBatchTiming *bulkPageTiming `json:"last_batch_timing,omitempty"`
+ RecentBatchTiming *bulkTimingSummary `json:"recent_batch_timing,omitempty"`
+ RankRebuildMS int64 `json:"rank_rebuild_ms"`
+ RankLastDayMS int64 `json:"rank_last_day_ms"`
+ RankRebuiltDays int `json:"rank_rebuilt_days"`
+ RankDayStartedAt int64 `json:"rank_day_started_at,omitempty"`
+ FinalPublishMS int64 `json:"final_publish_ms"`
  SourceRetryReason string `json:"source_retry_reason,omitempty"`
 	Phase string `json:"phase"`
 	RankDay string `json:"rank_day,omitempty"`
@@ -504,6 +510,7 @@ func finishBulkState(status *SyncStatus,cp *BulkCheckpoint,result string,stopReq
 func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
  s.mu.Lock();cp:=cloneBulkCheckpoint(s.bulkCheckpoint);budget:=s.bulkBudget;s.mu.Unlock()
  total=cp.Rows
+ recentTimings:=make([]bulkPageTiming,0,20)
  defer func(){
   m:=s.Store.Current()
   s.mu.Lock();defer s.mu.Unlock()
@@ -565,7 +572,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
      continue
     }
-   if pacer!=nil{if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e}}
+   if pacer!=nil{paceStarted:=time.Now();if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e};recordBulkDuration(timing,"source_pace",paceStarted)}
    if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
    if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("source page did not exhaust its frozen cutoff")}
    next:=cloneBulkCheckpoint(cp)
@@ -594,15 +601,19 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    }
    cp=next;total=cp.Rows
    elapsed:=time.Since(started)
-   timing.TotalMS=elapsed.Milliseconds()
-   timing.OtherMS=max(0,timing.TotalMS-timing.PGReadMS-timing.EngineOpenMS-timing.StageMS-timing.CompareMS-timing.ParquetMS-timing.VerifyMS-timing.PublishMS)
+   timing.finalize(elapsed)
    seconds:=elapsed.Seconds();if seconds<.001{seconds=.001}
    s.mu.Lock();st:=&s.status.Bulk
    s.status.Rows=total;st.Rows=total;st.Pages=cp.Pages;st.KindRows=cp.KindRows;st.CompletedKinds=cp.KindIndex
    st.EffectiveBatch=effective;st.Phase=phase;st.CursorUnix=page.Next.Stamp/scale
    st.TaskRepairDone=cp.TaskRepairDone
    if cp.Catchup&&cp.KindIndex==len(kinds)&&!cp.TaskRepairDone{st.CompletedKinds=len(kinds)-1;st.Kind="task";st.Phase="task_repair";st.CursorUnix=cp.TaskRepairCursor.Stamp}
-   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix();st.LastBatchRows=len(page.Rows);st.LastBatchBytes=page.Bytes;st.LastBatchStop=page.StopReason;st.LastBatchTiming=timing}
+   if len(page.Rows)>0{
+     if len(recentTimings)==20{copy(recentTimings,recentTimings[1:]);recentTimings=recentTimings[:19]}
+     recentTimings=append(recentTimings,*timing)
+     st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix();st.LastBatchRows=len(page.Rows);st.LastBatchBytes=page.Bytes;st.LastBatchStop=page.StopReason;st.LastBatchTiming=timing
+     st.RecentBatchTiming=summarizeBulkTimings(recentTimings)
+    }
    s.mu.Unlock()
    break
   }
@@ -614,10 +625,13 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   if err=ctx.Err();err!=nil{return total,err}
   days:=missingDerivedDays(s.Store.Current(),fromUnix,toUnix)
   s.mu.Lock();s.status.Bulk.Kind="";s.status.Bulk.Phase="rank";s.status.Bulk.RankDaysRemaining=len(days);s.status.Bulk.Rate=0
-  if len(days)>0{s.status.Bulk.RankDay=days[0]}else{s.status.Bulk.RankDay=""}
+  if len(days)>0{s.status.Bulk.RankDay=days[0];s.status.Bulk.RankDayStartedAt=time.Now().Unix()}else{s.status.Bulk.RankDay="";s.status.Bulk.RankDayStartedAt=0}
   s.mu.Unlock()
   if len(days)==0{break}
+  dayStarted:=time.Now()
   _,err=s.Store.applyWithCoverage(ctx,nil,old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:cp,DeferRank:true,RebuildDay:days[0]})
+  dayMS:=time.Since(dayStarted).Milliseconds()
+  s.mu.Lock();s.status.Bulk.RankRebuildMS+=dayMS;s.status.Bulk.RankLastDayMS=dayMS;s.status.Bulk.RankDayStartedAt=0;if err==nil{s.status.Bulk.RankRebuiltDays++};s.mu.Unlock()
   if err!=nil{return total,fmt.Errorf("finalize derived day %s: %w",days[0],err)}
  }
  if err=checkFree(s.Store.Root);err!=nil{return total,err}
@@ -642,7 +656,9 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   // older submitted tasks already landed in their original day partitions.
   p:=progress["task"];p.Repair=cp.TaskRepairCursor;p.RepairEnd=0;p.HandoffFrom=0;progress["task"]=p
  }
+ publishStarted:=time.Now()
  _,err=s.Store.applyWithCoverage(ctx,nil,progress,asOf,nil,&coverage,applyOptions{Budget:budget})
+ s.mu.Lock();s.status.Bulk.FinalPublishMS=time.Since(publishStarted).Milliseconds();s.mu.Unlock()
  return total,err
 }
 

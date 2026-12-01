@@ -3,7 +3,8 @@ type Obj=Record<string,any>
 export const queryJobErrors:Obj={
  QUERY_QUEUE_FULL:'后台计算队列已满，请等待已有任务或取消不需要的任务',
  WARM_DEFERRED:'当前有查询或维护任务，预热请在空闲时重试',
- WARM_PREEMPTED:'预热已为查询或维护任务让行；已完成的缓存保留，可稍后重试',
+ WARM_PREEMPTED:'预热已为查询、维护任务或资源保护让行；已完成的缓存保留，可稍后重试',
+ WARM_STARTUP_DELAY:'服务刚启动，等待资源稳定',WARM_RESTART_COOLDOWN:'上次运行可能在预热期间中断，正在重启保护退避',WARM_RESOURCE_PRESSURE:'资源压力较高，暂缓预热',WARM_RESOURCE_THROTTLED:'资源紧张，降低预热频率',WARM_GUARD_STORAGE_ERROR:'无法保存资源保护记录，暂缓预热',WARM_INTERRUPTED:'上次预热中断，保留已完成进度并等待续跑',WARM_CHECKPOINT_WRITE_FAILED:'预热断点写入失败，重启后可能无法恢复最新进度',WARM_CHECKPOINT_READ_FAILED:'无法读取预热断点，请重新检查并启动缺失日期预热',
  QUERY_JOB_EXPIRED:'查询任务已过期，请重新查询',
  QUERY_CANCELED:'查询已取消',QUERY_TIMEOUT:'后台计算超过时间预算，请检查资源或预聚合覆盖',
  QUERY_MEMORY_LIMIT:'DuckDB 内存不足；请检查预聚合、查询范围及日常引擎预算',
@@ -94,6 +95,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={dailyRanking} disabled={dailyActive} onChange={e=>setDailyRanking(e.target.checked)}/>五维排行</label>
      <Btn primary disabled={busy||dailyActive||!dailyRows.length||!dailyOverview&&!dailyRanking||!!sync.bulk_checkpoint} onClick={()=>act('/admin/preaggregates/daily-warm',{overview:dailyOverview,ranking:dailyRanking},'已提交全部缺失日期预热')}>预热全部缺失日期</Btn>
     </div>
+    {daily.persistence_error&&<p role="alert" className="text-xs text-amber-800">{queryJobErrors[daily.persistence_error]||daily.persistence_error}</p>}
     {daily.id&&<div className="rounded-lg border border-line p-3 space-y-2" data-testid="daily-warm-progress"><div className="flex items-center justify-between gap-2"><b>自然日预热 · {dailyStates[daily.state]||daily.state}</b><span className="text-sm tabular-nums">{Number(daily.done||0)+Number(daily.failed||0)} / {daily.total}</span></div>
      <div className="h-2 rounded bg-slate-100 overflow-hidden"><div className="h-full bg-teal-600" style={{width:(daily.total?100*(daily.done+daily.failed)/daily.total:100)+'%'}}/></div>
      <p className="text-xs text-muted">当前 {daily.date||'—'} · {daily.shape==='statistics-history'?'经营总览':daily.shape?'五维排行':'—'} · 已完成 {daily.done}（已有缓存 {daily.skipped}） · 失败 {daily.failed} {daily.error?' · '+(queryJobErrors[daily.error]||daily.error):''}</p>

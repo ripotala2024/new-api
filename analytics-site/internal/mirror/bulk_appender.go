@@ -7,12 +7,13 @@ import (
  "errors"
  "fmt"
  "math"
+ "sort"
  "time"
 
  "github.com/duckdb/duckdb-go/v2"
 )
 
-// Only historical import uses the Appender. Incoming is a connection-local
+// Both historical import and quick catch-up use the Appender. Incoming is a connection-local
 // temporary table, and a failed append never publishes a Parquet candidate
 // or advances CURRENT. Preserve database/sql's nullable scalar conversion.
 func appendHistoricalRows(ctx context.Context,db *sql.DB,rows []Row,seq int64)error{
@@ -38,10 +39,14 @@ func appendHistoricalRows(ctx context.Context,db *sql.DB,rows []Row,seq int64)er
 }
 
 // Durations belong to the last successfully published page only. PG read
-// includes connect, transaction, decode and commit. Remaining time includes
-// gate waits, bookkeeping and engine teardown.
+// includes connect, transaction, decode and commit. Pacing, gate admission
+// and engine teardown are measured separately; OtherMS is the residual.
 type bulkPageTiming struct{
  PGReadMS int64 `json:"pg_read_ms"`
+ SourcePaceMS int64 `json:"source_pace_ms"`
+ GateWaitMS int64 `json:"gate_wait_ms"`
+ StagePaceMS int64 `json:"stage_pace_ms"`
+ CleanupMS int64 `json:"cleanup_ms"`
  EngineOpenMS int64 `json:"engine_open_ms"`
  StageMS int64 `json:"stage_ms"`
  CompareMS int64 `json:"compare_ms"`
@@ -55,6 +60,10 @@ func recordBulkDuration(target *bulkPageTiming,field string,start time.Time){
  if target==nil{return}
  ms:=time.Since(start).Milliseconds()
  switch field{
+ case "source_pace":target.SourcePaceMS+=ms
+ case "gate":target.GateWaitMS+=ms
+ case "stage_pace":target.StagePaceMS+=ms
+ case "cleanup":target.CleanupMS+=ms
  case "engine":target.EngineOpenMS+=ms
  case "stage":target.StageMS+=ms
  case "compare":target.CompareMS+=ms
@@ -62,4 +71,32 @@ func recordBulkDuration(target *bulkPageTiming,field string,start time.Time){
  case "verify":target.VerifyMS+=ms
  case "publish":target.PublishMS+=ms
  }
+}
+
+func(t *bulkPageTiming) finalize(total time.Duration){
+ t.TotalMS=total.Milliseconds()
+ t.OtherMS=max(0,t.TotalMS-t.PGReadMS-t.SourcePaceMS-t.GateWaitMS-t.EngineOpenMS-t.StagePaceMS-t.StageMS-t.CompareMS-t.ParquetMS-t.VerifyMS-t.PublishMS-t.CleanupMS)
+}
+
+type bulkTimingSummary struct{
+ Count int `json:"count"`
+ Mean bulkPageTiming `json:"mean"`
+ P95 bulkPageTiming `json:"p95"`
+}
+func(t *bulkPageTiming) fields()[]*int64{
+ return []*int64{&t.PGReadMS,&t.SourcePaceMS,&t.GateWaitMS,&t.EngineOpenMS,&t.StagePaceMS,&t.StageMS,&t.CompareMS,&t.ParquetMS,&t.VerifyMS,&t.PublishMS,&t.CleanupMS,&t.OtherMS,&t.TotalMS}
+}
+// Nearest-rank P95 of each stage independently; stage percentiles are not additive.
+func summarizeBulkTimings(samples []bulkPageTiming)*bulkTimingSummary{
+ n:=len(samples);if n==0{return nil}
+ out:=&bulkTimingSummary{Count:n}
+ mean,p95:=out.Mean.fields(),out.P95.fields()
+ values:=make([]int64,n)
+ for i:=range mean{
+  var sum int64
+  for j:=range samples{v:=*samples[j].fields()[i];values[j]=v;sum+=v}
+  sort.Slice(values,func(a,b int)bool{return values[a]<values[b]})
+  *mean[i]=sum/int64(n);*p95[i]=values[(95*n+99)/100-1]
+ }
+ return out
 }
