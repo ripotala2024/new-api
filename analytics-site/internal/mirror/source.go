@@ -31,7 +31,7 @@ type Source struct{
 	IncludeText bool
 }
 
-type Page struct{Rows []Row; Positions []Cursor; Next Cursor; Exhausted bool; Bytes int}
+type Page struct{Rows []Row; Positions []Cursor; Next Cursor; Exhausted bool; Bytes int; StopReason string}
 func (s Source) connect(ctx context.Context)(*pgx.Conn,error){
 	cfg,err:=pgx.ParseConfig(s.DSN)
 	if err!=nil{return nil,errors.New("invalid mirror PG connection configuration")}
@@ -82,14 +82,15 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 	rows,err:=tx.Query(ctx,q,after.Stamp,after.ID,cutoff,limit+1)
 	if err!=nil{return Page{},sourceReadFailure(ctx,"source projection",err)}
 	defer rows.Close()
-	page:=Page{Next:after,Exhausted:true}
+	page:=Page{Next:after,Exhausted:true,StopReason:"exhausted"}
+	maxBytes:=sourceBatchBytes(ctx)
 	for rows.Next(){
-		if len(page.Rows)>=limit{page.Exhausted=false;break}
+		if len(page.Rows)>=limit{page.Exhausted=false;page.StopReason="rows";break}
 		var pos Cursor;var raw []byte
 		if err=rows.Scan(&pos.Stamp,&pos.ID,&raw);err!=nil{return Page{},sourceReadFailure(ctx,"source row decode",err)}
-		if page.Bytes+len(raw)>MaxBatchBytes {
+		if sourcePageExceedsBytes(page.Bytes,len(raw),maxBytes) {
 			if len(page.Rows)==0{return Page{},errors.New("single source row exceeds batch byte limit")}
-			page.Exhausted=false;break
+			page.Exhausted=false;page.StopReason="bytes";break
 		}
 		row,decodeErr:=decodeSourceRow(raw,kind)
 		if decodeErr!=nil{return Page{},fmt.Errorf("%s source row type mismatch",kind)}
