@@ -86,8 +86,8 @@ func TestNavLevel_ReadonlyUser(t *testing.T) {
 	groups := decodeNav(t, ts, m, "reader")
 	assert.Equal(t, authz.LevelRead, levelOf(groups, "logaggr"))
 	assert.Equal(t, authz.LevelRead, levelOf(groups, "datasource"))
-	// 虚拟项复用 datasource 的 level。
-	assert.Equal(t, authz.LevelRead, levelOf(groups, "datasource-monitor"))
+	// 合并入口复用 datasource 的 level。
+	assert.Equal(t, authz.LevelRead, levelOf(groups, "balance-monitor"))
 }
 
 // TestNavLevel_WriteUser 写用户可见项 level 应为 write。
@@ -108,7 +108,7 @@ func TestNavLevel_WriteUser(t *testing.T) {
 
 	groups := decodeNav(t, ts, m, "writer")
 	assert.Equal(t, authz.LevelWrite, levelOf(groups, "datasource"))
-	assert.Equal(t, authz.LevelWrite, levelOf(groups, "datasource-monitor"))
+	assert.Equal(t, authz.LevelWrite, levelOf(groups, "balance-monitor"))
 }
 
 // TestNavLevel_SuperAdmin 超管所有项固定 write。
@@ -125,7 +125,7 @@ func TestNavLevel_SuperAdmin(t *testing.T) {
 
 	groups := decodeNav(t, ts, m, "ops")
 	assert.Equal(t, authz.LevelWrite, levelOf(groups, "datasource"))
-	assert.Equal(t, authz.LevelWrite, levelOf(groups, "datasource-monitor"))
+	assert.Equal(t, authz.LevelWrite, levelOf(groups, "balance-monitor"))
 }
 
 // TestNavLevel_NoAuthz 无 Authz（旧行为）时所有项固定 write。
