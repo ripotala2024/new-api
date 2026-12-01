@@ -342,6 +342,33 @@ class InstallationTest(unittest.TestCase):
         self.assertNotIn('cloud-secret',out.getvalue())
         self.assertEqual([c for c in calls if c[0]=='secret'],[('secret','local-redis-secret')])
 
+    def test_redis_wizard_offers_local_service_and_retains_manual_fallback(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        session=helpers['SetupSession'].__new__(helpers['SetupSession'])
+        session.a=Namespace(context='fixture',namespace='newapi-master',wizard=True)
+        session.values={'name':'analytics-site'}
+        session.previous=None
+        session.completed={'identity'}
+        session.hints=({'redis':{'spec':{'selector':{'app':'redis'},'ports':[{'port':6379}]}}},
+                       {'REDIS_CONN_STRING':'redis://:cloud-secret@cloud.example/0'})
+        env=session.edit_redis.__globals__
+        picked=[]
+        replies=iter(('local','local'))
+        def choose(title,options,default=0,header=''):
+            self.assertEqual(title,'缓存方式')
+            self.assertEqual([key for key,_ in options],['local','existing','bundled'])
+            self.assertEqual(options[default][0],'local')
+            picked.append(header)
+            return next(replies)
+        env['choose']=choose
+        results=iter(((None,'只读校验失败'),('redis://:local-secret@redis.newapi-master.svc:6379/2','')))
+        env['local_redis_settings']=lambda *_:next(results)
+        session.edit_redis()
+        self.assertEqual(session.values['redis_mode'],'existing')
+        self.assertEqual(session.values['redis_image'],'')
+        self.assertEqual(urlsplit(session.values['redis_url']).hostname,'redis.newapi-master.svc')
+        self.assertIn('只读校验失败',picked[1])
+
     def test_local_redis_manual_credentials_and_failed_probe(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         fn=helpers['local_redis_settings']; env=fn.__globals__
