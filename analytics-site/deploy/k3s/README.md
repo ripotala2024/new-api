@@ -68,3 +68,6 @@
 新版默认使用固定 `ANALYTICS_DATA_DIR` 作为恢复管理卷，旧安装的 `ANALYTICS_RESTORE_CONTROL_DIR=off` 兼容，无需重新部署配置。已完成来源绑定的暂存数据可在 Portal 选择「恢复到主目录」，确认后按快照安排恢复；已授权 K3s 时请求安全重建本 Pod，未授权时正常手工重启即可。不要将 `ANALYTICS_DATA_DIR` 或容器挂载指向暂存目录。旧仓库隔离归档，恢复水位后的数据重新从目标 PG 追平。旧配置中被禁用的历史启用指针不会因升级自动恢复。生产首次执行前先在测试站验收。
 
 直接标签模式依赖目标节点能够访问仓库，私有镜像继续通过所选 imagePullSecret 拉取。生成的分析站 StatefulSet 对标签使用 `imagePullPolicy: Always`，每次 Pod 启动由节点核对仓库；固定摘要仍是可复现部署的更严格选项。镜像发布应避免复用同一个版本标签。独立 Redis 的摘要要求不变。
+
+### 临时资源预算（历史导入）
+已有部署在 `./install.sh` 主菜单选择第 11 项「临时资源预算调整（历史导入）」。先只读显示当前 StatefulSet CPU/内存 requests 与 limits、原始预算和滚动状态。可选加速档（requests 2 CPU/4Gi，limits 4 CPU/8Gi）、自定义或恢复原始预算。原始 CPU/内存与临时值通过同一次带 resourceVersion/UID 前置条件的 JSON Patch 保存在该 StatefulSet 注解中；不同安装终端可继续管理，不依赖本地文件。不会覆盖其他资源、镜像、ConfigMap、Secret、卷或 Redis。调整与恢复均需输入 RESOURCE-BUDGET，正常滚动重建；先在 Portal 停止导入并暂停同步，等待所有后台任务结束，确认节点容量。CLI：`./install.sh resource-budget --context <原context> --namespace <原namespace> --output <原配置目录>` 只查看；添加 `--apply --resource-mode boost|custom|restore` 提交。发现外部 CPU/内存变化拒绝覆盖；临时预算期间禁止整套 install --apply 以免覆盖。实际 DuckDB 上限以 Pod 新资源和 Portal 检测为准。恢复不是定时任务，完成导入后请主动选择恢复；不自动删除 Pod，也不宣称预检能保证调度成功。

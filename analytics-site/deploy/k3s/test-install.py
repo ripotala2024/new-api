@@ -163,6 +163,50 @@ class InstallationTest(unittest.TestCase):
             objects['role']['rules'].append({'resources':['secrets'],'verbs':['get']})
             self.assertEqual(fn('ctx',ns,name,owner,sts),(False,True,True))
 
+    def test_temporary_resource_budget_preserves_original_and_other_resources(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        original={'requests':{'cpu':'200m','memory':'1Gi','ephemeral-storage':'128Mi'},
+                  'limits':{'cpu':'1','memory':'1Gi','ephemeral-storage':'512Mi'}}
+        uid='fixture-uid'
+        container={'name':'analytics','image':'existing-image','resources':original}
+        sts={'metadata':{'uid':uid,'resourceVersion':'17','annotations':{helpers['OWNER']:'owner'}}}
+        current=helpers['cpu_memory_resources'](original)
+        desired={'requests':{'cpu':'2','memory':'4Gi'},'limits':{'cpu':'4','memory':'8Gi'}}
+        patch=helpers['temporary_budget_patch'](sts,0,container,current,desired,None)
+        self.assertEqual(patch[1],{'op':'test','path':'/metadata/resourceVersion','value':'17'})
+        self.assertEqual(patch[3]['value']['limits']['ephemeral-storage'],'512Mi')
+        self.assertEqual(patch[3]['value']['requests']['memory'],'4Gi')
+        record=json.loads(patch[4]['value'])
+        self.assertEqual(record['before'],current)
+        sts['metadata']['annotations'][helpers['TEMP_BUDGET']]=patch[4]['value']
+        self.assertEqual(helpers['read_temporary_budget'](sts),record)
+        self.assertTrue(helpers['same_cpu_memory'](desired,{'requests':{'cpu':'2000m','memory':'4096Mi'},'limits':desired['limits']}))
+        container['resources']=patch[3]['value']
+        bigger={'requests':{'cpu':'4','memory':'8Gi'},'limits':{'cpu':'8','memory':'16Gi'}}
+        more=helpers['temporary_budget_patch'](sts,0,container,desired,bigger,record)
+        self.assertEqual(json.loads(more[4]['value'])['before'],current)
+        restored=helpers['temporary_budget_patch'](sts,0,container,desired,current,record,True)
+        self.assertEqual(restored[3]['value'],original)
+        self.assertEqual(restored[4]['op'],'remove')
+        self.assertFalse(helpers['same_cpu_memory'](current,desired))
+
+    def test_temporary_resource_budget_menu_preview_before_apply(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        menu=helpers['interactive']; env=menu.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); (path/'profile.json').touch()
+            calls=[]; replies=iter(('11','back','11','boost','11','restore','0'))
+            env['choose']=lambda *args,**kwargs:next(replies)
+            env['restore_menu_target']=lambda:('fixture','newapi-master',path)
+            env['show_menu_status']=lambda target: None
+            env['main']=lambda argv:calls.append(argv)
+            menu()
+        self.assertEqual(len(calls),5)
+        self.assertTrue(all(a[0]=='resource-budget' for a in calls))
+        self.assertTrue(all('--apply' not in calls[i] for i in (0,1,3)))
+        self.assertEqual(calls[2][-3:],['--apply','--resource-mode','boost'])
+        self.assertEqual(calls[4][-3:],['--apply','--resource-mode','restore'])
+
     def test_config_access_is_name_scoped(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         items=helpers['config_access_resources']('test-ns','custom-app','fixture-owner')
