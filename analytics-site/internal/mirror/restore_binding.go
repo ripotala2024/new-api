@@ -12,6 +12,7 @@ import (
  "strings"
  "time"
 
+ "github.com/jackc/pgx/v5"
  "github.com/QuantumNous/new-api/analytics-site/internal/config"
  "github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
@@ -38,6 +39,7 @@ func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAncho
   if days[k]==nil{days[k]=map[string]int64{}};days[k][d]+=f.Rows
  }
  err=s.Read(ctx,func(db *sql.DB)error{
+  reportQueryPhase(ctx,"restore_anchor",0,0)
   for _,kind:=range kinds{
    dates:=[]string{};for d:=range days[kind]{dates=append(dates,d)};sort.Strings(dates)
    if len(dates)==0{continue}
@@ -50,19 +52,24 @@ func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAncho
      if from<m.CoverageStart{from=m.CoverageStart};if to>m.DataAsOf{to=m.DataAsOf}
      parts:=segmentCount(days[kind][dates[i]],32768)
      var best restoreAnchor
-     for bucket:=0;bucket<parts;bucket++{
+     // Retry an exhausted memory/spill bucket by splitting its identity
+     // hash space; each child still selects the exact latest revision.
+     e=compareSegments(ctx,parts,func(n,bucket int)error{
       if e:=ctx.Err();e!=nil{return e}
-      base:=s.projectedRelation(m,kind,from,to,false,parts,bucket,"id,site,source_id,created_at,request_id")
+      base:=s.projectedRelation(m,kind,from,to,false,n,bucket,"id,site,source_id,created_at,request_id")
       q:=fmt.Sprintf("SELECT id,site,source_id,created_at,request_id FROM %s WHERE created_at >= %d AND created_at < %d ORDER BY created_at %s,id %s LIMIT 1",base,from,to,order,order)
-      a:=restoreAnchor{Kind:kind};e=db.QueryRowContext(ctx,q).Scan(&a.ID,&a.Site,&a.SourceID,&a.CreatedAt,&a.RequestID)
-      if errors.Is(e,sql.ErrNoRows){continue};if e!=nil{return e}
+      a:=restoreAnchor{Kind:kind};e:=db.QueryRowContext(ctx,q).Scan(&a.ID,&a.Site,&a.SourceID,&a.CreatedAt,&a.RequestID)
+      if errors.Is(e,sql.ErrNoRows){return nil}
+      if e!=nil{return &restorePrepareFailure{stage:"restore_anchor",kind:kind,day:dates[i],bucket:bucket,parts:n,cause:e}}
       if best.ID==0||restoreAnchorBefore(a,best,reverse){best=a}
-     }
+      return nil
+     })
+     if e!=nil{return e}
      if best.ID==0{continue}
      if !found[best.ID]{out=append(out,best);found[best.ID]=true};break
     }
    }
-   if len(found)==0{return errors.New("no certified anchor for populated category")}
+   if len(found)==0{return &restorePrepareFailure{stage:"restore_anchor",kind:kind,cause:errRestoreAnchorMissing}}
   }
   return nil
  })
@@ -73,7 +80,7 @@ func restoreAnchorBefore(a,b restoreAnchor,reverse bool)bool{
  return a.CreatedAt<b.CreatedAt||(a.CreatedAt==b.CreatedAt&&a.ID<b.ID)
 }
 func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnchor)error{
- conn,e:=source.connect(ctx);if e!=nil{return e};defer conn.Close(context.Background())
+ conn,e:=source.connect(ctx);if e!=nil{return &restorePrepareFailure{stage:"restore_target_anchor",cause:errRestoreTargetConnection}};defer conn.Close(context.Background())
  for _,a:=range anchors{
   var id,stamp,sourceID int64;site,requestID:=source.LocalSite,""
   spec,ok:=specs[a.Kind];if !ok{return errors.New("invalid restore anchor kind")}
@@ -85,7 +92,8 @@ func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnc
    e=conn.QueryRow(ctx,"SELECT id,"+spec.Stamp+" FROM public."+spec.Table+" WHERE id=$1",a.ID).Scan(&id,&stamp)
    sourceID=id
   }
-  if e!=nil||id!=a.ID||stamp/spec.Scale!=a.CreatedAt||sourceID!=a.SourceID||site!=a.Site||requestID!=a.RequestID{return errors.New("target source anchor missing or identity mismatch: "+a.Kind)}
+  if e!=nil&&!errors.Is(e,pgx.ErrNoRows){return &restorePrepareFailure{stage:"restore_target_anchor",kind:a.Kind,cause:sourceReadFailure(ctx,"target anchor",e)}}
+  if e!=nil||id!=a.ID||stamp/spec.Scale!=a.CreatedAt||sourceID!=a.SourceID||site!=a.Site||requestID!=a.RequestID{return &restorePrepareFailure{stage:"restore_target_anchor",kind:a.Kind,cause:errRestoreAnchorMismatch}}
  }
  return nil
 }
@@ -125,7 +133,9 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
  unlock,e:=lockRoot(root);if e!=nil{return restoreResult{},e};defer unlock()
  if e=source.Validate();e!=nil{return restoreResult{},e}
  target,e:=source.Identity();if e!=nil{return restoreResult{},e}
- if e=inventoryForBootstrap(ctx,source);e!=nil{return restoreResult{},e}
+ reportQueryPhase(ctx,"restore_inventory",0,0)
+ if e=inventoryForBootstrap(ctx,source);e!=nil{return restoreResult{},&restorePrepareFailure{stage:"restore_inventory",cause:e}}
+ reportQueryPhase(ctx,"restore_manifest",0,0)
  bound,e:=readBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"));if e!=nil||bound!=expected{return restoreResult{},errors.New("staged source binding changed")}
  if e=validateSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}
  var budget EngineBudget
@@ -147,18 +157,21 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
  }
  // Read actual edge records even for legacy manifests with no empty-tail
  // provenance, including same-endpoint disaster recovery.
- anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{return restoreResult{},e}
+ reportQueryPhase(ctx,"restore_anchor_open",0,0)
+ anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{var detail *restorePrepareFailure;if errors.As(e,&detail){return restoreResult{},e};return restoreResult{},&restorePrepareFailure{stage:"restore_anchor_open",cause:e}}
  checked:=0
  if bound!=target||trustedUntil!=0{
   common:=false;for _,a:=range anchors{if a.Kind=="common"{common=true}}
-  if !common{return restoreResult{},errors.New("cross-source restore requires certified common log anchors")}
+  if !common{return restoreResult{},&restorePrepareFailure{stage:"restore_anchor",kind:"common",cause:errRestoreAnchorMissing}}
+  reportQueryPhase(ctx,"restore_target_anchor",0,len(anchors))
   if e=verifyRestoreAnchors(ctx,source,anchors);e!=nil{return restoreResult{},e};checked=len(anchors)
  }
  if e=ctx.Err();e!=nil{return restoreResult{},e}
  // Probe the target for rows in the apparently empty, already scanned
  // suffix; rewind before activation, so normal and fast sync both see it.
  var tailReplay []restoreTailReplay
- m,tailReplay,e=probeRestoreTails(ctx,m,source,anchors);if e!=nil{return restoreResult{},e}
+ reportQueryPhase(ctx,"restore_tail",0,0)
+ m,tailReplay,e=probeRestoreTails(ctx,m,source,anchors);if e!=nil{return restoreResult{},&restorePrepareFailure{stage:"restore_tail",cause:e}}
  next:=m;seq:=time.Now().UnixNano();if seq<=m.Sequence{seq=m.Sequence+1}
  next.Sequence=seq;next.ID=newID(seq);next.Parent=original.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
  if trustedUntil!=0||len(tailReplay)>0{next.RestoreFloorSequence=seq}
@@ -176,6 +189,7 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
   }
   p.Repair=Cursor{};p.RepairEnd=0;next.Progress[kind]=p
  }
+ reportQueryPhase(ctx,"restore_publish",0,0)
  encoded,e:=json.Marshal(next);if e!=nil{return restoreResult{},e}
  if e=snapshot.PublishExtended(root,original.Manifest,next.Manifest,encoded);e!=nil{return restoreResult{},e}
  result.SnapshotID=next.ID;result.SourceIdentity=target;result.Prepared=true

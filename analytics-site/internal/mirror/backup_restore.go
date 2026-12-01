@@ -201,6 +201,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   ExpectedSource string `json:"expected_source"`
   Ack string `json:"ack"`
   TrustedUntilDate string `json:"trusted_until_date,omitempty"`
+  Resources *EngineBudget `json:"resources,omitempty"`
  }
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupDigest(body.ExpectedSource)||body.Ack!="same-source-lineage"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
  st:=s.syncer.Status()
@@ -208,13 +209,17 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
  dir,e:=s.restoreParent();if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
  root:=filepath.Join(dir,body.Directory)
  real,e:=filepath.EvalSymlinks(root);if e!=nil||real!=root{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ budget:=s.store.maintenanceBudget();if body.Resources!=nil{budget=*body.Resources}
+ if e=s.store.validateBudget(budget,resourceSample());e!=nil{fail(w,400,"UNSAFE_ENGINE_BUDGET");return}
+ if _,e=effectiveSpillWithReserve(root,budget.SpillMB,s.store.reservedSpillMB);e!=nil{fail(w,507,"SPILL_DISK_LOW");return}
  job,e:=s.jobs.Start(s.jobContext,"restore-prepare:"+root,"backup-prepare",s.store.Current().ID,30*time.Minute,func(ctx context.Context)(json.RawMessage,error){
   release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
   // Prevent concurrent active-root DuckDB work during staged validation.
   if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
   if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
   reportQueryPhase(ctx,"restore_bind",0,0)
-  result,e:=prepareRestoreTrusted(ctx,root,s.opt.Source,body.ExpectedSource,3600,body.TrustedUntilDate,s.store.Budget());if e!=nil{return nil,e}
+  if e=s.store.validateBudget(budget,resourceSample());e!=nil{return nil,e}
+  result,e:=prepareRestoreTrusted(ctx,root,s.opt.Source,body.ExpectedSource,3600,body.TrustedUntilDate,budget);if e!=nil{return nil,e}
   return json.Marshal(result)
  })
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
