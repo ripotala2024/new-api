@@ -115,3 +115,24 @@ func TestErrorEventThrottleFooter(t *testing.T) {
 	a.Seq = 0
 	assert.NotContains(t, ErrorEventMarkdown(a), "不再重发", "gate 降级路径不加尾注")
 }
+
+// TestErrorEventRealertMarkdown 验证再次告警文案：标题区分首报，正文带次序与新增条数，
+// 尾注说明重发条件；未开启再次告警时首报仍是「仅提醒一次」。
+func TestErrorEventRealertMarkdown(t *testing.T) {
+	a := baseErrorEvent()
+	a.Seq = 1
+	a.RealertWindowMin, a.RealertMinLogs = 30, 50
+	md := ErrorEventMarkdown(a)
+	assert.NotContains(t, md, "再次告警", "首报不应带再次告警标记")
+	assert.Contains(t, md, "30 分钟内新增报错达到 50 条将再次提醒")
+	assert.NotContains(t, md, "仅提醒一次", "开启再次告警后不应再说只提醒一次")
+
+	a.Seq, a.NewLogs = 2, 120
+	md = ErrorEventMarkdown(a)
+	assert.Contains(t, md, "报错事件再次告警")
+	assert.Contains(t, md, "第 2 次，上次提醒后近 30 分钟新增 **120** 条报错")
+
+	a.RealertWindowMin, a.RealertMinLogs = 0, 0
+	a.Seq, a.NewLogs = 1, 0
+	assert.Contains(t, ErrorEventMarkdown(a), "仅提醒一次", "未开启时保持原文案")
+}

@@ -94,6 +94,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	// 计费展示配置：详情抽屉把额度换算成人民币用。
 	r.Handle(http.MethodGet, "/api/currency", h.Currency)
 	r.Handle(http.MethodGet, "/api/overview", h.Overview)
+	// 告警配置（再次告警阈值）：页面「通知设置」弹窗读写。
+	r.Handle(http.MethodGet, "/api/config", h.GetConfig)
+	r.Handle(http.MethodPut, "/api/config", h.SaveConfig)
 	r.Handle(http.MethodGet, "/api/events", h.ListEvents)
 	r.Handle(http.MethodGet, "/api/events/{id}", h.GetEvent)
 	r.Handle(http.MethodGet, "/api/events/{id}/logs", h.ListEventLogs)

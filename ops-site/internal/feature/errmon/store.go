@@ -459,8 +459,8 @@ func (s *Store) GetAlertState(ctx context.Context, eventID int64) (AlertState, b
 	var st AlertState
 	var acked int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT event_id, first_at, last_at, sent_count, acked FROM alert_state WHERE event_id=?`,
-		eventID).Scan(&st.EventID, &st.FirstAt, &st.LastAt, &st.SentCount, &acked)
+		`SELECT event_id, first_at, last_at, sent_count, acked, last_log_id FROM alert_state WHERE event_id=?`,
+		eventID).Scan(&st.EventID, &st.FirstAt, &st.LastAt, &st.SentCount, &acked, &st.LastLogID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlertState{}, false, nil
 	}
@@ -474,9 +474,9 @@ func (s *Store) GetAlertState(ctx context.Context, eventID int64) (AlertState, b
 // UpsertAlertState 写告警收敛状态（INSERT OR REPLACE）。
 func (s *Store) UpsertAlertState(ctx context.Context, st AlertState) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO alert_state(event_id, first_at, last_at, sent_count, acked)
-		 VALUES (?,?,?,?,?)`,
-		st.EventID, st.FirstAt, st.LastAt, st.SentCount, boolToInt(st.Acked))
+		`INSERT OR REPLACE INTO alert_state(event_id, first_at, last_at, sent_count, acked, last_log_id)
+		 VALUES (?,?,?,?,?,?)`,
+		st.EventID, st.FirstAt, st.LastAt, st.SentCount, boolToInt(st.Acked), st.LastLogID)
 	return err
 }
 

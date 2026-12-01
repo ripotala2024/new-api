@@ -113,14 +113,32 @@ func Migrations() []string {
 		        handled_by='system'
 		  WHERE status='unhandled' AND merge_kind='user'`,
 
-		// alert_state：事件告警收敛状态，复用 userbalance 同规则（1 → +5min → +30min → 静默）。
-		// 事件处置后或用户 Ack 后不再发送；条件消失（事件删除/改回未处理）时删记录即重置。
+		// alert_state：事件告警收敛状态。首报后静默，除非命中「再次告警」阈值（见 errmon_config）；
+		// 事件处置/改回未处理时删记录即重置。
 		`CREATE TABLE IF NOT EXISTS alert_state (
 			event_id   INTEGER NOT NULL PRIMARY KEY,
 			first_at   INTEGER NOT NULL,
 			last_at    INTEGER NOT NULL,
 			sent_count INTEGER NOT NULL DEFAULT 0,
 			acked      INTEGER NOT NULL DEFAULT 0
+		)`,
+		// last_log_id：上次推送时该事件已归入的最大 error_log.id，作为「新报错」的计数起点。
+		// 用日志 id 而非时间：上游落库有延迟，按推送时刻切会把推送后才入库的旧日志漏算或重算。
+		`ALTER TABLE alert_state ADD COLUMN last_log_id INTEGER NOT NULL DEFAULT 0`,
+		// 存量收敛记录补水位为当前最大日志 id，否则上线首轮会把历史日志全当成新报错触发再次告警。
+		// 新记录写入时水位必然 >0（事件至少有一条日志），故该条件只命中存量行，可重复执行。
+		`UPDATE alert_state SET last_log_id = COALESCE(
+			(SELECT MAX(id) FROM error_log WHERE error_log.event_id = alert_state.event_id), 0)
+		  WHERE last_log_id = 0`,
+
+		// errmon_config：全局单行配置（id=1）。两列均为 0 表示关闭再次告警，
+		// 即保持「每个事件只告警一次」的原行为。
+		`CREATE TABLE IF NOT EXISTS errmon_config (
+			id                 INTEGER PRIMARY KEY,
+			realert_window_min INTEGER NOT NULL DEFAULT 0,  -- 再次告警统计窗口（分钟）
+			realert_min_logs   INTEGER NOT NULL DEFAULT 0,  -- 窗口内新增报错达到此数即再次告警
+			updated_at         INTEGER NOT NULL DEFAULT 0,
+			updated_by         TEXT    NOT NULL DEFAULT ''
 		)`,
 	}
 }
