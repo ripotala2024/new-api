@@ -379,9 +379,11 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
 	m.HandleFunc("GET "+apiPrefix+"/backups", s.auth(s.backupList))
  m.HandleFunc("GET "+apiPrefix+"/backups/cloud",s.auth(s.cloudBackups))
+ m.HandleFunc("POST "+apiPrefix+"/admin/backup/delete",s.auth(s.deleteBackup))
  m.HandleFunc("GET "+apiPrefix+"/backups/staged",s.auth(s.stagedRestores))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/cloud",s.auth(s.startCloudRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/upload",s.auth(s.uploadRestore))
+ m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/preflight",s.auth(s.startRestorePreflight))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/prepare",s.auth(s.startPrepareRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/activate",s.auth(s.scheduleRestoreActivation))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
@@ -485,7 +487,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords()})
+	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords(), "target_id":backupDeleteTargetID(s.opt.Backup)})
 }
 
 func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {

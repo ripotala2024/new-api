@@ -32,6 +32,7 @@ type Manifest struct{
 	Bulk *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
  RestoreFloorSequence int64 `json:"restore_floor_sequence,omitempty"`
  RestoreTrustedUntil int64 `json:"restore_trusted_until,omitempty"`
+ RestoreTrustedFrom int64 `json:"restore_trusted_from,omitempty"`
 }
 
 // Store owns one Go writer and serialized DuckDB heavy jobs. Active and recently
@@ -229,7 +230,7 @@ func dropIncoming(ctx context.Context,db *sql.DB)error{
  for _,name:=range []string{"normalized","incoming"}{if _,e:=db.ExecContext(ctx,"DROP TABLE "+name);e!=nil{return e}}
  return nil
 }
-type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string}
+type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming}
 func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
 	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
 	opt:=applyOptions{Budget:s.Budget()};if len(options)>0{opt=options[0]}
@@ -242,15 +243,23 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil,RestoreTrustedFrom:prior.RestoreTrustedFrom}
+	phaseStarted:=time.Now()
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
+ recordBulkDuration(opt.Timing,"engine",phaseStarted)
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
 	if err=os.MkdirAll(dir,0700);err!=nil{return prior,err}
 	for _,kind:=range kinds{
 		byDay:=map[string][]Row{}
 		latest:=map[string]Row{}
-		for _,r:=range batches[kind]{latest[fmt.Sprintf("%d:%s:%d",len(r.Site),r.Site,r.SourceID)]=r}
+		for _,r:=range batches[kind]{
+   // Task updated_at repair can see old submissions. Do not silently revive
+   // partitions deliberately excluded from a restored lower boundary.
+   // An explicit historical import may still extend coverage intentionally.
+   if prior.RestoreTrustedFrom>0&&(opt.Checkpoint==nil||opt.Checkpoint.Catchup)&&r.CreatedAt<prior.CoverageStart{continue}
+   latest[fmt.Sprintf("%d:%s:%d",len(r.Site),r.Site,r.SourceID)]=r
+  }
 		for _,r:=range latest{byDay[day(r.CreatedAt)]=append(byDay[day(r.CreatedAt)],r)}
 		days:=[]string{};for d:=range byDay{days=append(days,d)};sort.Strings(days)
 		for _,d:=range days{
@@ -265,12 +274,19 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 					estimated-=part
 				}
 			}
+			phaseStarted=time.Now()
 			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE incoming ("+schema+")");err!=nil{return prior,err}
+   if opt.Checkpoint!=nil&&!opt.Checkpoint.Catchup{
+    if err=appendHistoricalRows(ctx,db,byDay[d],seq);err!=nil{return prior,err}
+   }else{
 			tx,e:=db.BeginTx(ctx,nil);if e!=nil{return prior,e}
 			stmt,e:=tx.PrepareContext(ctx,"INSERT INTO incoming VALUES ("+strings.TrimSuffix(strings.Repeat("?,",38),",")+")")
 			if e!=nil{tx.Rollback();return prior,e}
 			for _,r:=range byDay[d]{if _,e=stmt.ExecContext(ctx,rowArgs(r,seq)...);e!=nil{stmt.Close();tx.Rollback();return prior,e}}
 			stmt.Close();if e=tx.Commit();e!=nil{return prior,e}
+   }
+   recordBulkDuration(opt.Timing,"stage",phaseStarted)
+   phaseStarted=time.Now()
 			// Multiple correction/new pages can repeat an identity; last source id
 			// is a deterministic tie-break; conflicting source versions remain audit risk.
 			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE normalized AS SELECT * FROM incoming QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY id DESC)=1");err!=nil{return prior,err}
@@ -281,25 +297,41 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 			oldHashes:=s.priorHashes(prior,kind,d)
 			changed:="SELECT i.* FROM normalized i LEFT JOIN "+oldHashes+" p USING(site,source_id) WHERE p.row_hash IS NULL OR i.row_hash<>p.row_hash"
 			var n int64
-			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM ("+changed+")").Scan(&n);err!=nil{return prior,fmt.Errorf("%s %s identity/hash comparison: %w",kind,d,err)}
-			if n==0{if err=dropIncoming(ctx,db);err!=nil{return prior,err};continue}
+			materialized:=opt.Checkpoint!=nil&&!opt.Checkpoint.Catchup
+   if materialized{
+    if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE candidate_rows AS "+changed);err!=nil{return prior,fmt.Errorf("%s %s identity/hash comparison: %w",kind,d,err)}
+    if err=db.QueryRowContext(ctx,"SELECT count(*) FROM candidate_rows").Scan(&n);err!=nil{return prior,err}
+   }else{
+    if err=db.QueryRowContext(ctx,"SELECT count(*) FROM ("+changed+")").Scan(&n);err!=nil{return prior,fmt.Errorf("%s %s identity/hash comparison: %w",kind,d,err)}
+   }
+   if n==0{
+    if materialized{if _,err=db.ExecContext(ctx,"DROP TABLE candidate_rows");err!=nil{return prior,err}}
+    if err=dropIncoming(ctx,db);err!=nil{return prior,err}
+    recordBulkDuration(opt.Timing,"compare",phaseStarted)
+    continue
+   }
 			fragments:=0;var physical int64;for _,f:=range candidate.Files{k,day,ok:=pathKindDay(f.Path);if ok&&k==kind&&day==d{fragments++;physical+=f.Rows}}
 			q:=changed
 			// Never force whole-day wide compaction during historical import.
 			// Online compaction is bounded; large days retain exact overlays.
-			if !opt.DeferRank&&fragments>=12&&physical+n<=20000{
+			if !materialized&&!opt.DeferRank&&fragments>=12&&physical+n<=20000{
 				q="SELECT "+columns+" FROM (SELECT p.* FROM "+old+" p UNION ALL "+changed+") QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1"
 				kept:=[]snapshot.File{};for _,f:=range candidate.Files{k,dd,ok:=pathKindDay(f.Path);if !(ok&&k==kind&&dd==d){kept=append(kept,f)}};candidate.Files=kept
 			}
-			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE candidate_rows AS "+q);err!=nil{return prior,fmt.Errorf("%s %s stage/compact: %w",kind,d,err)}
+			if !materialized{if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE candidate_rows AS "+q);err!=nil{return prior,fmt.Errorf("%s %s stage/compact: %w",kind,d,err)}}
 			if err=dropIncoming(ctx,db);err!=nil{return prior,err}
-			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM candidate_rows").Scan(&n);err!=nil{return prior,err}
+			if !materialized{if err=db.QueryRowContext(ctx,"SELECT count(*) FROM candidate_rows").Scan(&n);err!=nil{return prior,err}}
+   recordBulkDuration(opt.Timing,"compare",phaseStarted)
+   phaseStarted=time.Now()
 			rel:=filepath.Join("immutable",id,kind,d,"rows.parquet")
 			path:=filepath.Join(s.Root,rel);if err=os.MkdirAll(filepath.Dir(path),0700);err!=nil{return prior,err}
 			if _,err=db.ExecContext(ctx,"COPY (SELECT * FROM candidate_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 16384)");err!=nil{return prior,fmt.Errorf("%s %s Parquet write: %w",kind,d,err)}
+   recordBulkDuration(opt.Timing,"parquet",phaseStarted)
+   phaseStarted=time.Now()
 			if err=verifyParquet(ctx,db,"candidate_rows",path,columns,"site,source_id",n);err!=nil{return prior,fmt.Errorf("%s %s Parquet readback: %w",kind,d,err)}
 			if _,err=db.ExecContext(ctx,"DROP TABLE candidate_rows");err!=nil{return prior,err}
 			hash,e:=snapshot.Digest(path);if e!=nil{return prior,e};candidate.Files=append(candidate.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
+   recordBulkDuration(opt.Timing,"verify",phaseStarted)
 			if kind=="common"{
 				if opt.DeferRank{removeRankDay(&candidate,d);removeOverviewDay(&candidate,d)}else{
      if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}
@@ -322,12 +354,14 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 		hash,e:=snapshot.Digest(path);if e!=nil{return prior,e};candidate.Files=append(candidate.Files,snapshot.File{Path:rel,SHA256:hash,Rows:0})
 	}
 	// Publication extension encodes progress in the very same manifest file.
+	phaseStarted=time.Now()
 	extra,err:=json.Marshal(candidate);if err!=nil{return prior,err}
 	if err=snapshot.PublishExtended(s.Root,prior.Manifest,candidate.Manifest,extra);err!=nil{
   // fsync can fail after CURRENT was renamed. Reconcile the durable pointer
   // instead of continuing with a stale in-memory writer state.
   actual,e:=snapshot.Load(s.Root);if e!=nil||actual.ID!=candidate.ID{return prior,err}
  }
+	recordBulkDuration(opt.Timing,"publish",phaseStarted)
 	s.mu.Lock();s.active=candidate;s.versions[candidate.ID]=candidate;s.verified[candidate.ID]=true
 	// Keep at most eight in-memory query versions; files are retained on disk.
 	for len(s.versions)>8{oldest:="";var seq int64
