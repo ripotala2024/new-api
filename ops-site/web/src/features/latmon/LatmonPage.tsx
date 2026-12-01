@@ -456,8 +456,9 @@ function SamplesDrawer({ eventId, windowSec, onClose }: { eventId: number; windo
   )
 }
 
-export function LatmonPage({ route }: { route: Route }) {
-  const canWrite = useCanWrite(NAV_ID)
+export function LatmonPage({ route, embedded = false, canWriteOverride }: { route: Route; embedded?: boolean; canWriteOverride?: boolean }) {
+  const canWriteFromContext = useCanWrite(NAV_ID)
+  const canWrite = canWriteOverride ?? canWriteFromContext
   const feedback = useFeedback()
   const actions = useSubmitting()
   const [draft, setDraft] = useState<Filters>(emptyFilters)
@@ -603,18 +604,20 @@ export function LatmonPage({ route }: { route: Route }) {
 
   return (
     <>
-      <MobileSubnav items={errorSubnav} current={NAV_ID} />
-      <PageHeader
-        title="延迟预警"
-        description={
-          <>
-            主站调用延迟监测 · 定时拉主站 <code className={codeClass}>type=2</code> 消费日志，按 <code className={codeClass}>渠道 + 模型</code>{' '}
-            统计窗口内延迟超标占比，越线则合并为延迟事件。流式取<strong className="font-semibold text-ink">首字延迟</strong>（
-            <code className={codeClass}>frt</code>），非流式取<strong className="font-semibold text-ink">请求耗时</strong>（
-            <code className={codeClass}>use_time</code>）
-          </>
-        }
-      />
+      {!embedded && <MobileSubnav items={errorSubnav} current={NAV_ID} />}
+      {!embedded && (
+        <PageHeader
+          title="延迟预警"
+          description={
+            <>
+              主站调用延迟监测 · 定时拉主站 <code className={codeClass}>type=2</code> 消费日志，按 <code className={codeClass}>渠道 + 模型</code>{' '}
+              统计窗口内延迟超标占比，越线则合并为延迟事件。流式取<strong className="font-semibold text-ink">首字延迟</strong>（
+              <code className={codeClass}>frt</code>），非流式取<strong className="font-semibold text-ink">请求耗时</strong>（
+              <code className={codeClass}>use_time</code>）
+            </>
+          }
+        />
+      )}
 
       {!canWrite && (
         <p className="flex items-center gap-1.5 text-xs text-muted">
