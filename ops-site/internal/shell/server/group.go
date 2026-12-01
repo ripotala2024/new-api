@@ -34,6 +34,14 @@ var featureGroup = map[string]string{
 	"modeltest":          groupTest,
 	"alert":              groupTest,
 	"benchmark":          groupTest,
+	"analytics-overview": groupChannel,
+	"analytics-rank":     groupChannel,
+	"analytics-bills":    groupChannel,
+	"analytics-logs":     groupMonitor,
+	"error-monitor":      groupMonitor,
+	"balance-monitor":    groupMonitor,
+	"probe-intelligence": groupTest,
+	"probe-availability": groupTest,
 }
 
 // navExcludedIDs 登记挂载了路由但不进导航列表的 feature。
@@ -63,7 +71,8 @@ var authzExemptIDs = map[string]bool{
 func authzExempt(id string) bool { return authzExemptIDs[id] }
 
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
-// 顺序：渠道 → 监控 → 运营 → 入口 → 运维 → 测试。
+// 侧栏展示名称在 groupTitle 中统一为新的四组信息架构；保留旧的内部 key，
+// 这样旧路由、权限矩阵和迁移期测试仍能按 feature id 工作。
 var groupOrderMap = map[string]int{
 	groupChannel: 1, groupMonitor: 2, groupOperate: 3, groupEntry: 4, groupOps: 5, groupTest: 6, groupOther: 7,
 }
@@ -82,4 +91,23 @@ func groupOrder(g string) int {
 		return o
 	}
 	return 99
+}
+
+// groupTitle 是运管站新的顶层信息架构。旧 feature 仍使用原来的分组 key，
+// 但对用户统一显示为四个入口组。
+func groupTitle(g string) string {
+	switch g {
+	case groupChannel:
+		return "渠道与运营"
+	case groupMonitor:
+		return "日志与监控"
+	case groupOperate:
+		return "渠道与运营"
+	case groupOps:
+		return "系统与运维"
+	case groupTest:
+		return "测试与监测"
+	default:
+		return g
+	}
 }
