@@ -19,10 +19,21 @@ func(k *kubeConfigClient) restart(ctx context.Context)error{
  if !owned{return errKubeConflict}
  return k.call(ctx,"DELETE",k.path("pods",k.pod),"application/json",map[string]any{"apiVersion":"v1","kind":"DeleteOptions","preconditions":map[string]string{"uid":k.uid}},nil)
 }
+type kubeRestartRequest struct{
+ Version string `json:"resource_version"`
+ Confirm bool `json:"confirm"`
+ RestoreSnapshot string `json:"restore_snapshot_id,omitempty"`
+ RestoreDirectory string `json:"restore_directory,omitempty"`
+}
+func restartMatchesActivation(a dataActivationStatus,req kubeRestartRequest)bool{
+ if a.Invalid{return false}
+ if !a.Pending{return req.RestoreSnapshot==""&&req.RestoreDirectory==""}
+ return a.Enabled&&validBackupSnapshotID(a.ExpectedSnapshot)&&req.RestoreSnapshot==a.ExpectedSnapshot&&req.RestoreDirectory!=""&&req.RestoreDirectory==a.SelectedRoot
+}
 func(s *Server) kubeRestart(w http.ResponseWriter,r *http.Request){
  if !s.authenticated(r){fail(w,403,"EMBED_READ_ONLY");return}
  if s.kube==nil||s.opt.Runtime==nil{fail(w,409,"K3S_CONFIG_DISABLED");return}
- var req struct{Version string `json:"resource_version"`;Confirm bool `json:"confirm"`}
+ var req kubeRestartRequest
  if decode(w,r,&req)!=nil||!req.Confirm||req.Version==""{fail(w,400,"CONFIG_CONFIRM_REQUIRED");return}
  // Reject rather than waiting on active HTTP exports, customer requests or
  // other administrators. No new HTTP admission while inspecting workers.
@@ -32,8 +43,19 @@ func(s *Server) kubeRestart(w http.ResponseWriter,r *http.Request){
  c:=s.opt.Runtime;c.mu.Lock();defer c.mu.Unlock()
  m,e:=s.kube.get(r.Context());if e!=nil{runtimeHTTPError(w,e);return}
  if m.Metadata.ResourceVersion!=req.Version{runtimeHTTPError(w,errKubeConflict);return}
+ activation:=s.activationStatus()
+ if !restartMatchesActivation(activation,req){fail(w,409,"RESTORE_RESTART_SELECTION_CHANGED");return}
+ if activation.Pending{
+  // Do not combine an unrelated source/volume/config change with restore.
+  if c.hasPending(){fail(w,409,"RESTORE_RESTART_CONFIG_PENDING");return}
+  for _,key:=range []string{"ANALYTICS_MODE","ANALYTICS_DATA_DIR","ANALYTICS_RESTORE_CONTROL_DIR","ANALYTICS_LOCAL_SITE","ANALYTICS_CONFIG_DIR","ANALYTICS_MIRROR_ACK","ANALYTICS_CONFIG_LOCKED"}{
+   if v,ok:=m.Data[key];ok&&normalizedKubeValue(c.fields[key],v)!=c.base[key]{fail(w,409,"RESTORE_RESTART_CONFIG_PENDING");return}
+  }
+  identity,e:=s.opt.Source.Identity()
+  if e!=nil||validatePreparedActivation(activation.SelectedRoot,identity,activation.ExpectedSnapshot)!=nil||validateSourceSite(activation.SelectedRoot,s.opt.Source.LocalSite)!=nil{fail(w,409,"RESTORE_RESTART_SELECTION_CHANGED");return}
+ }
  st:=s.syncer.Status()
- if !st.Paused||st.Running||st.PGMaintenanceHold||st.Checkpoint!=nil||s.activationBlocked()||s.backups.status().Active!=nil||s.jobs.Pending()>0||s.selfJobs!=nil&&s.selfJobs.Pending()>0{fail(w,409,"K3S_RESTART_BUSY");return}
+ if !st.Paused||st.Running||st.PGMaintenanceHold||st.Checkpoint!=nil||s.backups.status().Active!=nil||s.jobs.Pending()>0||s.selfJobs!=nil&&s.selfJobs.Pending()>0{fail(w,409,"K3S_RESTART_BUSY");return}
  for _,j:=range s.billService.Jobs.List(){if j.State==analyticsBillStatePending||j.State==analyticsBillStateRunning{fail(w,409,"K3S_RESTART_BUSY");return}}
  s.billService.mu.Lock();bills:=len(s.billService.running);s.billService.mu.Unlock()
  if bills>0{fail(w,409,"K3S_RESTART_BUSY");return}
