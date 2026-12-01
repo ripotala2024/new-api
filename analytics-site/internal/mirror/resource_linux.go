@@ -16,6 +16,11 @@ type DeviceSample struct{
 type ResourceSample struct{
  Time int64 `json:"time_unix_nano"`
  CPU string `json:"cpu_max"`
+ CPUStat string `json:"cpu_stat"`
+ CPUPressure string `json:"cpu_pressure"`
+ MemoryStat string `json:"memory_stat"`
+ MemoryPressure string `json:"memory_pressure"`
+ IOPressure string `json:"io_pressure"`
  MemoryMax string `json:"memory_max"`
  MemoryCurrent string `json:"memory_current"`
  MemoryPeak string `json:"memory_peak"`
@@ -38,7 +43,7 @@ func resourceSample()ResourceSample{
  }
  if !found{return r}
  read:=func(name string)string{b,e:=os.ReadFile(filepath.Join(root,name));if e!=nil{return ""};return strings.TrimSpace(string(b))}
- r.CPU=read("cpu.max");r.MemoryMax=read("memory.max");r.MemoryCurrent=read("memory.current");r.MemoryPeak=read("memory.peak");r.MemoryEvents=read("memory.events");r.IOStat=read("io.stat");r.IOMax=read("io.max")
+ r.CPU=read("cpu.max");r.CPUStat=read("cpu.stat");r.CPUPressure=read("cpu.pressure");r.MemoryStat=read("memory.stat");r.MemoryPressure=read("memory.pressure");r.IOPressure=read("io.pressure");r.MemoryMax=read("memory.max");r.MemoryCurrent=read("memory.current");r.MemoryPeak=read("memory.peak");r.MemoryEvents=read("memory.events");r.IOStat=read("io.stat");r.IOMax=read("io.max")
  for _,line:=range strings.Split(r.IOStat,"\n"){
   parts:=strings.Fields(line);if len(parts)<2{continue}
   var d DeviceSample

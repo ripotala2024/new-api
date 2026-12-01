@@ -241,6 +241,7 @@ func(j *QueryJobs) Cancel(id string)(QueryJob,bool){
 // category and the separately tracked phase. Underlying error stays wrapped.
 func queryError(e error)string{
  if e==nil{return ""}
+ var guardErr warmResourceError;if errors.As(e,&guardErr){return string(guardErr)}
  switch{
  case errors.Is(e,context.Canceled):return "QUERY_CANCELED"
  case errors.Is(e,context.DeadlineExceeded):return "QUERY_TIMEOUT"
@@ -354,6 +355,7 @@ func(s *Server) cancelQueryJob(w http.ResponseWriter,r *http.Request){
 func(s *Server) warmBlockReason(m Manifest)string{
  st:=s.syncer.Status()
  if m.ID==""{return "SNAPSHOT_NOT_READY"}
+ if reason:=s.warmGuard.blockReason(time.Now());reason!=""{return reason}
  if m.Bulk!=nil||st.Running||st.PGMaintenanceHold||s.activationBlocked(){return "SYNC_BUSY"}
  if m.ID!=s.store.Current().ID{return "SNAPSHOT_CHANGED"}
  if s.jobs.Pending()>0||(s.selfJobs!=nil&&s.selfJobs.Pending()>0){return "WARM_DEFERRED"}
@@ -427,6 +429,7 @@ func(s *Server) startManualWarm(w http.ResponseWriter,r *http.Request){
  valid:=false;for _,p:=range warmPresets{if p==body.Preset{valid=true}}
  m:=s.store.Current();st:=s.syncer.Status()
  if !valid{fail(w,400,"INVALID_QUERY_JOB");return}
+ if reason:=s.warmGuard.blockReason(time.Now());reason!=""{fail(w,409,reason);return}
  if m.Bulk!=nil||st.Running||st.PGMaintenanceHold{fail(w,409,"SYNC_BUSY");return}
  q,e:=warmQuery(m,body.Preset);if e!=nil{fail(w,409,"WINDOW_NOT_COVERED");return}
  job,e:=s.jobs.Start(s.jobContext,"warm:"+m.ID+":"+body.Preset,"warm",m.ID,10*time.Minute,func(ctx context.Context)(json.RawMessage,error){
