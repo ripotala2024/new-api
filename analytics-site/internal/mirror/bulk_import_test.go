@@ -195,6 +195,9 @@ func TestBulkImportHTTPValidation(t *testing.T) {
 		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":10001}`,"INVALID_BULK_BATCH_SIZE"},
 		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":0}`,"INVALID_BULK_BATCH_SIZE"},
 		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":-1}`,"INVALID_BULK_BATCH_SIZE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","source_batch_mb":0}`,"INVALID_SOURCE_BATCH_MB"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","source_batch_mb":65}`,"INVALID_SOURCE_BATCH_MB"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","source_batch_mb":32}`,"USE_BULK_START_FOR_OPTIONS"},
 		{`{"from_date":"2024-10-01","to_date":"2024-11-27","extra":1}`,"INVALID_BULK_IMPORT"},
 	}{
 		w:=post(tc.body,true,true)

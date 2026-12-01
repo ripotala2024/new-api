@@ -6,5 +6,5 @@ func(s *Server) engineBudgetLimits()map[string]any{
  r:=resourceSample()
  memory,threads:=s.store.budgetCeiling(r)
  _,free,known:=storageCapacity(s.store.Root)
- return map[string]any{"max_memory_mb":memory,"max_threads":threads,"disk_free_bytes":free,"disk_known":known,source_batch_mb_options":[]int{4,8,16,32,64},"source_batch_memory_ratio":sourceBatchMemoryRatio,"default_bulk":s.store.maintenanceBudget()}
+ return map[string]any{"max_memory_mb":memory,"max_threads":threads,"disk_free_bytes":free,"disk_known":known,"source_batch_mb_options":[]int{4,8,16,32,64},"source_batch_memory_ratio":sourceBatchMemoryRatio,"default_bulk":s.store.maintenanceBudget()}
 }
