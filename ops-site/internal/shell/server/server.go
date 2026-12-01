@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -401,8 +400,9 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 		nav = append(nav, navItem{ID: "balance-monitor", Title: "余额监控", Path: "/f/datasource/monitor", Level: level})
 	}
 
-	// 分析站是独立只读站点，当前嵌入票据只授予超级管理员；配置缺失时不展示死链。
-	if s.isSuperAdmin(s.currentUser(r)) && strings.TrimSpace(os.Getenv("OPS_ANALYTICS_EMBED_URL")) != "" {
+	// 分析站是独立只读站点，当前嵌入票据只授予超级管理员。即使部署尚未配置 URL，
+	// 也保留入口，让管理员看到明确的配置错误而不是误以为功能不存在。
+	if s.isSuperAdmin(s.currentUser(r)) {
 		nav = append(nav,
 		 navItem{ID: "analytics-overview", Title: "经营总览", Path: "/analytics/embed?page=overview", Level: authz.LevelWrite},
 		 navItem{ID: "analytics-rank", Title: "分类排行", Path: "/analytics/embed?page=rank", Level: authz.LevelWrite},
