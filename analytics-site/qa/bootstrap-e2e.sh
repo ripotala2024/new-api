@@ -52,3 +52,12 @@ docker run -d --name "$name" --network host --cpus=1 --memory=1g \
   analytics-site:mirror-test serve
 ANALYTICS_E2E_URL=http://127.0.0.1:3005 ANALYTICS_BOOTSTRAP_META="$work/verify.json" \
   python3 analytics-site/qa/mirror-e2e.py bootstrap
+
+# Abrupt process termination on the isolated fixture, never on production.
+# Verify both enabled recovery and explicit operator pause across SIGKILL.
+docker kill --signal=KILL "$name" >/dev/null
+docker start "$name" >/dev/null
+ANALYTICS_E2E_URL=http://127.0.0.1:3005 python3 analytics-site/qa/mirror-e2e.py restart-enabled
+docker kill --signal=KILL "$name" >/dev/null
+docker start "$name" >/dev/null
+ANALYTICS_E2E_URL=http://127.0.0.1:3005 python3 analytics-site/qa/mirror-e2e.py restart-paused

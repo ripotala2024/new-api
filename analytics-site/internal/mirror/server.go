@@ -351,6 +351,7 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/admin/resources/restart",s.auth(s.resourceRestartStatus))
 	m.HandleFunc("GET "+apiPrefix+"/admin/sync/status", s.auth(func(w http.ResponseWriter,r *http.Request){
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
@@ -486,7 +487,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "go_memory":goResourceSample(), "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords(), "target_id":backupDeleteTargetID(s.opt.Backup)})
@@ -812,15 +813,16 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	case "trigger":
 		s.syncer.Trigger()
 	case "pause":
-  if !s.syncer.RequestPause(){fail(w,409,"CATCHUP_AUTO_RESUME_ACTIVE");return}
+  if e:=s.syncer.requestPause();e!=nil{
+   if errors.Is(e,errSyncIntentWrite){fail(w,500,e.Error())}else{fail(w,409,e.Error())};return
+  }
 		s.jobs.stopWarm()
 	case "resume":
   if s.syncer.Status().PGMaintenanceHold{fail(w,409,"PG_MAINTENANCE_ACTIVE");return}
   if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
-		if !s.syncer.Resume() {
-			fail(w, 409, "BULK_IMPORT_ACTIVE")
-			return
-		}
+		if e:=s.syncer.requestResume();e!=nil{
+   if errors.Is(e,errSyncIntentWrite){fail(w,500,e.Error())}else{fail(w,409,"BULK_IMPORT_ACTIVE")};return
+  }
 		s.syncer.Trigger()
 	default:
 		fail(w, 400, "INVALID_ACTION")
@@ -1007,11 +1009,10 @@ func (s *Server) queueWarm(m Manifest) {
 	}
 }
 func (s *Server) runWarm(ctx context.Context) {
- // A periodic wake means remaining historical days do not depend on
- // another publication. Each wake computes at most one missing daily
- // target and one rolling target; foreground work can cancel either.
+ // At most one automatic target per wake. Hot windows get three turns,
+ // then a complete historical day gets a turn when resources are healthy.
  ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
- daily,rolling:=0,0
+ daily,rolling,rollingTurns:=0,0,0
  var nextAuto time.Time
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
@@ -1021,9 +1022,9 @@ func (s *Server) runWarm(ctx context.Context) {
   policy:=s.cache.Policy()
   if !policy.AutoWarm||time.Now().Before(nextAuto){continue}
   nextAuto=time.Now().Add(20*time.Second)
-  s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily)
-  m=s.store.Current()
-  s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling)
+  if rollingTurns>=3&&s.warmGuard.historicalAllowed()&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0;continue}
+  if s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling){rollingTurns=min(3,rollingTurns+1);continue}
+  if s.warmGuard.historicalAllowed()&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0}
  }
 }
 func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil,"dev")}
@@ -1098,6 +1099,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  }
 	cfg=cfg.WithDefaults()
 	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
+ if o.Mode=="mirror"{configureManagedGoMemory(resourceSample())}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
@@ -1110,7 +1112,11 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
 	defer cache.Close()
 	syncer := NewSyncer(store, o.Source, cfg, o.HistoryDays)
- if o.Mode=="mirror"&&get("ANALYTICS_START_PAUSED")=="1"{syncer.Pause(true)}
+ if o.Mode=="mirror"{
+  identity,e:=o.Source.Identity();if e!=nil{return e}
+  activation,e:=syncActivationGeneration(control);if e!=nil{return e}
+  syncer.initializeSyncIntent(identity,activation,get("ANALYTICS_START_PAUSED")=="0")
+ }
 	if o.Mode == "demo" {
 		if _, e = SeedDemo(ctx, store); e != nil {
 			return e
@@ -1125,6 +1131,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
 	s.jobContext = ctx
  s.warmGuard=newWarmResourceGuard(root,time.Now())
+ if o.Mode=="mirror"{store.resourceManaged=true;if s.selfStore!=nil{s.selfStore.resourceManaged=true}}
  s.warmControl.load(root)
 	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
  // Bind before starting any background worker. The guard additionally

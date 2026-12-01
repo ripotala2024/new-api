@@ -464,37 +464,53 @@ def pg_settings(a, ctx, ns, env, previous, services=None, discovered=None):
     return dsn
 
 
-def redis_inventory(ctx,ns,service,url):
+def redis_inventory(ctx,ns,service,url,*,container=None,explain=False):
     """Use only a verified Service/Deployment pair and read-only redis-cli probes."""
+    def reject(reason):
+        if explain: fail(reason)
+        return None
     obj=get(ctx,ns,'deployment',service,missing=True)
     svc=get(ctx,ns,'service',service,missing=True)
     selector=(svc or {}).get('spec',{}).get('selector',{})
     labels=(obj or {}).get('spec',{}).get('template',{}).get('metadata',{}).get('labels',{})
     if not selector or any(labels.get(k)!=v for k,v in selector.items()):
-        return None
+        return reject('Service 与同名 Redis Deployment 的 Selector 不匹配')
     slices=get(ctx,ns,'endpointslices','-l','kubernetes.io/service-name='+service)['items']
     endpoints=[ep for item in slices for ep in item.get('endpoints',[]) if ep.get('conditions',{}).get('ready') is True]
     pods={ep.get('targetRef',{}).get('name') for ep in endpoints if ep.get('targetRef',{}).get('kind')=='Pod'}
     ports={p['port'] for item in slices if any(ep.get('conditions',{}).get('ready') is True for ep in item.get('endpoints',[])) for p in item.get('ports',[]) if p.get('protocol','TCP')=='TCP' and p.get('port',0)>0}
-    if len(endpoints)!=1 or len(pods)!=1 or len(ports)!=1 or url.scheme!='redis': return None
+    if len(endpoints)!=1 or len(pods)!=1 or len(ports)!=1 or url.scheme!='redis':
+        return reject('Redis 不是单个 Ready Pod / TCP 目标端口，或当前连接不是普通 redis 协议')
     pod=next(iter(pods))
-    if not pod or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}',pod): return None
+    if not pod or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}',pod):
+        return reject('Redis Endpoint 未绑定有效 Pod')
     user,password=unquote(url.username or ''),unquote(url.password or '')
-    if not password or any(ord(ch)<32 for ch in user+password): return None
+    if not password or any(ord(ch)<32 for ch in user+password):
+        return reject('未获得可用于探测的 Redis 认证信息')
+    # Separate CONFIG GET calls work on Redis versions before 7 as well.
     program='''IFS= read -r REDISCLI_AUTH; IFS= read -r login; export REDISCLI_AUTH
 set -- -h 127.0.0.1 -p "$1"
 if [ -n "$login" ]; then set -- "$@" --user "$login"; fi
-redis-cli --raw "$@" CONFIG GET port databases
+redis-cli --raw "$@" CONFIG GET port
+redis-cli --raw "$@" CONFIG GET databases
 redis-cli --raw "$@" INFO keyspace'''
+    if explain:
+        program+='\nredis-cli --raw "$@" INFO replication\nredis-cli --raw "$@" INFO cluster'
+    command=['exec','-i','pod/'+pod]
+    if container: command+=['-c',container]
     try:
-        raw=run(ctx,ns,'exec','-i','pod/'+pod,'--','sh','-ec',program,'redis-probe',str(next(iter(ports))),description='只读检查 Redis DB',stdin=password+'\n'+user+'\n')
+        raw=run(ctx,ns,*command,'--','sh','-ec',program,'redis-probe',str(next(iter(ports))),description='只读检查 Redis DB',stdin=password+'\n'+user+'\n')
     except ConfigError:
-        return None
+        return reject('Redis Pod 内只读探测失败，请检查 exec 权限、sh/redis-cli 与运行状态')
     lines=raw.splitlines()
     try:
         port=int(lines[lines.index('port')+1]); databases=int(lines[lines.index('databases')+1])
-    except (IndexError,ValueError): return None
-    if not 0<=port<=65535 or not 1<=databases<=65536 or '# Keyspace' not in lines: return None
+    except (IndexError,ValueError):
+        return reject('无法读取 Redis CONFIG GET port/databases，请检查密码、ACL 或 Redis 版本')
+    if not 0<=port<=65535 or not 1<=databases<=65536 or '# Keyspace' not in lines:
+        return reject('Redis TCP、逻辑数据库数量或 INFO keyspace 校验失败')
+    if explain and (port!=next(iter(ports)) or 'role:master' not in lines or 'cluster_enabled:0' not in lines):
+        return reject('本地 Redis 须为目标 TCP 端口上的非集群主实例；无法验证或不是可写主实例')
     used={int(m[1]) for m in re.finditer(r'^db([0-9]+):keys=[0-9]+,',raw,re.M)}
     return port,databases,used
 
@@ -532,6 +548,144 @@ def shared_redis_settings(a, services, discovered):
     if db in (None,'manual'): return None
     if choose(f'确认 DB {db} 未预留给其他应用，复用当前 Redis？',[('yes','确认复用'),('no','不复用')],1)!='yes': return None
     return urlunsplit((url.scheme,url.netloc,'/'+db,'',''))
+
+
+def redis_source_matches_service(discovered, services, namespace):
+    """Recognize a source Service by its DNS names or literal ClusterIP."""
+    if not discovered:
+        return False
+    try:
+        host=(urlsplit(discovered).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    return bool(host) and any(
+        service_match(host,name,namespace) or
+        host in (obj.get('spec',{}).get('clusterIP'), *(obj.get('spec',{}).get('clusterIPs') or []))
+        for name,obj in services.items()
+    )
+
+
+def local_redis_candidates(services, namespace, discovered, own_service):
+    """Independent local discovery; never reinterpret New API's known local DB."""
+    if redis_source_matches_service(discovered,services,namespace):
+        return []
+    candidates=[]
+    for name,obj in services.items():
+        if name==own_service: continue
+        spec=obj.get('spec',{})
+        ports=service_ports(obj)
+        if spec.get('type')=='ExternalName' or not spec.get('selector'):
+            continue
+        if 'redis' not in name.lower() and 6379 not in ports:
+            continue
+        if len(ports)==1:
+            candidates.append((name,ports[0]))
+    return sorted(candidates,key=lambda item:(item[0]!='redis',item[0]))
+
+
+def redis_workload_container(a, service):
+    """Select only a Redis container explicitly belonging to the selected Service."""
+    svc=get(a.context,a.namespace,'service',service,missing=True)
+    app=get(a.context,a.namespace,'deployment',service,missing=True)
+    template=(app or {}).get('spec',{}).get('template',{})
+    selector=(svc or {}).get('spec',{}).get('selector',{})
+    labels=template.get('metadata',{}).get('labels',{})
+    if not selector or any(labels.get(k)!=v for k,v in selector.items()):
+        fail('Service 与同名 Deployment 的 Selector 不匹配；可改为手工连接')
+    containers=template.get('spec',{}).get('containers',[])
+    matches=[c for c in containers if c.get('name')=='redis']
+    if len(matches)==1: return matches[0]
+    if len(containers)==1 and containers[0].get('name'): return containers[0]
+    fail('无法唯一确定 Redis 容器，请手工配置连接')
+
+
+def local_redis_credentials(a, container):
+    """Read only explicitly named Redis environment sources or literal requirepass."""
+    wanted=('REDIS_PASSWORD','REDISCLI_AUTH','REDIS_PASS','REDIS_USERNAME','REDIS_USER')
+    refs={}
+    for source in container.get('envFrom',[]):
+        if source.get('prefix'): continue
+        for kind in ('configMapRef','secretRef'):
+            ref=source.get(kind,{})
+            if ref.get('name'):
+                refs.setdefault('sources',[]).append(('secret' if kind=='secretRef' else 'configmap',ref['name']))
+    for entry in container.get('env',[]):
+        if entry.get('name') in wanted:
+            refs.setdefault('explicit',{})[entry['name']]=entry
+    values=discovered_connections(a.context,a.namespace,refs,wanted)
+    passwords={values[k] for k in wanted[:3] if values.get(k)}
+    users={values[k] for k in wanted[3:] if values.get(k)}
+    args=container.get('command',[])+container.get('args',[])
+    # Do not evaluate shell commands or expand variables. Only recognize
+    # an explicit literal redis-server argument.
+    if args and any(str(v).rsplit('/',1)[-1]=='redis-server' for v in args[:1]):
+        for i,arg in enumerate(args):
+            value=(args[i+1] if arg=='--requirepass' and i+1<len(args) else
+                   arg.split('=',1)[1] if arg.startswith('--requirepass=') else '')
+            if value and not value.startswith('--') and '$' not in value and not any(ord(c)<32 for c in value):
+                passwords.add(value)
+    if len(passwords)!=1 or len(users)>1:
+        return None
+    return next(iter(users),''),next(iter(passwords))
+
+
+def local_redis_settings(a, candidates, discovered):
+    """Choose and validate an existing local cache, without altering Redis."""
+    options=[(name,f'{name}:{port} · 本地 Service') for name,port in candidates]
+    service=choose('选择本命名空间 Redis',options+[('back','返回缓存方式')])
+    if service not in dict(candidates): return None,'未选择本地 Redis'
+    port=dict(candidates)[service]
+    try:
+        container=redis_workload_container(a,service)
+        method=choose('本地 Redis 认证方式',[
+            ('discover','读取所选 Redis 工作负载明确引用的凭据（不回显）'),
+            ('manual','手工输入 Redis 认证信息（不回显）'),
+            ('back','返回缓存方式')
+        ])
+        if method not in ('discover','manual'): return None,'未确认 Redis 凭据'
+        credential=None
+        if method=='discover':
+            try:
+                credential=local_redis_credentials(a,container)
+            except (ConfigError,ValueError,TypeError,KeyError,UnicodeError):
+                credential=None
+        if credential is None:
+            if method=='discover':
+                print('未能从所选 Redis 工作负载唯一取得密码，请手工输入；不会使用 New API 的其他 Redis 密码。')
+            user=ask('Redis ACL 用户名（默认用户留空）')
+            password=ask('本地 Redis 密码',secret=True)
+            if not password:
+                return None,'本地 Redis 缺少认证密码；不修改其配置，可手工选择其他服务'
+            credential=(user,password)
+        user,password=credential
+        url=urlsplit(f'redis://{quote(user,safe="")}:{quote(password,safe="")}@{service}.{a.namespace}.svc:{port}/0')
+        inventory=redis_inventory(a.context,a.namespace,service,url,container=container['name'],explain=True)
+        if inventory is None:
+            return None,'无法确认本地 Redis 的空闲 DB'
+        tcp,capacity,used=inventory
+        if not tcp:
+            return None,'本地 Redis TCP 端口不可用'
+        # Exclude DB 0, all visible used DBs and conservatively the source
+        # DB number, even if its hostname does not match this Service.
+        excluded={0}
+        if discovered:
+            try: excluded.add(int(urlsplit(discovered).path.strip('/') or '0'))
+            except ValueError: pass
+        free=[i for i in range(1,min(16,capacity)) if i not in used and i not in excluded]
+        if not free:
+            return None,'本地 Redis 未发现可选择的空闲非零 DB'
+        db=choose('选择本地 Redis 空闲 DB（当前无键，不代表未预留）',
+                  [(str(i),f'DB {i} · 当前无键') for i in free]+[('back','返回缓存方式')])
+        if db not in {str(i) for i in free}: return None,'未选择本地 Redis DB'
+        if choose(f'确认 {service} 的 DB {db} 未被 New API 或其他应用使用/预留？',
+                  [('yes','确认复用'),('no','返回缓存方式')],1)!='yes':
+            return None,'未确认本地 Redis DB 的独立用途'
+        return urlunsplit((url.scheme,url.netloc,'/'+db,'','')),''
+    except ConfigError as e:
+        # ConfigError messages from these helpers are deliberately sanitized.
+        return None,str(e)
+    except (ValueError,TypeError,KeyError,UnicodeError):
+        return None,'无法解析所选 Redis 的工作负载或只读探测结果'
 
 
 def normalize_oss_endpoint(value):
@@ -848,13 +1002,31 @@ class SetupSession:
         services,connections=self.discover()
         name=old['name']
         shared_url=None
+        source_redis=connections.get('REDIS_CONN_STRING') or connections.get('REDIS_URL')
+        local_candidates=[]
         if a.wizard and not previous:
-            shared_url=shared_redis_settings(a,services,connections.get('REDIS_CONN_STRING') or connections.get('REDIS_URL'))
+            shared_url=shared_redis_settings(a,services,source_redis)
+            if not shared_url:
+                local_candidates=local_redis_candidates(services,a.namespace,source_redis,name+'-redis')
             if not shared_url and 'redis' in services and not service_ports(services['redis']):
                 print('发现 Redis，但 Service 无可用 TCP 端口；不会自动修改它。')
         if a.wizard:
             options=[('existing','沿用已确认的共享 Redis DB' if shared_url else '填写已核对的 Redis URL / DB'),('bundled','创建分析站专用 Redis（不修改已有 Redis）')]
-            redis_mode=choose('缓存方式',options, int(old.get('redis_mode','existing' if shared_url or 'redis' in services else 'bundled')=='bundled'))
+            if local_candidates:
+                options.insert(0,('local','使用已发现的本地 Redis（'+local_candidates[0][0]+':'+str(local_candidates[0][1])+'）'))
+            default=old.get('redis_mode') or ('local' if local_candidates else 'existing' if shared_url or 'redis' in services else 'bundled')
+            default_index=next((i for i,(key,_) in enumerate(options) if key==default),0)
+            header=''
+            if local_candidates:
+                header='本地 Redis 独立发现：不复用或传递 New API 外部 Redis 的密码。'
+            while True:
+                redis_mode=choose('缓存方式',options,default_index,header=header) if local_candidates else choose('缓存方式',options,default_index)
+                if redis_mode!='local': break
+                shared_url,reason=local_redis_settings(a,local_candidates,source_redis)
+                if shared_url:
+                    redis_mode='existing'
+                    break
+                header=reason+'。可重新选择本地 Redis，或改用手工连接 / 独立安装。'
         else:
             redis_mode=ask('缓存方式：bundled（独立安装）或 existing（已有独立服务）',old.get('redis_mode','bundled'))
         if redis_mode not in ('bundled','existing') or previous and redis_mode!=old['redis_mode']:
@@ -871,7 +1043,6 @@ class SetupSession:
             rv=urlsplit(redis_url)
             if rv.scheme not in ('redis','rediss') or not rv.hostname or not rv.password:
                 fail('需提供带认证的 Redis URL')
-            source_redis=connections.get('REDIS_CONN_STRING') or connections.get('REDIS_URL')
             if source_redis:
                 original=urlsplit(source_redis)
                 if any(service_match(rv.hostname,service,a.namespace) and service_match(original.hostname,service,a.namespace) for service in services):

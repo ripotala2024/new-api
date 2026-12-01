@@ -52,7 +52,7 @@ const typeName:Obj={1:'充值',2:'消费',3:'管理',4:'系统',5:'错误',6:'�
 const catName:Obj={common:'使用日志',login:'登录日志',drawing:'绘图日志',task:'任务日志'}
 const rankName:Obj={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型明细'}
 const labels:Obj={performance:'用时 / 首字',id:'ID',created_at:'时间',submit_time:'提交时间',updated_at:'更新时间',site:'站点',source_id:'源事件ID',username:'用户',user_id:'用户ID',token_name:'令牌',token_id:'令牌ID',group_name:'分组',model_name:'模型',channel_id:'渠道ID',channel_name:'渠道',type:'类型',quota:'消耗金额（人民币）',original_quota:'原价金额（人民币）',prompt_tokens:'输入 Token',completion_tokens:'输出 Token',cache_tokens:'缓存命中',cache_creation_tokens:'缓存创建',use_time:'用时(s)',avg_use_time:'平均用时(s)',frt_ms:'首字(ms)',is_stream:'流式',stream_error:'流异常',ip:'IP',user_agent:'User-Agent (UA)',client_name:'客户端',client_version:'客户端版本',sdk_version:'SDK 版本',usage_backfill_status:'用量回查状态',error_type:'错误类型',error_code:'错误代码',request_id:'Request ID',upstream_request_id:'上游 Request ID',login_method:'登录方式',mj_id:'绘图ID',task_id:'任务ID',platform:'平台',status:'状态',action:'操作',status_code:'错误码',request_count:'请求数',error_count:'失败请求',error_rate:'错误率',retry_success_count:'重试成功',retry_failed_count:'重试失败',direct_error_count:'直接错误',error_attempt_count:'错误尝试',success_count:'成功次数',count:'数量'}
-const errorNames:Obj={LOGIN_REQUIRED:'登录已失效，请重新登录',INVALID_CREDENTIAL:'密码错误',LOGIN_RATE_LIMIT:'登录尝试过多，请稍后再试',SNAPSHOT_NOT_READY:'首次同步尚未完成，请前往同步管理查看进度',WINDOW_NOT_COVERED:'所选时间不在已导入数据范围内',QUERY_EXPIRED:'查询上下文已过期，请刷新',SNAPSHOT_EXPIRED:'快照已过期，请刷新查询',QUERY_FAILED_OR_BUDGET_EXCEEDED:'查询失败或超过资源预算，请缩短时间范围后重试',BILL_SUBJECT_REQUIRED:'请选择用户、令牌或渠道',DISK_LOW:'磁盘剩余空间不足，请清理或扩容后重试',EXPORT_FAILED:'导出文件生成失败',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败，请检查时间范围、磁盘剩余空间或服务状态后重试',PAUSE_SYNC_AND_WAIT_FIRST:'请先暂停同步并等待当前轮次结束',CATCHUP_AUTO_RESUME_ACTIVE:'追平已启用自动恢复；请停止后续跑并关闭自动恢复，或等待完成后再暂停',MEMORY_BUDGET_REQUIRES_RESTART:'内存预算修改需重启服务',DEMO_HAS_NO_PG_SYNC:'演示模式没有 PG 同步',SNAPSHOT_VERIFICATION_FAILED:'快照校验失败，请检查服务日志'}
+const errorNames:Obj={SYNC_INTENT_WRITE_FAILED:'同步启停状态未能持久化，请检查数据卷权限及空间；本进程已暂停普通同步',RESOURCE_MEMORY_PRESSURE:'容器内存压力过高，已推迟计算，请稍后重试',WARM_TARGET_COOLDOWN:'上次异常中断的预热目标正在冷却',LOGIN_REQUIRED:'登录已失效，请重新登录',INVALID_CREDENTIAL:'密码错误',LOGIN_RATE_LIMIT:'登录尝试过多，请稍后再试',SNAPSHOT_NOT_READY:'首次同步尚未完成，请前往同步管理查看进度',WINDOW_NOT_COVERED:'所选时间不在已导入数据范围内',QUERY_EXPIRED:'查询上下文已过期，请刷新',SNAPSHOT_EXPIRED:'快照已过期，请刷新查询',QUERY_FAILED_OR_BUDGET_EXCEEDED:'查询失败或超过资源预算，请缩短时间范围后重试',BILL_SUBJECT_REQUIRED:'请选择用户、令牌或渠道',DISK_LOW:'磁盘剩余空间不足，请清理或扩容后重试',EXPORT_FAILED:'导出文件生成失败',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败，请检查时间范围、磁盘剩余空间或服务状态后重试',PAUSE_SYNC_AND_WAIT_FIRST:'请先暂停同步并等待当前轮次结束',CATCHUP_AUTO_RESUME_ACTIVE:'追平已启用自动恢复；请停止后续跑并关闭自动恢复，或等待完成后再暂停',MEMORY_BUDGET_REQUIRES_RESTART:'内存预算修改需重启服务',DEMO_HAS_NO_PG_SYNC:'演示模式没有 PG 同步',SNAPSHOT_VERIFICATION_FAILED:'快照校验失败，请检查服务日志'}
 Object.assign(errorNames,backupTaskErrors,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_SOURCE_TIMEOUT:'PG 单条语句超时必须为 5–120 秒的整数',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
 Object.assign(errorNames,{BILL_BUSY:'已有账单或预览任务占用资源，请稍后重试',BILL_PREFLIGHT_STALE:'预览已过期、条件或汇率变化，请重新在线预览',INVALID_BILL:'账期、客户或金额范围无效',BILL_FUTURE_PERIOD:'账期开始日期不能晚于当前时间',BILL_UNAVAILABLE:'账单不可用，请检查覆盖范围或缩短账期'},queryJobErrors,{PG_HEALTH_MIRROR_ONLY:'演示模式没有真实 PG 数据源',PG_HEALTH_CHECK_RUNNING:'已有 PG 检测正在运行，请稍后刷新',PG_HEALTH_ADMIN_REQUIRED:'PG 检测仅限独立管理员会话',PG_MAINTENANCE_DISABLED:'PG 维护执行未开启，需在部署配置设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启',PG_MAINTENANCE_ACTIVE:'PG 维护任务执行中，请等待结束后再操作',PG_MAINTENANCE_SOURCE_CHANGED:'目标 PG 或数据来源身份变化，已拒绝操作',PG_MAINTENANCE_MULTIPLE_TARGETS:'多主机 PG DSN 不支持在线维护，请使用原脚本',PG_MAINTENANCE_JOB_CHANGED:'维护任务状态已变化，请刷新',PG_MAINTENANCE_AUDIT_FAILED:'维护审计无法写入，请检查配置卷后重启 analytics-site',INVALID_PG_MAINTENANCE_REQUEST:'维护操作确认不完整或参数无效',CATCHUP_NOT_NEEDED:'当前水位无需快速追平，或尚无完整快照',INVALID_CATCHUP_RATE:'追平限速必须为1至16 MB/s',CLOUD_BACKUP_LIST_FAILED:'云端备份列表读取失败，请检查 Bucket、Prefix、地域、签名及权限',BACKUP_RESTORE_FAILED:'恢复失败，未启用暂存目录',RESTORE_ACTIVATION_DISABLED:'未配置受控恢复目录',RESTORE_ACTIVATION_FAILED:'无法安排启用，请重新核对来源和暂存快照',RESTORE_RESTART_REQUIRED:'已有待启用目录，请先重启分析站或离线回退启用记录'})
 class ApiError extends Error{status:number;code:string;constructor(status:number,msg:string){super(errorNames[msg]||msg);this.status=status;this.code=msg}}
@@ -103,8 +103,8 @@ function Login({onLogin}:any){
  const [password,setPassword]=useState(''),[err,setErr]=useState(''),[busy,setBusy]=useState(false)
  return <div className="min-h-screen bg-shell flex items-center justify-center p-5"><div className="w-full max-w-[430px]"><div className="mb-8 flex items-center gap-3 text-white"><div className="rounded-xl bg-teal-500 p-3"><Icon name="rank" size={25}/></div><div><div className="text-xl font-semibold tracking-tight">Analytics Site</div><p className="mt-1 text-xs text-slate-400">NEW API · 独立日志与分析中心</p></div></div><form className="space-y-5 rounded-2xl bg-white p-7 shadow-2xl" onSubmit={async e=>{e.preventDefault();setErr('');setBusy(true);try{await post('/login',{password});onLogin()}catch(e:any){setErr(e.message)}finally{setBusy(false)}}}><h1 className="text-2xl font-semibold">管理员登录</h1><p className="text-sm leading-relaxed text-muted">仅用于授权镜像站及隔离测试。分析数据与业务请求链路分离。</p><ErrorBanner message={err}/><Input label="管理员密码" type="password" value={password} onChange={setPassword} placeholder="输入部署时配置的密码"/><div className="pt-1"><button disabled={busy||!password} className="w-full rounded-lg bg-accent px-4 py-3 font-medium text-white">{busy?'登录中…':'登录分析中心'}</button></div><div className="flex items-center gap-2 text-xs text-muted"><Icon name="shield" size={15}/> 会话由服务端验证</div></form><p className="mt-5 text-center text-xs text-slate-400">Go · DuckDB · Parquet · Redis</p></div></div>
 }
-const nav=[['overview','经营总览','overview'],['logs','日志查询','logs'],['rank','分类排行','rank'],['bills','账单中心','database'],['customer-api','API 服务','database'],['sync','数据源与同步','sync'],['snapshot','快照管理','snapshot'],['backup','备份管理','database'],['preaggregates','预聚合与缓存','database'],['settings','系统设置','settings']] as const
-const pageTitles:Obj={overview:['经营总览','统一快照下的用量、质量和性能分析'],logs:['日志查询','四类日志独立查询、详情及导出'],rank:['分类排行','五个统计维度，共享同一查询窗口'],bills:['账单中心','基于固定分析快照异步生成消费账单'],'customer-api':['API 服务','对客兼容接口文档、运行指标和同源调试'],sync:['数据源与同步','单 PostgreSQL 只读同步、游标和数据覆盖'],snapshot:['快照管理','不可变 Parquet 版本、校验和回退'],backup:['备份管理','压缩、校验并导出已发布快照，安全导入归档'],preaggregates:['预聚合与缓存','检查日级状态、补建历史预聚合及热点查询缓存'],settings:['系统设置','后台可调刷新周期及资源预算']}
+const nav=[['overview','经营总览','overview'],['logs','日志查询','logs'],['rank','分类排行','rank'],['bills','账单中心','database'],['customer-api','API 服务','database'],['sync','数据源与同步','sync'],['resources','资源与 I/O','database'],['snapshot','快照管理','snapshot'],['backup','备份管理','database'],['preaggregates','预聚合与缓存','database'],['settings','系统设置','settings']] as const
+const pageTitles:Obj={overview:['经营总览','统一快照下的用量、质量和性能分析'],logs:['日志查询','四类日志独立查询、详情及导出'],rank:['分类排行','五个统计维度，共享同一查询窗口'],bills:['账单中心','基于固定分析快照异步生成消费账单'],'customer-api':['API 服务','对客兼容接口文档、运行指标和同源调试'],sync:['数据源与同步','单 PostgreSQL 只读同步、游标和数据覆盖'],resources:['资源与 I/O','容器内存、DuckDB、Redis、磁盘 I/O 与异常重启诊断'],snapshot:['快照管理','不可变 Parquet 版本、校验和回退'],backup:['备份管理','压缩、校验并导出已发布快照，安全导入归档'],preaggregates:['预聚合与缓存','检查日级状态、补建历史预聚合及热点查询缓存'],settings:['系统设置','后台可调刷新周期及资源预算']}
 const commonFilters=[['username','用户名'],['token_name','令牌名'],['model_name','模型名'],['group_name','分组'],['channel_id','渠道'],['request_id','Request ID'],['upstream_request_id','上游 Request ID'],['ip','IP 地址']]
 const catFilters:Obj={common:commonFilters,login:[['username','用户名'],['login_method','登录方式'],['ip','IP 地址']],drawing:[['channel_id','渠道'],['mj_id','绘图 ID']],task:[['channel_id','渠道'],['task_id','任务 ID'],['platform','平台'],['status','状态'],['action','操作']]}
 const cols:Obj={common:['created_at','channel_id','username','token_name','group_name','type','model_name','performance','prompt_tokens','completion_tokens','quota','ip','request_id','upstream_request_id'],login:['created_at','username','user_id','login_method','ip','site'],drawing:['submit_time','mj_id','user_id','channel_id','action','status','quota'],task:['submit_time','task_id','username','platform','action','status','channel_id','quota','updated_at']}
@@ -148,8 +148,30 @@ function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;
   }}>{text}</button>)}
  </div>
 }
-const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['consistency','数据一致性'],['resources','资源与 I/O'],['history','同步记录']] as const
+const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['consistency','数据一致性'],['history','同步记录']] as const
 const syncKinds=['common','login','drawing','task'] as const
+function ResourcesPage({status}:any){
+ const [restart,setRestart]=useState<Obj|null>(null)
+ useEffect(()=>{
+  const controller=new AbortController()
+  let pending=false
+  const refresh=async()=>{if(pending)return;pending=true;try{const data=await api('/admin/resources/restart',{signal:controller.signal});if(!controller.signal.aborted)setRestart(data)}catch{if(!controller.signal.aborted)setRestart({known:false,unavailable:'K3S_POD_STATUS_UNAVAILABLE'})}finally{pending=false}}
+  void refresh();const timer=window.setInterval(refresh,15000)
+  return()=>{controller.abort();window.clearInterval(timer)}
+ },[])
+ return <div className="space-y-4" data-testid="resources-page">
+   <Panel title="容器实际 I/O（按块设备）">
+    <div className="p-4"><dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">{[
+     ['CPU 限额',formatCPUQuota(status?.resource?.sample?.cpu_max)],['内存限制',formatBytes(status?.resource?.sample?.memory_max,true)],['内存当前',formatBytes(status?.resource?.sample?.memory_current)],['内存峰值',formatBytes(status?.resource?.sample?.memory_peak)]
+    ].map(([label,value])=><div key={label}><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}</dl>
+     <div className="mt-4 overflow-x-auto"><table><thead><tr><th>设备</th><th>读取 MB/s</th><th>写入 MB/s</th><th>IOPS（合计）</th></tr></thead><tbody>{Object.entries(status?.resource?.rates||{}).map(([device,v]:any)=><tr key={device}><td>{device}</td><td>{(v.read_bytes_per_sec/1e6).toFixed(3)}</td><td>{(v.write_bytes_per_sec/1e6).toFixed(3)}</td><td>{v.combined_iops.toFixed(1)}</td></tr>)}</tbody></table></div>
+     <pre className="mt-3 whitespace-pre-wrap break-all text-xs text-muted">{status?.resource?.sample?.io_max||'未发现宿主硬限速配置'}</pre>
+     <p className="mt-2 text-xs text-muted">按 cgroup 设备统计整个容器 I/O，设备映射和硬限速需现场验证。</p>
+    </div>
+   </Panel>
+   <Panel title="资源与缓存"><ResourceDiagnostics status={status} restart={restart}/></Panel>
+  </div>
+}
 function Ops({status,reload,reportError,toast}:any){
  const [liveSync,setLiveSync]=useState<{data:Obj;receivedAt:number;requestedAt:number}|null>(null)
  const [liveSyncFailed,setLiveSyncFailed]=useState(false)
@@ -188,7 +210,9 @@ function Ops({status,reload,reportError,toast}:any){
    <Btn icon="refresh" primary disabled={busy||sync.running||sync.paused||status?.mode!=='mirror'} onClick={()=>act('trigger')}>立即同步</Btn>
    <Btn disabled={busy||bulkActive||status?.mode!=='mirror'} onClick={()=>act(sync.paused?'resume':'pause')}>{sync.paused?'恢复同步':'暂停同步'}</Btn>
   </div>}>
-   {sync.last_error&&<p className="break-all px-5 py-3 text-sm text-rose-700">上次同步错误：{sync.last_error}</p>}
+   {sync.last_error&&<p className="break-all px-5 py-3 text-sm text-rose-700">上次同步错误：{errorNames[sync.last_error]||sync.last_error}</p>}
+   {sync.intent?.error&&<p role="alert" className="px-5 py-3 text-sm text-rose-700">同步状态安全检查：{errorNames[sync.intent.error]||sync.intent.error}。请确认数据源后手动恢复。</p>}
+   {sync.intent?.recovered_at>0&&<p className="px-5 py-3 text-sm text-emerald-700">已在进程重启后自动恢复同步 · {date(sync.intent.recovered_at)}</p>}
   </Panel>
   <PageTabs id="sync" label="数据源与同步" tabs={syncTabs} value={tab} onChange={setTab}/>
   <div role="tabpanel" id="sync-panel-overview" aria-labelledby="sync-tab-overview" hidden={tab!=='overview'}>
@@ -219,18 +243,6 @@ function Ops({status,reload,reportError,toast}:any){
   </div>
   <div role="tabpanel" id="sync-panel-consistency" aria-labelledby="sync-tab-consistency" hidden={tab!=='consistency'}>
    {tab==='consistency'&&<DataConsistencyPanel status={effectiveStatus} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
-  </div>
-  <div role="tabpanel" id="sync-panel-resources" aria-labelledby="sync-tab-resources" hidden={tab!=='resources'} className="space-y-4">
-   <Panel title="容器实际 I/O（按块设备）">
-    <div className="p-4"><dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">{[
-     ['CPU 限额',formatCPUQuota(status?.resource?.sample?.cpu_max)],['内存限制',formatBytes(status?.resource?.sample?.memory_max,true)],['内存当前',formatBytes(status?.resource?.sample?.memory_current)],['内存峰值',formatBytes(status?.resource?.sample?.memory_peak)]
-    ].map(([label,value])=><div key={label}><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}</dl>
-     <div className="mt-4 overflow-x-auto"><table><thead><tr><th>设备</th><th>读取 MB/s</th><th>写入 MB/s</th><th>IOPS（合计）</th></tr></thead><tbody>{Object.entries(status?.resource?.rates||{}).map(([device,v]:any)=><tr key={device}><td>{device}</td><td>{(v.read_bytes_per_sec/1e6).toFixed(3)}</td><td>{(v.write_bytes_per_sec/1e6).toFixed(3)}</td><td>{v.combined_iops.toFixed(1)}</td></tr>)}</tbody></table></div>
-     <pre className="mt-3 whitespace-pre-wrap break-all text-xs text-muted">{status?.resource?.sample?.io_max||'未发现宿主硬限速配置'}</pre>
-     <p className="mt-2 text-xs text-muted">按 cgroup 设备统计整个容器 I/O，设备映射和硬限速需现场验证。</p>
-    </div>
-   </Panel>
-   <Panel title="资源与缓存"><ResourceDiagnostics status={status}/></Panel>
   </div>
   <div role="tabpanel" id="sync-panel-history" aria-labelledby="sync-tab-history" hidden={tab!=='history'}>
    <Panel title="最近同步记录（最多 100 轮）" extra={<Btn icon="refresh" disabled={runsLoading} onClick={()=>setRunsRefresh(n=>n+1)}>刷新记录</Btn>}>
@@ -576,6 +588,7 @@ function App(){
  {page==='bills'&&<BillExportPanel status={status} api={api} post={post} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
  {page==='customer-api'&&<CustomerAPICenter api={api} Panel={Panel} Btn={Btn} Badge={Badge} toast={setToast}/>}
  {page==='sync'&&<Ops status={status} reload={reload} reportError={reportError} toast={setToast}/>}
+ {page==='resources'&&<ResourcesPage status={status}/>}
  {page==='snapshot'&&<Snapshots status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='backup'&&<Backups status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='preaggregates'&&<QueryMaintenance status={status} api={api} post={post} reload={reload} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge}/>}

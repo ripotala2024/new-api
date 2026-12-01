@@ -2,6 +2,7 @@ import React,{useEffect,useState} from 'react'
 type Obj=Record<string,any>
 export const queryJobErrors:Obj={
  QUERY_QUEUE_FULL:'后台计算队列已满，请等待已有任务或取消不需要的任务',
+ RESOURCE_MEMORY_PRESSURE:'容器内存压力过高，已推迟新计算，请稍后重试',WARM_TARGET_COOLDOWN:'异常中断或高压取消的预热目标正在冷却',
  WARM_DEFERRED:'当前有查询或维护任务，预热请在空闲时重试',
  WARM_PREEMPTED:'预热已为查询、维护任务或资源保护让行；已完成的缓存保留，可稍后重试',
  WARM_STARTUP_DELAY:'服务刚启动，等待资源稳定',WARM_RESTART_COOLDOWN:'上次运行可能在预热期间中断，正在重启保护退避',WARM_RESOURCE_PRESSURE:'资源压力较高，暂缓预热',WARM_RESOURCE_THROTTLED:'资源紧张，降低预热频率',WARM_GUARD_STORAGE_ERROR:'无法保存资源保护记录，暂缓预热',WARM_INTERRUPTED:'上次预热中断，保留已完成进度并等待续跑',WARM_CHECKPOINT_WRITE_FAILED:'预热断点写入失败，重启后可能无法恢复最新进度',WARM_CHECKPOINT_READ_FAILED:'无法读取预热断点，请重新检查并启动缺失日期预热',
