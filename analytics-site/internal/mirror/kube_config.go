@@ -182,24 +182,10 @@ func(s *Server) kubeConfigEdit(w http.ResponseWriter,r *http.Request){
  var req kubeEdit
  if decode(w,r,&req)!=nil{fail(w,400,"INVALID_CONFIG_REQUEST");return}
  c.mu.Lock();defer c.mu.Unlock()
- m,e:=s.kube.get(r.Context());if e!=nil{runtimeHTTPError(w,e);return}
- change,e:=kubeCandidate(m,req,c.fields);if e!=nil{runtimeHTTPError(w,e);return}
- base:=cloneValues(c.base)
- for k,v:=range m.Data{if f,ok:=c.fields[k];ok&&!f.Secret{if v==""&&f.Default!=""{v=f.Default};base[k]=v}}
- for k,v:=range change.After{base[k]=v}
- for k:=range kubeLocks(base[kubeLockKey]){if _,ok:=c.fields[k];!ok{runtimeHTTPError(w,errors.New("K3S_LOCK_INVALID"));return}}
- locks:=kubeLocks(base[kubeLockKey])
- desired:=cloneValues(base)
- for k,v:=range c.state.Current.Values{
-  f:=c.fields[k]
-  if runtimeEditable(f)&&!locks[k]&&(sharedCustomerAPIKey(k)==""||!locks[sharedCustomerAPIKey(k)]){desired[k]=v}
- }
- if _,_,e=s.validateRuntimeCandidate(desired);e!=nil{runtimeHTTPError(w,e);return}
- // Never use ConfigMap edits to bypass explicit source/backup validation.
- if len(runtimeRequiredTests(c.active,desired))>0{runtimeHTTPError(w,errors.New("K3S_PENDING_CONNECTION_CHANGE"));return}
- if !req.Confirm{writeJSON(w,200,map[string]any{"change":change,"restart_required":true});return}
- st:=s.syncer.Status()
- if st.Running||st.PGMaintenanceHold||st.Checkpoint!=nil||s.activationBlocked(){fail(w,409,"SYNC_BUSY");return}
- updated,e:=s.kube.patch(r.Context(),m,change);if e!=nil{runtimeHTTPError(w,e);return}
+ edit:=runtimeEdit{ExpectedVersion:c.state.Current.Version,KubeVersion:req.Version,KubeRollback:req.Rollback,Changes:map[string]*string{}}
+ for k,v:=range req.Changes{value:=v;edit.Changes[k]=&value}
+ plan,e:=s.planKubeRuntime(r.Context(),edit);if e!=nil{runtimeHTTPError(w,e);return}
+ if !req.Confirm{writeJSON(w,200,map[string]any{"change":plan.change,"restart_required":plan.restart});return}
+ updated,e:=s.applyKubeRuntime(r.Context(),plan);if e!=nil{runtimeHTTPError(w,e);return}
  writeJSON(w,200,s.kubeView(updated))
 }

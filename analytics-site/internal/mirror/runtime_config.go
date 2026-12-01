@@ -187,7 +187,7 @@ func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,rest
 func valueGetter(v map[string]string)func(string)string{return func(k string)string{return v[k]}}
 func valueLookup(v map[string]string)func(string)(string,bool){return func(k string)(string,bool){x,ok:=v[k];return x,ok&&x!=""}}
 func(c *runtimeConfig) pending(values map[string]string)bool{
- for k,f:=range c.fields{if runtimeEditable(f)&&f.Apply!="hot"&&values[k]!=c.active[k]{return true}}
+ for k,f:=range c.fields{if (runtimeEditable(f)||kubeEditable(k))&&f.Apply!="hot"&&values[k]!=c.active[k]{return true}}
  return false
 }
 func(c *runtimeConfig) markActive(values map[string]string){
