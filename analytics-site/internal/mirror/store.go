@@ -232,12 +232,14 @@ func dropIncoming(ctx context.Context,db *sql.DB)error{
 }
 type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming}
 func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
-	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
 	opt:=applyOptions{Budget:s.Budget()};if len(options)>0{opt=options[0]}
+ gateStarted:=time.Now()
+	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
+ recordBulkDuration(opt.Timing,"gate",gateStarted)
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)
 	var db *sql.DB
-	defer func(){s.finishEngineJob(ctx,db,start,err)}()
+	defer func(){started:=time.Now();s.finishEngineJob(ctx,db,start,err);recordBulkDuration(opt.Timing,"cleanup",started)}()
 	prior:=s.Current()
 	coverage:=prior.CoverageStart
 	if coverageStart!=nil{coverage=*coverageStart}
@@ -266,6 +268,7 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 			// Input is bounded by PG page caps. Reserve estimated staging work;
 			// native DuckDB reads/writes are measured separately, not hard capped here.
 			if pacer!=nil{
+    paceStarted:=time.Now()
 				var estimated int64
 				for _,r:=range byDay[d]{estimated+=int64(len(r.Detail)+512)}
 				for estimated>0{
@@ -273,10 +276,11 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 					if err=pacer.Wait(ctx,part,1);err!=nil{return prior,err}
 					estimated-=part
 				}
+    recordBulkDuration(opt.Timing,"stage_pace",paceStarted)
 			}
 			phaseStarted=time.Now()
 			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE incoming ("+schema+")");err!=nil{return prior,err}
-   if opt.Checkpoint!=nil&&!opt.Checkpoint.Catchup{
+   if opt.Checkpoint!=nil{
     if err=appendHistoricalRows(ctx,db,byDay[d],seq);err!=nil{return prior,err}
    }else{
 			tx,e:=db.BeginTx(ctx,nil);if e!=nil{return prior,e}
