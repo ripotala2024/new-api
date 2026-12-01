@@ -350,7 +350,7 @@ const initialPage=embedded&&['overview','logs','rank'].includes(embedParams.get(
 type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:string;pageSize:number;dim:string;query:Obj|null;data:Obj|null;rankPage:Obj|null;rankOffset:number;cursorStack:string[];logTotal:number|null;counting:boolean;issuedAt:number;appliedKey:string}
 const analysisPages=['overview','logs','rank']
 const AUTO_QUERY_MIN_MS=120_000
-const bulkImportActive=(status:Obj)=>['running','stopping'].includes(status?.sync?.bulk?.state)
+const bulkImportActive=(status:Obj)=>['running','stopping'].includes(status?.sync?.bulk_import?.state)
 const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
 function App(){
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[selectedPage,setPage]=useState(initialPage),[navOpen,setNavOpen]=useState(false)
@@ -513,7 +513,7 @@ function App(){
   if(bulkImportActive(status))bulkSeen.current=true
   else if(bulkSeen.current){
    bulkSeen.current=false
-   if(status?.sync?.bulk?.state==='success')bulkCompletedAt.current=Date.now()
+   if(status?.sync?.bulk_import?.state==='success')bulkCompletedAt.current=Date.now()
   }
  },[status])
  useEffect(()=>{
