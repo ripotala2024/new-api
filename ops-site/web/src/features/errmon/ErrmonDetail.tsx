@@ -53,9 +53,10 @@ function Timeline({ ev }: { ev: ErrEvent }) {
   )
 }
 
-export function ErrmonDetail({ eventId }: { eventId: string }) {
+export function ErrmonDetail({ eventId, canWriteOverride }: { eventId: string; canWriteOverride?: boolean }) {
   const { navigate } = useApp()
-  const canWrite = useCanWrite(NAV_ID)
+  const canWriteFromContext = useCanWrite(NAV_ID)
+  const canWrite = canWriteOverride ?? canWriteFromContext
   const [version, setVersion] = useState(0)
   const [tab, setTab] = useState<TabKey>('t1')
   const [handleOpen, setHandleOpen] = useState(false)
