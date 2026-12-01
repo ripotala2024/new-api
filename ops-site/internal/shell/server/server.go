@@ -317,7 +317,7 @@ func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
 
 // featuresHandler 返回已启用功能导航 {features:[{id,title,path}]}。
 func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"features": s.visibleNav(r)})
+	writeJSON(w, map[string]any{"features": s.shellNav(r)})
 }
 
 // visibleNav 按当前用户权限过滤导航项：超管全见；非超管仅保留有 PermLevel 的项；Authz==nil 时全见。
@@ -363,7 +363,7 @@ type navGroup struct {
 
 // handleNav 把已启用 feature 按分组聚合后返回（分组按 order 升序，组内保挂载序）。
 func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
-	nav := s.visibleNav(r)
+	nav := s.shellNav(r)
 	byGroup := map[string]*navGroup{}
 	for _, it := range nav {
 		g := groupOf(it.ID)
@@ -374,50 +374,55 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 		}
 		grp.Items = append(grp.Items, it)
 	}
-	// 合并后的本地监控入口复用原 feature 的权限，不另建 RBAC 权限实体。
-	if level := maxNavLevel(nav, "errmon", "latmon", "billingalert"); level != "" {
-		appendNavItem(byGroup, "error-monitor", "错误监控", "/f/errmon/", level)
-	}
-	if level := maxNavLevel(nav, "datasource", "userbalance"); level != "" {
-		appendNavItem(byGroup, "balance-monitor", "余额监控", "/f/datasource/monitor", level)
-	}
-
-	// 分析站是独立只读站点，当前嵌入票据只授予超级管理员；配置缺失时不展示死链。
-	if s.isSuperAdmin(s.currentUser(r)) && strings.TrimSpace(os.Getenv("OPS_ANALYTICS_EMBED_URL")) != "" {
-		appendNavItem(byGroup, "analytics-overview", "经营总览", "/analytics/embed?page=overview", authz.LevelWrite)
-		appendNavItem(byGroup, "analytics-rank", "分类排行", "/analytics/embed?page=rank", authz.LevelWrite)
-		appendNavItem(byGroup, "analytics-bills", "账单中心", "/analytics/embed?page=bills", authz.LevelWrite)
-		appendNavItem(byGroup, "analytics-logs", "日志查询", "/analytics/embed?page=logs", authz.LevelWrite)
-	}
-
-	// 监测站由数据源设置中的监控站点 registry 驱动；页面内部再按智力/可用性选择站点。
-	if level := maxNavLevel(nav, "datasource"); level != "" {
-		appendNavItem(byGroup, "probe-intelligence", "智力监测", "/f/mhome/monitor?kind=intelligence", level)
-		appendNavItem(byGroup, "probe-availability", "可用性监测", "/f/mhome/monitor?kind=availability", level)
-	}
 	out := make([]navGroup, 0, len(byGroup))
 	for _, g := range byGroup {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
-	// 用户与角色属于「系统与运维」，不再单独占一个顶层分组。
-	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
-		g := groupOps
-		grp, ok := byGroup[g]
-		if !ok {
-			grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
-			byGroup[g] = grp
-			out = append(out, *grp)
-		}
-		for i := range out {
-			if out[i].Group == groupTitle(g) {
-				out[i].Items = append(out[i].Items, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
-				break
-			}
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
-	}
 	writeJSON(w, out)
+}
+
+// shellNav 返回新的菜单信息架构所需的导航项。旧 feature 仍挂载并保留权限，
+// 但由合并入口代替独立菜单项。
+func (s *Server) shellNav(r *http.Request) []navItem {
+	raw := s.visibleNav(r)
+	nav := make([]navItem, 0, len(raw)+10)
+	for _, it := range raw {
+		if !shellHiddenIDs[it.ID] {
+			nav = append(nav, it)
+		}
+	}
+
+	// 合并后的本地监控入口复用原 feature 的权限，不另建 RBAC 权限实体。
+	if level := maxNavLevel(raw, "errmon", "latmon", "billingalert"); level != "" {
+		nav = append(nav, navItem{ID: "error-monitor", Title: "错误监控", Path: "/f/errmon/", Level: level})
+	}
+	if level := maxNavLevel(raw, "datasource", "userbalance"); level != "" {
+		nav = append(nav, navItem{ID: "balance-monitor", Title: "余额监控", Path: "/f/datasource/monitor", Level: level})
+	}
+
+	// 分析站是独立只读站点，当前嵌入票据只授予超级管理员；配置缺失时不展示死链。
+	if s.isSuperAdmin(s.currentUser(r)) && strings.TrimSpace(os.Getenv("OPS_ANALYTICS_EMBED_URL")) != "" {
+		nav = append(nav,
+		 navItem{ID: "analytics-overview", Title: "经营总览", Path: "/analytics/embed?page=overview", Level: authz.LevelWrite},
+		 navItem{ID: "analytics-rank", Title: "分类排行", Path: "/analytics/embed?page=rank", Level: authz.LevelWrite},
+		 navItem{ID: "analytics-bills", Title: "账单中心", Path: "/analytics/embed?page=bills", Level: authz.LevelWrite},
+		 navItem{ID: "analytics-logs", Title: "日志查询", Path: "/analytics/embed?page=logs", Level: authz.LevelWrite},
+	)
+	}
+
+	// 监测站由数据源设置中的监控站点 registry 驱动；页面内部再按智力/可用性选择站点。
+	if level := maxNavLevel(raw, "datasource"); level != "" {
+		nav = append(nav,
+		 navItem{ID: "probe-intelligence", Title: "智力监测", Path: "/f/mhome/monitor?kind=intelligence", Level: level},
+		 navItem{ID: "probe-availability", Title: "可用性监测", Path: "/f/mhome/monitor?kind=availability", Level: level},
+	)
+	}
+
+	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
+		nav = append(nav, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
+	}
+	return nav
 }
 
 func appendNavItem(groups map[string]*navGroup, id, title, path, level string) {
