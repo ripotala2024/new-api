@@ -1,0 +1,46 @@
+# Optional static local PV storage for the PVC-based k8s.example.yaml only.
+# Not needed by the independent K3s hostPath manifests in k3s/.
+# Replace node name, storage path, namespace and capacity before use.
+# The local directory must exist on the selected node (owner 65532:65532,
+# mode 0700), and be empty or contain a verified bootstrap.
+# For an existing StatefulSet/PVC, do not apply this over its current storage.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: analytics-local
+provisioner: kubernetes.io/no-provisioner
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: analytics-site-local-pv
+spec:
+  capacity:
+    storage: 100Gi
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: analytics-local
+  local:
+    path: /data/analytics-site
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+      - matchExpressions:
+        - key: kubernetes.io/hostname
+          operator: In
+          values: [REPLACE_WITH_NODE_NAME]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  # StatefulSet analytics-site, volumeClaimTemplates name=data, ordinal=0.
+  name: data-analytics-site-0
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: analytics-local
+  volumeName: analytics-site-local-pv
+  resources:
+    requests:
+      storage: 100Gi

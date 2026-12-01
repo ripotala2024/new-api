@@ -1,0 +1,110 @@
+name: Analytics mirror integration
+on:
+  push:
+    branches: [feat/ranking-duckdb-lab]
+    paths:
+      - 'analytics-site/**'
+      - '.github/workflows/analytics-mirror.yml'
+permissions:
+  contents: read
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture_admin
+          POSTGRES_PASSWORD: fixture-admin-ci-only
+          POSTGRES_DB: analytics_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U fixture_admin -d analytics_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Build independent image with embedded Tailwind frontend
+        run: docker build -t analytics-site:mirror-test analytics-site
+      - name: Seed isolated synthetic PostgreSQL schema
+        run: docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture < analytics-site/qa/mirror-fixture.sql
+      - name: Start only isolated mirror service under 1C1GiB
+        env:
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: |
+          docker run -d --name analytics-mirror-ci --network host --cpus=1 --memory=1g \
+            -e ANALYTICS_MODE=mirror -e ANALYTICS_MIRROR_ACK=isolated-readonly -e ANALYTICS_LOCAL_SITE=ci-fixture \
+            -e ANALYTICS_MIRROR_PG_DSN -e ANALYTICS_REDIS_URL -e ANALYTICS_REDIS_NAMESPACE=ci-mirror \
+            -e ANALYTICS_ADMIN_PASSWORD -e ANALYTICS_INSECURE_HTTP=1 -e ANALYTICS_INITIAL_DAYS=7 \
+            analytics-site:mirror-test serve
+      - name: Verify real mirror API and embedded frontend
+        env:
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: python3 analytics-site/qa/mirror-e2e.py
+      - name: Verify offline bootstrap, guarded rebind and online catch-up
+        env:
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_TARGET_PG_DSN: postgres://analytics_reader:ci-reader-password-only@localhost:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+          ANALYTICS_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash analytics-site/qa/bootstrap-e2e.sh
+      - name: Browser regression for grouped log details
+        env:
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -x "$CHROME_BIN"
+          export CHROME_BIN
+          export ANALYTICS_BROWSER_MODULE_DIR="$RUNNER_TEMP/analytics-browser"
+          export ANALYTICS_UI_ARTIFACT_DIR="$RUNNER_TEMP/analytics-log-detail"
+          npm install --prefix "$ANALYTICS_BROWSER_MODULE_DIR" --no-audit --no-fund --no-save playwright-core@1.56.1
+          node --test analytics-site/qa/customer-api-browser.mjs
+          node --test analytics-site/qa/bill-confirm-browser.mjs
+          node analytics-site/qa/date-range-browser.mjs
+          node analytics-site/qa/query-waiter-browser.mjs
+          node analytics-site/qa/log-detail-browser.mjs
+          node analytics-site/qa/rank-format-test.mjs
+          node analytics-site/qa/rank-table-browser.mjs
+      - name: Apply controlled correction to isolated fixture source
+        run: docker exec ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture -c "UPDATE logs SET quota=30 WHERE id=2"
+      - name: Verify second round and old snapshot query
+        env:
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: python3 analytics-site/qa/mirror-e2e.py correction
+      - name: Browser regression for historical bulk import
+        env:
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          export ANALYTICS_BROWSER_MODULE_DIR="$RUNNER_TEMP/analytics-browser"
+          export ANALYTICS_UI_ARTIFACT_DIR="$RUNNER_TEMP/analytics-log-detail"
+          node analytics-site/qa/bulk-import-browser.mjs
+      - name: Retain isolated Portal screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analytics-log-detail-preview
+          path: ${{ runner.temp }}/analytics-log-detail/
+          if-no-files-found: ignore
+      - name: Collect service diagnostics
+        if: always()
+        run: |
+          docker logs analytics-mirror-ci || true
+          docker stats --no-stream analytics-mirror-ci || true
+          docker inspect --format '{{.State.OOMKilled}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' analytics-mirror-ci || true
+          docker rm -f -v analytics-mirror-ci || true
