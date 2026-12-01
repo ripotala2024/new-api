@@ -634,6 +634,10 @@ func signAWSRequest(req *http.Request, cfg BackupConfig, payloadHash string, now
 	host := req.URL.Host
 	canonicalHeaders := "host:" + strings.ToLower(host) + "\n" + "x-amz-content-sha256:" + payloadHash + "\n" + "x-amz-date:" + amzDate + "\n"
 	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+ if tag:=req.Header.Get("If-Match");tag!=""{
+  canonicalHeaders="host:"+strings.ToLower(host)+"\nif-match:"+tag+"\nx-amz-content-sha256:"+payloadHash+"\nx-amz-date:"+amzDate+"\n"
+  signedHeaders="host;if-match;x-amz-content-sha256;x-amz-date"
+ }
 	if cfg.S3SessionToken != "" {
 		canonicalHeaders += "x-amz-security-token:" + cfg.S3SessionToken + "\n"
 		signedHeaders += ";x-amz-security-token"
