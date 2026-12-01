@@ -383,6 +383,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/backups/staged",s.auth(s.stagedRestores))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/cloud",s.auth(s.startCloudRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/upload",s.auth(s.uploadRestore))
+ m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/preflight",s.auth(s.startRestorePreflight))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/prepare",s.auth(s.startPrepareRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/activate",s.auth(s.scheduleRestoreActivation))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))

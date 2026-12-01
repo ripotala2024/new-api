@@ -198,7 +198,7 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
    committedRepair:=op=="data-consistency-repair"&&err==nil&&len(result)>0
    if err==nil&&ctx.Err()!=nil&&!committedRepair{err=ctx.Err()}
    if err!=nil{
-    if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err);if op=="backup-prepare"{v.view.Error,v.view.ErrorDetail=restorePrepareDiagnostic(err,v.view.Phase)}};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T) detail=%s",op,snapshot,v.view.Phase,v.view.Error,err,v.view.ErrorDetail)}
+    if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err);if op=="backup-prepare"||op=="backup-preflight"{v.view.Error,v.view.ErrorDetail=restorePrepareDiagnostic(err,v.view.Phase)}};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T) detail=%s",op,snapshot,v.view.Phase,v.view.Error,err,v.view.ErrorDetail)}
    }else{v.view.State="success";v.view.Phase="done";v.view.Result=result}
    j.pruneLocked()
   }
@@ -251,6 +251,9 @@ func queryError(e error)string{
  case errors.Is(e,errParquetMismatch):return "PARQUET_MISMATCH"
  case errors.Is(e,errRestoreTrustRequired):return "RESTORE_TRUST_REQUIRED"
  case errors.Is(e,errRestoreTrustInvalid):return "RESTORE_TRUST_INVALID"
+ case errors.Is(e,errRestoreNoOverlap):return "RESTORE_NO_OVERLAP"
+ case errors.Is(e,errRestoreTooFewAnchors):return "RESTORE_TOO_FEW_ANCHORS"
+ case errors.Is(e,errRestorePreflightChanged):return "RESTORE_PREFLIGHT_CHANGED"
  case errors.Is(e,errWarmCacheWrite):return "REDIS_CACHE_WRITE_FAILED"
  case errors.Is(e,errConsistencyChanged):return "CONSISTENCY_CHANGED"
  case errors.Is(e,errConsistencyUnsafe):return "CONSISTENCY_UNSAFE_REPAIR"
