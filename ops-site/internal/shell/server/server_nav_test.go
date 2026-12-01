@@ -91,7 +91,7 @@ func TestSharedTailwindServesLegacyComponentStyles(t *testing.T) {
 	}
 }
 
-// TestNav_SuperAdminSeesAdminGroup 验证超管从 /api/nav 能看到「系统管理」分组。
+// TestNav_SuperAdminSeesAdminGroup 验证超管从 /api/nav 能看到「系统与运维」分组中的用户与角色。
 func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
 	st, mgr := newGateFixture(t)
 	srv := New(Options{Auth: mgr, AdminUser: "root", AdminPass: "x", Authz: st,
@@ -100,10 +100,11 @@ func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
 	req.AddCookie(cookieFor(mgr, "root"))
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	require.Contains(t, rec.Body.String(), "系统管理")
+	require.Contains(t, rec.Body.String(), "系统与运维")
+	require.Contains(t, rec.Body.String(), "用户与角色")
 }
 
-// TestNav_ReadonlyUserNoAdminGroup 验证只读用户不会看到「系统管理」分组。
+// TestNav_ReadonlyUserNoAdminGroup 验证只读用户不会看到用户与角色入口。
 func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
 	st, mgr := newGateFixture(t)
 	roles, _ := st.ListRoles()
@@ -114,5 +115,5 @@ func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
 	req.AddCookie(cookieFor(mgr, "reader"))
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	require.NotContains(t, rec.Body.String(), "系统管理")
+	require.NotContains(t, rec.Body.String(), "用户与角色")
 }
