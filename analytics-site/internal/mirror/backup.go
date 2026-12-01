@@ -838,7 +838,7 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 	// Do not allow an external create command to bypass the running service's
  // backup/verification gate or race backup history updates.
  control:="";if os.Getenv("ANALYTICS_MODE")=="mirror"{control=os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}
- root,_,unlock,err:=openManagedDataRoot(root,control);if err!=nil{return err};defer unlock()
+ root,_,unlock,err:=openManagedDataRoot(root,control,bootstrapSource());if err!=nil{return err};defer unlock()
  store, err := NewStore(root, memory, 0)
 	if err != nil {
 		return err
