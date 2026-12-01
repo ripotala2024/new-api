@@ -43,6 +43,7 @@ type Options struct {
  Embed EmbedConfig
  LogCompat LogCompatConfig
  RestoreControlDir string
+ RestoreAutoControl bool
  Runtime *runtimeConfig
  CachePolicy runtimeCachePolicy
  CatchupBatch int
@@ -114,7 +115,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
 		return o, err
 	}
 	o.Backup = backup
- if o.Mode=="mirror"{o.RestoreControlDir=get("ANALYTICS_RESTORE_CONTROL_DIR")}
+ if o.Mode=="mirror"{raw:=get("ANALYTICS_RESTORE_CONTROL_DIR");o.RestoreControlDir=mirrorRestoreControl(o.Root,raw);o.RestoreAutoControl=automaticMirrorControl(raw)}
  customerGet:=get
  if enabled:=get(customerAPIEnabled);enabled!=""{
   if enabled!="0"&&enabled!="1"{return o,fmt.Errorf("invalid %s",customerAPIEnabled)}
@@ -1029,7 +1030,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	if e != nil {
 		return e
 	}
- root,control,unlock,e:=openManagedDataRoot(o.Root,o.RestoreControlDir,o.Source)
+ root,control,unlock,e:=openManagedDataRoot(o.Root,o.RestoreControlDir,o.Source,o.RestoreAutoControl)
  if e!=nil{return e}
  defer unlock()
  o.Root=root;o.RestoreControlDir=control

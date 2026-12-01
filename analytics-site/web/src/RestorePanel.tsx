@@ -9,10 +9,11 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const [job,setJob]=useState<Obj|null>(null),[file,setFile]=useState<File|null>(null),[busy,setBusy]=useState(false),[ack,setAck]=useState(false)
  const [uploading,setUploading]=useState(false),[lineage,setLineage]=useState(false),[activation,setActivation]=useState<Obj>({}),[selection,setSelection]=useState<Obj|null>(null)
  const [trustedDate,setTrustedDate]=useState(''),[trustAck,setTrustAck]=useState(false)
+ const [restartAccepted,setRestartAccepted]=useState(false),[restartError,setRestartError]=useState('')
  const alive=useRef(true)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
  const sync=status?.sync||{}
- const available=status?.mode==='mirror'&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!active(job)&&!uploading&&!busy&&ack&&!activation.pending&&!activation.invalid
+ const available=!restartAccepted&&status?.mode==='mirror'&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!active(job)&&!uploading&&!busy&&ack&&!activation.pending&&!activation.invalid
  async function loadCloud(next=false){
   setBusy(true)
   try{const v=await api('/backups/cloud'+(next&&marker?'?marker='+encodeURIComponent(marker):''));if(alive.current){setObjects(o=>next?[...o,...v.objects]:v.objects);setMarker(v.next_marker||'')}}
@@ -48,13 +49,36 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
   try{setJob(await post('/admin/backup/restore/prepare',{directory:item.directory.split('/').pop(),expected_source:item.source_identity,ack:'same-source-lineage',...(trustedDate?{trusted_until_date:trustedDate}:{})}));toast('来源校验任务已提交')}
   catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
+ async function requestRestoreRestart(result:Obj){
+  if(!result.restart_available||!result.pending||result.invalid||!result.expected_snapshot||!result.selected_root)return
+  setRestartError('')
+  try{
+   const kube=await api('/admin/config/k3s')
+   if(!kube.enabled||kube.error||!kube.resource_version)throw new Error('K3s 授权或配置连接不可用')
+   await post('/admin/config/k3s/restart',{resource_version:kube.resource_version,confirm:true,restore_snapshot_id:result.expected_snapshot,restore_directory:result.selected_root})
+   setRestartAccepted(true)
+   toast('已提交分析站重启请求；重新登录后核对恢复结果')
+  }catch(e:any){
+   setRestartError(e.message||'无法确认重启请求')
+   // The selection is already durable. Do not resend activation or claim
+   // that the data has been restored when Pod deletion was not confirmed.
+   reportError('恢复已安排，但重启未确认。可刷新状态后重试或手动重启分析站。')
+  }
+ }
  async function activate(){
-  if(!available||!selection)return
-  setBusy(true)
+  if(!available||!selection||!activation.enabled)return
+  setBusy(true);setRestartError('')
   try{
    const result=await post('/admin/backup/restore/activate',{directory:selection.directory.split('/').pop(),snapshot_id:selection.snapshot_id,ack:'activate-on-restart'})
-   setActivation(result);setSelection(null);toast('已记录下次启动的数据目录；请重启 analytics-site')
-  }catch(e:any){reportError(e.message)}finally{setBusy(false)}
+   setActivation(result);setSelection(null)
+   toast('恢复任务已安排，等待重启发布主目录')
+   if(result.restart_available)await requestRestoreRestart(result)
+  }catch(e:any){reportError(e.message);await loadStaged()}finally{setBusy(false)}
+ }
+ async function retryRestoreRestart(){
+  if(busy||restartAccepted||!activation.pending||activation.invalid||!ack||!sync.paused||sync.running||sync.bulk_checkpoint||active(job))return
+  setBusy(true)
+  try{await requestRestoreRestart(activation)}finally{setBusy(false)}
  }
  async function upload(){
   if(!available||!file)return
@@ -68,12 +92,12 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const phase:Obj={waiting:'等待执行',cache:'准备恢复',restore_connect:'连接对象存储',restore_stream:'下载并流式校验解包',restore_verify:'校验恢复目录与快照',restore_bind:'校验目标 PG 与来源交接',done:'已完成'}
  return <Panel title="恢复数据仓库" extra={<Badge tone="warn">独立目录 · 不覆盖在线数据</Badge>}>
   <div className="space-y-4 p-5" data-testid="restore-panel">
-   <p className="text-sm leading-6 text-muted">从 COS / OSS / S3 直接下载归档或已发布对象快照，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，再确认下次启动启用，并重启 analytics-site。不会复制测试机资源设置。</p>
+   <p className="text-sm leading-6 text-muted">从 COS / OSS / S3 直接下载归档或已发布对象快照，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，确认恢复到主目录后，K3s 已授权时自动请求重启分析站；其他环境手动重启即可。不会复制测试机资源设置。</p>
    {activation.enabled&&<div className="rounded-lg border border-line p-3 text-xs leading-6">
     <div>当前运行目录：<code className="break-all">{activation.running_root}</code></div>
     <div>固定主数据目录：<code className="break-all">{activation.next_root}</code></div>{activation.selected_root&&<div>已选择恢复暂存：<code className="break-all">{activation.selected_root}</code></div>}
     {activation.previous_root&&<div>回退目录：<code className="break-all">{activation.previous_root}</code></div>}
-    {activation.pending&&<p className="font-medium text-amber-800">已安排恢复。重启时替换固定主目录，再从恢复水位向目标 PG 追平；不需要修改挂载或停止 New API。</p>}
+    {activation.pending&&<div className="space-y-2"><p className="font-medium text-amber-800">{restartAccepted?'已提交重启请求，恢复结果须重新登录核对。':'已安排恢复，等待分析站重启。'} 重启时替换固定主目录，之后从恢复水位向目标 PG 追平。</p>{restartError&&<p role="alert" className="text-rose-700">重启未确认：{restartError}</p>}{activation.restart_available&&activation.expected_snapshot&&!restartAccepted&&<Btn primary disabled={busy||!ack||!sync.paused||!!sync.running||!!sync.bulk_checkpoint||active(job)||!!activation.invalid} onClick={retryRestoreRestart}>重试安全重启</Btn>}{!restartAccepted&&<p className="text-muted">如不能在线重启，可正常重启 analytics-site；不要修改数据挂载或重复下载备份。</p>}</div>}
     {activation.invalid&&<p role="alert" className="text-rose-700">启用记录异常，请停止服务并核对数据目录。</p>}
    </div>}
    <label className="flex gap-2 text-sm"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已暂停普通同步，并确认有足够磁盘空间及分析站维护窗口。</label>
@@ -122,16 +146,16 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     <p className="text-xs text-muted">覆盖 {timestamp(item.coverage_start)} 至 {timestamp(item.data_as_of)}（不含）</p>
     <p className="break-all text-xs font-mono">{item.directory}</p>
     {!item.prepared&&<p className="break-all text-xs text-muted">源身份：{item.source_identity}</p>}
-    <p className="text-xs leading-5 text-muted">来源校验通过后可安排下次启动启用；未配置管理目录时，仍可使用手工目录切换。旧目录始终保留。</p>
+    <p className="text-xs leading-5 text-muted">来源校验通过后可恢复到固定主目录，旧仓库隔离保留，不参与后续追平。</p>
     {!item.prepared&&!!item.empty_tails?.length&&<div className="text-xs text-muted space-y-1"><b>备份中的空扫描尾部（非生产可信水位）</b>{item.empty_tails.map((t:Obj)=><p key={t.kind}>{({common:"使用日志",login:"登录日志",drawing:"绘图日志",task:"任务日志"} as Obj)[t.kind]}：{timestamp(t.empty_from)} 至 {timestamp(t.scanned_until)}</p>)}</div>}
     {item.replay_required&&<p className="text-xs text-amber-800">原扫描截止 {timestamp(item.original_data_as_of)}；{item.trusted_data_until?"人工确认截止 "+timestamp(item.trusted_data_until)+"；":""}当前覆盖至 {timestamp(item.data_as_of)}。启用后先从目标 PG 追平，不要将未覆盖尾部用于账单。</p>}
     {!!item.tail_replay?.length&&<div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900 space-y-1"><b>目标 PG 在原扫描尾部发现记录，已回退补录游标</b>{item.tail_replay.map((t:Obj)=><p key={t.kind}>{({common:"使用日志",login:"登录日志",drawing:"绘图日志",task:"任务日志"} as Obj)[t.kind]}：从 {timestamp(t.from)} 补录，首条目标记录 {timestamp(t.first_target_record_at)}。</p>)}<p>启动后恢复普通同步或执行快速追平，即可按原去重规则写回记录。</p></div>}
     {!item.prepared&&<Btn primary disabled={!available||!lineage||!!trustedDate&&!trustAck} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
-    {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>下次启动恢复至主目录</Btn>}
-    {item.prepared&&!activation.enabled?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">ANALYTICS_CONTAINER_DATA_DIR={item.directory}</code>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
+    {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>恢复到主目录</Btn>}
+    {item.prepared&&!activation.enabled?<p role="alert" className="text-xs text-amber-800">当前仓库布局不支持受控恢复。请先核对固定主数据目录及管理卷，不要将挂载指向暂存目录。</p>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
    </div>)}
    {!staged.length&&<p className="text-xs text-muted">暂无完整暂存包；取消或失败的任务不会发布数据。</p>}
-   {selection&&<Modal title="确认下次启动启用" onClose={()=>setSelection(null)}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照替换固定主数据目录，恢复水位 {timestamp(selection.data_as_of)}。原仓库数据不参与合并，旧仓库独立归档；恢复水位之后由目标 PG 重新追平。</p><p className="text-xs text-muted">需要你重启 analytics-site；本操作不会自动重启服务或切换 Nginx。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>确认安排启用</Btn></div></div></Modal>}
+   {selection&&<Modal title="确认恢复到主目录" onClose={()=>{if(!busy)setSelection(null)}}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照替换固定主数据目录，恢复水位 {timestamp(selection.data_as_of)}。原仓库数据不参与合并，旧仓库独立归档；恢复水位之后由目标 PG 重新追平。</p><p className="text-xs text-muted">{activation.restart_available?'确认后安排恢复并请求安全重启分析站；若重启未确认，可在本页重试。':'确认后安排恢复，请正常重启分析站以发布主目录。'} 只影响分析站，已切流的对客接口短暂中断，不会重启 New API 或 PG。</p><div className="flex justify-end gap-2"><Btn disabled={busy} onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>{busy?'正在提交…':activation.restart_available?'确认恢复并重启':'确认恢复'}</Btn></div></div></Modal>}
   </div>
  </Panel>
 }

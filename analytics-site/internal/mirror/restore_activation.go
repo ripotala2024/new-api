@@ -20,6 +20,7 @@ type dataActivation struct {
  Previous string `json:"previous"`
  RequestedAt int64 `json:"requested_at"`
  ExpectedSnapshot string `json:"expected_snapshot,omitempty"`
+ FixedRoot bool `json:"fixed_root,omitempty"`
 }
 type dataActivationStatus struct{
  Enabled bool `json:"enabled"`
@@ -29,6 +30,8 @@ type dataActivationStatus struct{
  PreviousRoot string `json:"previous_root,omitempty"`
  Pending bool `json:"pending"`
  Invalid bool `json:"invalid"`
+ ExpectedSnapshot string `json:"expected_snapshot,omitempty"`
+ RestartAvailable bool `json:"restart_available"`
 }
 
 // Only local relative paths beneath the configured control volume are
@@ -55,11 +58,24 @@ func readDataActivation(base string)(dataActivation,bool,error){
  return a,true,nil
 }
 
+// The legacy mirror installer emitted "off" to disable pointer switching.
+// Fixed-root promotion no longer switches mounts: use the configured root as
+// its own stable control volume. Never infer a new parent for a legacy
+// manually selected staging/archive root; that layout needs explicit review.
+func automaticMirrorControl(control string)bool{return control==""||control=="off"}
+func mirrorRestoreControl(root,control string)string{
+ if control!=""&&control!="off"{return control}
+ for _,part:=range strings.Split(filepath.Clean(root),string(filepath.Separator)){
+  if part==".restore-staging"||part==previousDataDir{return "off"}
+ }
+ return root
+}
+
 // The stable control-volume lock spans pointer selection and service lifetime.
 // Keep the selected root's existing lock as well, so maintenance tools cannot
 // acquire the directory while it is active. Never fall back silently if the
 // selected root is missing.
-func openManagedDataRoot(configured,control string,source Source)(root,base string,unlock func(),err error){
+func openManagedDataRoot(configured,control string,source Source,automatic ...bool)(root,base string,unlock func(),err error){
  root,err=filepath.Abs(configured);if err!=nil{return}
  if control==""||control=="off"{
   if err=os.MkdirAll(root,0700);err!=nil{return}
@@ -80,22 +96,22 @@ func openManagedDataRoot(configured,control string,source Source)(root,base stri
  if root!=base{rootUnlock,e=lockRoot(root);if e!=nil{err=e;return}}
  // The control lock and the fixed data-root lock remain held through the
  // entire offline promotion and the following service lifetime.
- if err=promoteSelectedDataRoot(base,target,source);err!=nil{return}
+ if err=promoteSelectedDataRoot(base,target,source,automatic...);err!=nil{return}
  unlock=func(){if rootUnlock!=nil{rootUnlock()};baseUnlock()}
  ok=true
  return
 }
 func(s *Server) activationStatus()dataActivationStatus{
  base:=s.opt.RestoreControlDir
- out:=dataActivationStatus{Enabled:base!="",RunningRoot:s.store.Root,NextRoot:s.store.Root}
+ out:=dataActivationStatus{Enabled:base!="",RunningRoot:s.store.Root,NextRoot:s.store.Root,RestartAvailable:s.kube!=nil&&s.opt.Runtime!=nil}
  if base==""{return out}
  a,found,e:=readDataActivation(base)
  if e!=nil{out.Invalid=true;return out}
- if !found{return out}
+ if !found||s.opt.RestoreAutoControl&&!a.FixedRoot{return out}
  selected,_:=managedRootPath(base,a.Active,false)
  out.PreviousRoot,_=managedRootPath(base,a.Previous,false)
  out.Pending=selected!=out.RunningRoot
- if out.Pending{out.SelectedRoot=selected}
+ if out.Pending{out.SelectedRoot=selected;out.ExpectedSnapshot=a.ExpectedSnapshot}
  return out
 }
 func(s *Server) activationBlocked()bool{
@@ -136,6 +152,12 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
   Ack string `json:"ack"`
  }
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupSnapshotID(body.Snapshot)||body.Ack!="activate-on-restart"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ // Resolve pending config before fencing the current warehouse, so an
+ // unrelated saved configuration cannot strand a scheduled restore.
+ if c:=s.opt.Runtime;c!=nil{
+  c.mu.Lock();defer c.mu.Unlock()
+  if c.broken||c.hasPending(){fail(w,409,"RESTORE_RESTART_CONFIG_PENDING");return}
+ }
  release,e:=s.restoreAdmission();if e!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return};defer release()
  root,e:=managedRootPath(base,filepath.Join(".restore-staging",body.Directory),true)
  if e!=nil||root==s.store.Root{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
@@ -144,14 +166,14 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
  if e!=nil||validatePreparedActivation(root,identity,body.Snapshot)!=nil||validateSourceSite(root,s.opt.Source.LocalSite)!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  active,e:=filepath.Rel(base,root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  previous,e:=filepath.Rel(base,s.store.Root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
- e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:active,Previous:previous,RequestedAt:time.Now().Unix(),ExpectedSnapshot:body.Snapshot})
+ e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:active,Previous:previous,RequestedAt:time.Now().Unix(),ExpectedSnapshot:body.Snapshot,FixedRoot:true})
  // A durability error can occur after rename; block writers if the on-disk
  // record nevertheless changed. Never advertise a successful write on error.
  state:=s.activationStatus()
  s.syncer.mu.Lock();s.syncer.activationPending=state.Pending||state.Invalid;s.syncer.mu.Unlock()
  if e!=nil{fail(w,500,"RESTORE_ACTIVATION_FAILED");return}
- // No runtime privilege or in-process store replacement. The operator
- // restarts only this service; startup verifies all referenced file hashes.
+ // No in-process store replacement. A separately authorized restart may
+ // consume this exact selection; startup verifies all referenced file hashes.
  writeJSON(w,200,s.activationStatus())
 }
 
@@ -160,7 +182,8 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
 func activationRollbackCLI(args []string,out io.Writer)error{
  fs:=flag.NewFlagSet("backup rollback-activation",flag.ContinueOnError)
  ack:=fs.String("ack","","rollback-activation")
- control:=fs.String("control-dir",os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR"),"stable managed data volume")
+ root:=os.Getenv("ANALYTICS_DATA_DIR");if root==""{root="/data"}
+ control:=fs.String("control-dir",mirrorRestoreControl(root,os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")),"stable managed data volume")
  if e:=fs.Parse(args);e!=nil{return e}
  if fs.NArg()!=0||*ack!="rollback-activation"||*control==""||*control=="off"{return errors.New("stop analytics-site and explicitly acknowledge activation rollback")}
  base,e:=filepath.Abs(*control);if e!=nil{return e}
@@ -177,7 +200,7 @@ func activationRollbackCLI(args []string,out io.Writer)error{
  // Permit rollback even if the selected new directory is missing. Only
  // the destination must exist; its full snapshot is verified on startup.
  current,e:=readBootstrapText(filepath.Join(prev,"CURRENT"));if e!=nil{return e}
- next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix(),ExpectedSnapshot:current}
+ next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix(),ExpectedSnapshot:current,FixedRoot:true}
  if e=durableJSON(filepath.Join(base,activationFile),next);e!=nil{return e}
  return json.NewEncoder(out).Encode(next)
 }

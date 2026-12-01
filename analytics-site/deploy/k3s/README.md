@@ -63,3 +63,6 @@
 从当前版本的 Git 分支或 Tag 下载 `analytics-site/deploy/k3s-install.zip`，解压后进入 `k3s/` 执行 `./install.sh`。包内只含固定白名单模板与工具，不包含真实配置、kubeconfig 或凭据。修改部署脚本后在仓库根目录运行 `python3 analytics-site/deploy/package-k3s.py`，将 ZIP 与源码一起提交；`--check` 校验包与当前源码逐字节一致。
 
 已有环境可直接在 `./install.sh` 主菜单选择第 10 项「启用 / 修复 K3s 在线配置授权」。先显示专用 ServiceAccount、Role、RoleBinding、StatefulSet 模板和当前 Pod 状态；默认只检查并返回，选择修复才要求输入 CONFIG-ACCESS。权限及模板均正确时不会写入；仅权限变化不重建 Pod。声明检查不能证明实际 API 连通，重建后请到 Portal 核对。
+
+### 恢复至固定主数据目录
+新版默认使用固定 `ANALYTICS_DATA_DIR` 作为恢复管理卷，旧安装的 `ANALYTICS_RESTORE_CONTROL_DIR=off` 兼容，无需重新部署配置。已完成来源绑定的暂存数据可在 Portal 选择「恢复到主目录」，确认后按快照安排恢复；已授权 K3s 时请求安全重建本 Pod，未授权时正常手工重启即可。不要将 `ANALYTICS_DATA_DIR` 或容器挂载指向暂存目录。旧仓库隔离归档，恢复水位后的数据重新从目标 PG 追平。旧配置中被禁用的历史启用指针不会因升级自动恢复。生产首次执行前先在测试站验收。

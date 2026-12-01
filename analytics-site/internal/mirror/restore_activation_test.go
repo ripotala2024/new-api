@@ -4,6 +4,9 @@ package mirror
 
 import(
  "context"
+ "encoding/json"
+ "net/http/httptest"
+ "strings"
  "os"
  "path/filepath"
  "testing"
@@ -80,4 +83,32 @@ func TestManagedPromotionRejectsChangedSelectedSnapshot(t *testing.T){
  if _,_,u,e:=openManagedDataRoot(base,base,source);e==nil{u();t.Fatal("changed selected snapshot accepted")}
  store,e:=NewStore(base,400,0);if e!=nil||store.Current().ID!=old.ID{t.Fatalf("invalid restore changed fixed root %v",e)}
  if _,e=os.Stat(filepath.Join(base,rootPromotionFile));!os.IsNotExist(e){t.Fatal("invalid selection created promotion journal")}
+}
+
+func TestLegacyOffPreparedRestorePublishesFixedRoot(t *testing.T){
+ base:=t.TempDir()
+ source:=Source{DSN:"postgres://reader:fixture@localhost:5432/test?sslmode=disable",LocalSite:"fixture"}
+ old:=promotionFixture(t,base,source,100)
+ dir:="restore-existing"
+ staged:=filepath.Join(base,".restore-staging",dir)
+ selected:=promotionFixture(t,staged,source,1)
+ identity,e:=source.Identity();if e!=nil{t.Fatal(e)}
+ receipt:=restoreBinding{Result:restoreResult{Directory:staged,SnapshotID:selected.ID,SourceIdentity:identity,Prepared:true},OriginalSource:identity,TargetSource:identity}
+ if e=durableJSON(filepath.Join(staged,"restore-binding.json"),receipt);e!=nil{t.Fatal(e)}
+ store,e:=NewStore(base,400,0);if e!=nil{t.Fatal(e)}
+ s:=&Server{opt:Options{Mode:"mirror",Source:source,RestoreControlDir:mirrorRestoreControl(base,"off"),RestoreAutoControl:true},store:store,syncer:&Syncer{Store:store,status:SyncStatus{Paused:true}},jobs:NewQueryJobs()}
+ body,_:=json.Marshal(map[string]string{"directory":dir,"snapshot_id":selected.ID,"ack":"activate-on-restart"})
+ w:=httptest.NewRecorder();r:=httptest.NewRequest("POST","/admin/backup/restore/activate",strings.NewReader(string(body)))
+ s.scheduleRestoreActivation(w,r)
+ if w.Code!=200{t.Fatalf("schedule status %d %s",w.Code,w.Body.String())}
+ if store.Current().ID!=old.ID{t.Fatal("live warehouse was modified before restart")}
+ if a:=s.activationStatus();!a.Pending||a.SelectedRoot!=staged||a.ExpectedSnapshot!=selected.ID{t.Fatalf("incorrect restore selection %+v",a)}
+ root,_,u,e:=openManagedDataRoot(base,mirrorRestoreControl(base,"off"),source,true)
+ if e!=nil{t.Fatal(e)}
+ defer u()
+ if root!=base{t.Fatal("active data root moved into staging")}
+ current,e:=NewStore(root,400,0);if e!=nil||current.Current().ID!=selected.ID{t.Fatalf("selected baseline was not published: %v",e)}
+ if current.Current().DataAsOf!=selected.DataAsOf{t.Fatal("old watermarks merged into restore")}
+ s.store=current
+ if a:=s.activationStatus();a.Pending||a.Invalid||!a.Enabled{t.Fatalf("restore not completed %+v",a)}
 }

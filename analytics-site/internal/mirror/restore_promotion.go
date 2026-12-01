@@ -112,10 +112,16 @@ func verifyPromotionWarehouse(root string,source Source,expected string)(string,
 // Caller owns stable control and fixed-root locks. A selected legacy active
 // staging root is promoted at its CURRENT (including already committed
 // catchup); a newly scheduled restore must match its chosen snapshot exactly.
-func promoteSelectedDataRoot(base,target string,source Source)error{
+func promoteSelectedDataRoot(base,target string,source Source,automatic ...bool)error{
  a,found,e:=readDataActivation(base);if e!=nil{return e}
  p,pending,e:=readRootPromotion(base);if e!=nil{return e}
  if !pending&&!found{return nil}
+ // Legacy off/empty deployments ignored old pointer records. Never replay
+ // one simply because a new binary enables fixed-root restore by default.
+ if len(automatic)>0&&automatic[0]&&found&&!a.FixedRoot{
+  if pending{return errors.New("legacy restore promotion requires explicit control volume review")}
+  return nil
+ }
  fixed,e:=managedRootPath(base,target,true);if e!=nil{return e}
  if !pending&&a.Active==target{
   identity,e:=source.Identity();if e!=nil{return e}
@@ -179,7 +185,7 @@ func resumeRootPromotion(base string,p rootPromotion,source Source)error{
  // Publish the fixed root only once every warehouse entry is installed and
  // CURRENT is verified. The journal fences startup until this is durable.
  if _,e=managedRootPath(base,p.Previous,true);e!=nil{return e}
- if e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:p.Target,Previous:p.Previous,RequestedAt:p.RequestedAt});e!=nil{return e}
+ if e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:p.Target,Previous:p.Previous,RequestedAt:p.RequestedAt,FixedRoot:true});e!=nil{return e}
  if e=os.Remove(filepath.Join(base,rootPromotionFile));e!=nil{return e}
  return syncBootstrapDir(base)
 }
