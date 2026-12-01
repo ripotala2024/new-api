@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -151,6 +152,7 @@ type Server struct {
 	loginWindow  time.Time
 	warm         chan Manifest
  warmControl dailyWarmControl
+ warmGuard *warmResourceGuard
 	resourceMu   sync.Mutex
 	lastResource ResourceSample
 	storageMu sync.Mutex
@@ -484,7 +486,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords(), "target_id":backupDeleteTargetID(s.opt.Backup)})
@@ -1122,14 +1124,20 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		return e
 	}
 	s.jobContext = ctx
+ s.warmGuard=newWarmResourceGuard(root,time.Now())
+ s.warmControl.load(root)
+	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
+ // Bind before starting any background worker. The guard additionally
+ // delays cache warming during startup; /healthz never acquires its lock.
+ listener,e:=net.Listen("tcp",o.Listen);if e!=nil{return e}
+	errc := make(chan error, 1)
+	go func() { errc <- server.Serve(listener) }()
+ go s.runWarmGuard(ctx)
 	go s.runWarm(ctx)
 	if o.Mode == "mirror" {
 		go syncer.Run(ctx, s.queueWarm)
 	}
  s.queueWarm(store.Current())
-	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
-	errc := make(chan error, 1)
-	go func() { errc <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

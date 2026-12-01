@@ -51,15 +51,23 @@ spec:
         volumeMounts:
         - {name: data, mountPath: /data}
         - {name: tmp, mountPath: /tmp}
+        startupProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 60
         livenessProbe:
           httpGet: {path: /healthz, port: http}
-          initialDelaySeconds: 10
           periodSeconds: 15
+          timeoutSeconds: 10
+          failureThreshold: 6
         # Allow management UI to be used while initial import is pending.
         # /readyz remains available for analytical data readiness checks.
         readinessProbe:
           httpGet: {path: /healthz, port: http}
           periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
       volumes:
       - name: tmp
         emptyDir: {sizeLimit: 128Mi}

@@ -22,6 +22,7 @@ type dailyWarmStatus struct {
  Error string `json:"error,omitempty"`
  Started int64 `json:"started"`
  Updated int64 `json:"updated"`
+ PersistenceError string `json:"persistence_error,omitempty"`
 }
 type autoWarmStatus struct{
  State string `json:"state"`
@@ -42,6 +43,7 @@ type dailyWarmControl struct{
  index,attempts int
  cancel context.CancelFunc
  generation uint64
+ checkpointPath string
 }
 func(c *dailyWarmControl)view()dailyWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.status}
 func(c *dailyWarmControl)autoView()autoWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.auto}
@@ -79,14 +81,18 @@ func dailyWarmTargets(m Manifest,overview,ranking bool)[]warmTarget{
  return out
 }
 func warmError(e error)string{if errors.Is(e,errWarmCacheWrite){return "REDIS_CACHE_WRITE_FAILED"};return queryError(e)}
-func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)error{
- return s.cache.fillWarm(ctx,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
+func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)(err error){
+ finish,e:=s.warmGuard.begin(time.Now(),day(t.q.Start)+" · "+t.shape);if e!=nil{return e}
+ completed:=false
+ defer func(){finish(completed,time.Now())}()
+ err=s.cache.fillWarm(ctx,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
   switch t.shape{
   case overviewHistoryShape:return s.statisticsHistoryCached(work,m,t.q)
   case recentRateShape:return s.store.RecentRates(work,m,t.q)
   default:return s.store.RankingBundle(work,m,t.q,50)
   }
  })
+ completed=err==nil;return err
 }
 func(c *dailyWarmControl) start(id string,targets []warmTarget,skipped int)bool{
  c.mu.Lock();defer c.mu.Unlock()
@@ -94,6 +100,7 @@ func(c *dailyWarmControl) start(id string,targets []warmTarget,skipped int)bool{
  c.generation++;c.targets=targets;c.index=0;c.attempts=0
  now:=time.Now().Unix();c.status=dailyWarmStatus{ID:id,State:"waiting",Total:len(targets)+skipped,Done:skipped,Skipped:skipped,Started:now,Updated:now}
  if len(targets)==0{c.status.State="success"}
+ c.saveLocked()
  return true
 }
 func(c *dailyWarmControl) action(id,action string)bool{
@@ -106,7 +113,7 @@ func(c *dailyWarmControl) action(id,action string)bool{
  default:return false
  }
  c.generation++;if c.cancel!=nil{c.cancel();c.cancel=nil}
- c.status.Updated=time.Now().Unix();return true
+ c.status.Updated=time.Now().Unix();c.saveLocked();return true
 }
 func(s *Server) startDailyWarm(w http.ResponseWriter,r *http.Request){
  var body struct{Overview bool `json:"overview"`;Ranking bool `json:"ranking"`}
@@ -148,10 +155,10 @@ func(s *Server) runDailyWarmStep(ctx context.Context,m Manifest)bool{
  if c.index>=len(c.targets){c.mu.Unlock();return false}
  generation,index,t:=c.generation,c.index,c.targets[c.index]
  c.mu.Unlock()
- wait:=func(code string){c.mu.Lock();defer c.mu.Unlock();if c.generation==generation{c.status.State="waiting";c.status.Error=code;c.status.Updated=time.Now().Unix()}}
+ wait:=func(code string){c.mu.Lock();defer c.mu.Unlock();if c.generation==generation{changed:=c.status.State!="waiting"||c.status.Error!=code;c.status.State="waiting";c.status.Error=code;c.status.Updated=time.Now().Unix();if changed{c.saveLocked()}}}
  if reason:=s.warmBlockReason(m);reason!=""{wait(reason);return true}
  if t.q.Start<m.CoverageStart||t.q.End>m.DataAsOf{
-  c.mu.Lock();if c.generation==generation{c.status.State="failed";c.status.Error="WINDOW_NOT_COVERED";c.targets=nil};c.mu.Unlock();return true
+  c.mu.Lock();if c.generation==generation{c.status.State="failed";c.status.Error="WINDOW_NOT_COVERED";c.targets=nil;c.saveLocked()};c.mu.Unlock();return true
  }
  t.q.SnapshotID=m.ID
  work,cancel:=context.WithTimeout(ctx,5*time.Minute)
@@ -161,7 +168,7 @@ func(s *Server) runDailyWarmStep(ctx context.Context,m Manifest)bool{
  c.mu.Lock()
  if c.generation!=generation||c.index!=index{c.mu.Unlock();return true}
  c.cancel=cancel;c.status.State="running";c.status.Date=day(t.q.Start);c.status.Shape=t.shape;c.status.Error="";c.status.Updated=time.Now().Unix()
- c.mu.Unlock()
+ c.saveLocked();c.mu.Unlock()
  var e error
  skipped:=false
  if reason:=s.warmBlockReason(m);reason!=""{wait(reason);e=context.Canceled}else{
@@ -174,8 +181,10 @@ func(s *Server) runDailyWarmStep(ctx context.Context,m Manifest)bool{
  }
  c.mu.Lock();defer c.mu.Unlock()
  if c.generation!=generation||c.index!=index{return true}
+ defer c.saveLocked()
  c.cancel=nil;c.status.Updated=time.Now().Unix()
  if errors.Is(work.Err(),context.Canceled)||errors.Is(e,context.Canceled){c.status.State="waiting";c.status.Error="WARM_PREEMPTED";return true}
+ var guardErr warmResourceError;if errors.As(e,&guardErr){c.status.State="waiting";c.status.Error=string(guardErr);return true}
  if e!=nil{
   c.attempts++;c.status.Error=warmError(e)
   if c.attempts<3{c.status.State="waiting";return true}

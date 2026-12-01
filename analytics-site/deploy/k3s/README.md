@@ -71,3 +71,10 @@
 
 ### 临时资源预算（历史导入）
 已有部署在 `./install.sh` 主菜单选择第 11 项「临时资源预算调整（历史导入）」。先只读显示当前 StatefulSet CPU/内存 requests 与 limits、原始预算和滚动状态。可选加速档（requests 2 CPU/4Gi，limits 4 CPU/8Gi）、自定义或恢复原始预算。原始 CPU/内存与临时值通过同一次带 resourceVersion/UID 前置条件的 JSON Patch 保存在该 StatefulSet 注解中；不同安装终端可继续管理，不依赖本地文件。不会覆盖其他资源、镜像、ConfigMap、Secret、卷或 Redis。调整与恢复均需输入 RESOURCE-BUDGET，正常滚动重建；先在 Portal 停止导入并暂停同步，等待所有后台任务结束，确认节点容量。CLI：`./install.sh resource-budget --context <原context> --namespace <原namespace> --output <原配置目录>` 只查看；添加 `--apply --resource-mode boost|custom|restore` 提交。发现外部 CPU/内存变化拒绝覆盖；临时预算期间禁止整套 install --apply 以免覆盖。实际 DuckDB 上限以 Pod 新资源和 Portal 检测为准。恢复不是定时任务，完成导入后请主动选择恢复；不自动删除 Pod，也不宣称预检能保证调度成功。
+
+
+### 健康探针与预热资源保护
+
+新版 StatefulSet 为启动探针设置 5 秒超时（最多 60 次，每 5 秒），存活探针 10 秒超时、连续 6 次失败才重启（每 15 秒），就绪探针 5 秒超时。已有部署只替换镜像不会更新探针；请在 Kuboard 或受控部署流程核对并应用 StatefulSet 的探针字段，不覆盖原有卷、Secret 或资源预算。不得通过禁用存活探针来绕过真实故障。
+
+预热采用容器实际 cgroup v2 采样，启动后缓冲 20 秒。工作集达到 65% 时降低频率，80% 暂缓新任务，90% 或明显内存压力请求取消当前预热；恢复到 60% 以下且连续稳定后继续。上次预热未结束会按 5/10/20/30 分钟退避。CPU/IO 压力和资源样本可在资源诊断页检查；不承诺避免瞬间 OOM，不修改前台查询或同步的硬限额。自然日任务进度在数据目录原子持久化，重启后保留已完成位置和人工暂停状态；Redis Key 是否仍有效以当前指纹为准。若容器再次重启，仍需查看 Pod Last State、退出码和 previous logs。

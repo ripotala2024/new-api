@@ -37,7 +37,9 @@ const assertNoLiteralNewline=async()=>assert.equal(await page.locator('main').ev
 try{
  await page.goto(process.env.ANALYTICS_E2E_URL||'http://127.0.0.1:3004')
  await page.getByLabel('管理员密码').fill(process.env.ANALYTICS_ADMIN_PASSWORD)
+ const initialQuery=page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/analytics/v1/queries')
  await page.getByRole('button',{name:'登录分析中心'}).click()
+ assert.equal((await initialQuery).postDataJSON().preset,'today','initial query must use today')
  await page.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:60000})
  await assertNoLiteralNewline()
  hold=true
@@ -47,17 +49,16 @@ try{
  await assertNoLiteralNewline()
  await page.getByRole('button',{name:'经营总览',exact:true}).click()
  await eventually(()=>released.some(v=>v.id===started[0].id))
- // A same-snapshot completed overview is restored without a new job.
- // Explicit refresh always starts a fresh query for cancellation coverage.
- if(started.length===1&&!await page.getByTestId('query-job-progress').count())await page.getByRole('button',{name:'刷新',exact:true}).click()
+ // Navigation refreshes the existing overview without hiding it.
  await eventually(()=>started.length===2&&released.some(v=>v.id===started[0].id&&v.waiter===started[0].waiter_id))
- await page.getByTestId('query-job-progress').waitFor()
+ await page.getByRole('button',{name:'取消刷新',exact:true}).waitFor()
  await assertNoLiteralNewline()
  const old=page.getByTestId('analysis-results')
  await old.getByText('消耗金额（人民币）',{exact:true}).first().waitFor()
- assert.equal(await old.evaluate(el=>el.inert),true,'old result must not permit stale detail/export while refreshing')
+ assert.equal(await old.evaluate(el=>el.inert),false,'retained result must remain interactive')
+ assert.equal(await page.getByRole('button',{name:'查询',exact:true}).isEnabled(),true,'retained refresh locked filters')
  assert.ok(!released.some(v=>v.id===started[1].id))
- await page.getByTestId('query-job-progress').getByRole('button',{name:'取消查询'}).click()
+ await page.getByRole('button',{name:'取消刷新',exact:true}).click()
  await eventually(()=>released.some(v=>v.id===started[1].id&&v.waiter===started[1].waiter_id))
  assert.equal(globalCancels.length,0,'page canceled an entire shared job')
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
@@ -107,7 +108,6 @@ try{
  })
  await page.getByRole('button',{name:'分类排行',exact:true}).click()
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
- if(await page.locator('footer select').count())await page.getByRole('button',{name:'刷新',exact:true}).click()
  await page.waitForFunction(()=>window.__logRequests.length===1)
  await page.getByRole('button',{name:'分类排行',exact:true}).click()
  await page.waitForFunction(()=>window.__logRequests[0].hasSignal&&window.__logRequests[0].aborted)
@@ -131,10 +131,21 @@ try{
    return original(input,init)
   }
  })
- await page.locator('footer select').selectOption('20')
+ // A user can open a pinned old-row detail while the new snapshot is
+ // pending. Its action must release only the background request.
+ await page.getByRole('button',{name:'刷新',exact:true}).click()
  await page.waitForFunction(()=>window.__pageRequests.length===1)
- await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.getByRole('button',{name:'取消刷新',exact:true}).waitFor()
+ const detailButton=page.getByTestId('analysis-results').getByRole('button',{name:'详情',exact:true}).first()
+ await detailButton.click()
  await page.waitForFunction(()=>window.__pageRequests[0].hasSignal&&window.__pageRequests[0].aborted)
+ await page.getByRole('dialog').waitFor()
+ await page.keyboard.press('Escape')
+ await page.getByRole('dialog').waitFor({state:'hidden'})
+ await page.locator('footer select').selectOption('20')
+ await page.waitForFunction(()=>window.__pageRequests.length===2)
+ await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.waitForFunction(()=>window.__pageRequests[1].hasSignal&&window.__pageRequests[1].aborted)
  // Use an exact binary size in the API fixture so the unit contract is
  // independent of the runner filesystem size and concurrent writes. The
  // settings page no longer has a storage panel; the size is shown in the
