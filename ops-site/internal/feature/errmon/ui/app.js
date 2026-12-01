@@ -349,6 +349,51 @@ async function reopen(id) {
   }
 }
 
+// ---- 通知设置（再次告警阈值） ----
+
+async function openCfg() {
+  try {
+    const r = await fetch('/f/errmon/api/config');
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    $('#c-window').value = j.realert_window_min || 0;
+    $('#c-minlogs').value = j.realert_min_logs || 0;
+    $('#cfgMeta').textContent = j.updated_at
+      ? `上次修改：${new Date(j.updated_at * 1000).toLocaleString('zh-CN')}${j.updated_by ? ' · ' + j.updated_by : ''}`
+      : '尚未设置，当前为关闭（每个事件只告警一次）';
+    $('#cfgModal').classList.add('show');
+  } catch (e) {
+    OpsUI.toast('读取通知设置失败：' + e.message, { type: 'err' });
+  }
+}
+
+function closeCfg() {
+  $('#cfgModal').classList.remove('show');
+}
+
+async function saveCfg() {
+  const windowMin = Number($('#c-window').value || 0);
+  const minLogs = Number($('#c-minlogs').value || 0);
+  // 只填一项时规则不完整，前端先拦一道；越界等其余校验以后端为准。
+  if ((windowMin === 0) !== (minLogs === 0)) {
+    OpsUI.toast('两项需同时填写；都填 0 表示关闭', { type: 'err' });
+    return;
+  }
+  try {
+    const r = await fetch('/f/errmon/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ realert_window_min: windowMin, realert_min_logs: minLogs }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    OpsUI.toast(windowMin ? '已保存，下一轮轮询生效' : '已关闭再次告警', { type: 'ok' });
+    closeCfg();
+  } catch (e) {
+    OpsUI.toast('保存失败：' + e.message, { type: 'err' });
+  }
+}
+
 // ---- 事件绑定 ----
 
 // 状态胶囊：组内单选，点击即重置到第一页重查。
@@ -389,6 +434,9 @@ $('#btn-prev').onclick = () => { if (page > 1) { page--; load(); } };
 $('#btn-next').onclick = () => { page++; load(); };
 $('#btn-h-cancel').onclick = closeHandle;
 $('#btn-h-ok').onclick = submitHandle;
+$('#btn-cfg').onclick = openCfg;
+$('#btn-cfg-cancel').onclick = closeCfg;
+$('#btn-cfg-ok').onclick = saveCfg;
 
 (async () => { await loadStations(); load(); })();
 

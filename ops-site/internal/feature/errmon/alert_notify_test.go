@@ -131,7 +131,7 @@ func TestHandledEventStopsAlerting(t *testing.T) {
 	require.Len(t, events, 1)
 	require.NoError(t, s.HandleEvent(ctx, events[0].ID, StatusHandled, "已联系上游修复", "ops", 1100))
 
-	// 处置后即便时间推进到远超第 3 报门槛，也不该再推。
+	// 处置后即便时间推进很久，也不该再推。
 	j.now = func() int64 { return 100000 }
 	j.alertGate.now = func() int64 { return 100000 }
 	require.NoError(t, j.runOnce(ctx))
@@ -139,7 +139,7 @@ func TestHandledEventStopsAlerting(t *testing.T) {
 }
 
 // TestHandleEventClearsGateState 验证处置会清掉收敛记录，
-// 使事件改回未处理后从首报重新计次，而不是沿用已发满 3 报的静默态。
+// 使事件改回未处理后从首报重新计次，而不是沿用已发过的静默态。
 func TestHandleEventClearsGateState(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
@@ -322,4 +322,43 @@ func TestPushUnhandledAlertsSkipsExisting401And403(t *testing.T) {
 		require.NoError(t, gateErr)
 		assert.False(t, found, "跳过的 401/403 事件不应写入 alert_state")
 	}
+}
+
+// TestRealertPushesAgainAfterBurst 端到端验证再次告警：首报后事件一直未处置，
+// 开启阈值后窗口内批量复发会再推一条「再次告警」，文案带次序、新增条数与重发规则。
+func TestRealertPushesAgainAfterBurst(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	n := &fakeNotifier{}
+	reg := station.New([]station.Station{{ID: "biz1", Name: "智源业务站"}}, "")
+	up := &fakeUpstream{rows: []upstream.LogRow{{ID: 1, Type: 5, CreatedAt: 900,
+		ChannelID: 7, ModelName: "gpt-4", Content: "boom", Other: `{"status_code":502}`}}}
+	j := NewPollJob(s, func(string) upstream.Upstream { return up }, reg, n, "", nil)
+	var now int64 = 1000
+	j.now = func() int64 { return now }
+	j.alertGate.now = func() int64 { return now }
+	require.NoError(t, s.SaveConfig(ctx, Config{RealertWindowMin: 10, RealertMinLogs: 3}, "ops", 1000))
+
+	require.NoError(t, j.runOnce(ctx))
+	require.Len(t, n.sent, 1, "首报")
+	assert.Contains(t, n.sent[0], "3 条将再次提醒", "首报尾注应说明重发规则")
+
+	// 10 天后同一合并键批量复发 3 条。
+	now = 10 * 86400
+	up.rows = nil
+	for i := int64(0); i < 3; i++ {
+		up.rows = append(up.rows, upstream.LogRow{ID: 100 + i, Type: 5, CreatedAt: now - 60 + i,
+			ChannelID: 7, ModelName: "gpt-4", Content: "boom", Other: `{"status_code":502}`})
+	}
+	require.NoError(t, j.runOnce(ctx))
+	require.Len(t, n.sent, 2, "窗口内批量复发应再次告警")
+	md := n.sent[1]
+	assert.Contains(t, md, "报错事件再次告警")
+	assert.Contains(t, md, "第 2 次")
+	assert.Contains(t, md, "新增 **3** 条")
+	assert.Contains(t, md, "累计 4 条")
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	assert.Len(t, events, 1, "复发报错应合并进原事件而非新建")
 }
