@@ -111,8 +111,9 @@ function RowRefreshButton({ disabled, title, onRefresh }: { disabled: boolean; t
   )
 }
 
-export function ChannelBalancePage() {
-  const canWrite = useCanWrite(NAV_ID)
+export function ChannelBalancePage({ embedded = false, canWriteOverride }: { embedded?: boolean; canWriteOverride?: boolean }) {
+  const canWriteFromContext = useCanWrite(NAV_ID)
+  const canWrite = canWriteOverride ?? canWriteFromContext
   const { refreshToken } = useApp()
   const feedback = useFeedback()
   const narrow = useNarrow()
@@ -430,22 +431,24 @@ export function ChannelBalancePage() {
 
   return (
     <>
-      <MobileSubnav items={balanceSubnav} current={NAV_ID} />
-      <PageHeader
-        title="渠道余额监控"
-        description="5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开 7 日趋势 · 站点信息见「上游站点」页"
-        extra={
-          <Btn
-            title={writeTitle ?? '立即重新拉取余额与消耗'}
-            disabled={!canWrite || refreshAll.busy}
-            onClick={() => void refreshAllStations()}
-          >
-            <Icon name="refresh" size={16} className={cx(refreshAll.busy && 'animate-spin')} />
-            刷新
-            {loadedAt !== null && <span className="text-xs font-normal text-muted">· {ago(loadedAt, now)}</span>}
-          </Btn>
-        }
-      />
+      {!embedded && <MobileSubnav items={balanceSubnav} current={NAV_ID} />}
+      {!embedded && (
+        <PageHeader
+          title="渠道余额监控"
+          description="5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开 7 日趋势 · 站点信息见「上游站点」页"
+          extra={
+            <Btn
+              title={writeTitle ?? '立即重新拉取余额与消耗'}
+              disabled={!canWrite || refreshAll.busy}
+              onClick={() => void refreshAllStations()}
+            >
+              <Icon name="refresh" size={16} className={cx(refreshAll.busy && 'animate-spin')} />
+              刷新
+              {loadedAt !== null && <span className="text-xs font-normal text-muted">· {ago(loadedAt, now)}</span>}
+            </Btn>
+          }
+        />
+      )}
 
       {!canWrite && (
         <p className="flex items-center gap-1.5 text-xs text-muted">
