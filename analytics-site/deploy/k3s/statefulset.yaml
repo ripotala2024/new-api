@@ -116,14 +116,19 @@ spec:
         startupProbe:
           httpGet: {path: /healthz, port: http}
           periodSeconds: 5
+          timeoutSeconds: 5
           failureThreshold: 60
         livenessProbe:
           httpGet: {path: /healthz, port: http}
           periodSeconds: 15
+          timeoutSeconds: 10
+          failureThreshold: 6
         readinessProbe:
           # 空仓库可先通过 Pod port-forward 检查，不通过 Service 对外接流。
           httpGet: {path: /readyz, port: http}
           periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
       volumes:
       - name: data
         hostPath:
