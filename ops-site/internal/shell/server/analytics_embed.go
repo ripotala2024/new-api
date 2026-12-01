@@ -24,7 +24,7 @@ func(s *Server) analyticsEmbed(w http.ResponseWriter,r *http.Request){
  target,e:=url.Parse(strings.TrimSuffix(os.Getenv("OPS_ANALYTICS_EMBED_URL"),"/"))
  if len(secret)<32||e!=nil||target==nil||target.Scheme!="https"||target.Hostname()==""||target.User!=nil||target.Path!=""||target.RawQuery!=""||target.ForceQuery||target.Fragment!=""{http.Error(w,"analytics embedding not configured",http.StatusServiceUnavailable);return}
  page:=r.URL.Query().Get("page");if page==""{page="overview"}
- if page!="overview"&&page!="logs"&&page!="rank"{http.Error(w,"invalid analytics page",http.StatusBadRequest);return}
+ if page!="overview"&&page!="logs"&&page!="rank"&&page!="bills"{http.Error(w,"invalid analytics page",http.StatusBadRequest);return}
  var nonce [16]byte;if _,e=rand.Read(nonce[:]);e!=nil{http.Error(w,"ticket unavailable",503);return}
  claims:=map[string]any{"aud":analyticsEmbedAudience,"sub":user,"page":page,"nonce":hex.EncodeToString(nonce[:]),"exp":time.Now().Add(90*time.Second).Unix()}
  raw,e:=json.Marshal(claims);if e!=nil{http.Error(w,"ticket unavailable",503);return}
