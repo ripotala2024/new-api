@@ -377,8 +377,9 @@ function WatchModal({
   )
 }
 
-export function UserBalancePage() {
-  const canWrite = useCanWrite(NAV_ID)
+export function UserBalancePage({ embedded = false, canWriteOverride }: { embedded?: boolean; canWriteOverride?: boolean }) {
+  const canWriteFromContext = useCanWrite(NAV_ID)
+  const canWrite = canWriteOverride ?? canWriteFromContext
   const feedback = useFeedback()
   const narrow = useNarrow()
   const [filters, setFilters] = useState<Filters>(defaultFilters)
@@ -642,16 +643,18 @@ export function UserBalancePage() {
 
   return (
     <>
-      <MobileSubnav items={balanceSubnav} current={NAV_ID} />
-      <PageHeader
-        title="用户余额监控"
-        description="跨全部运营站点采集用户额度与令牌额度/过期时间 · 名单内对象低于阈值或临近过期时钉钉通知 · 数据全部经官方 REST 实时拉取，不落本地表"
-        extra={
-          <Btn icon="refresh" title="重新拉取全部站点" disabled={refreshing} onClick={() => void refreshAll()}>
-            刷新{loadedAt && <span className="text-xs font-normal text-muted">· {ago(loadedAt, now)}</span>}
-          </Btn>
-        }
-      />
+      {!embedded && <MobileSubnav items={balanceSubnav} current={NAV_ID} />}
+      {!embedded && (
+        <PageHeader
+          title="用户余额监控"
+          description="跨全部运营站点采集用户额度与令牌额度/过期时间 · 名单内对象低于阈值或临近过期时钉钉通知 · 数据全部经官方 REST 实时拉取，不落本地表"
+          extra={
+            <Btn icon="refresh" title="重新拉取全部站点" disabled={refreshing} onClick={() => void refreshAll()}>
+              刷新{loadedAt && <span className="text-xs font-normal text-muted">· {ago(loadedAt, now)}</span>}
+            </Btn>
+          }
+        />
+      )}
 
       {!canWrite && (
         <p className="flex items-center gap-1.5 text-xs text-muted">
