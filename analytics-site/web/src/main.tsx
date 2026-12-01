@@ -347,9 +347,9 @@ function Settings({status,reload,reportError,toast}:any){
 }
 const embedParams=new URLSearchParams(window.location.search)
 const embedded=embedParams.get('embed')==='1'
-const initialPage=embedded&&['overview','logs','rank'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
+const initialPage=embedded&&['overview','logs','rank','bills'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
 type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:string;pageSize:number;dim:string;query:Obj|null;data:Obj|null;rankPage:Obj|null;rankOffset:number;cursorStack:string[];logTotal:number|null;counting:boolean;issuedAt:number;appliedKey:string}
-const analysisPages=['overview','logs','rank']
+const analysisPages=['overview','logs','rank','bills']
 const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
 function App(){
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[selectedPage,setPage]=useState(initialPage),[navOpen,setNavOpen]=useState(false)
