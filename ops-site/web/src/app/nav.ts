@@ -20,34 +20,39 @@ export type LinkedSite = { id: number; name: string; icon?: string; enabled?: bo
 export const linkedViewPath = '/f/datasource/view'
 
 // 移动端底部入口优先取这几个高频页面（与迁移前外壳一致）。
-export const preferredMobileIds = ['dashboard', 'errmon', 'datasource-monitor', 'userbalance']
+export const preferredMobileIds = ['analytics-overview', 'error-monitor', 'balance-monitor', 'probe-intelligence']
 
-// datasource 可见时注入「关联系统」「运维系统」两个承载页入口（迁移前外壳的同名逻辑）。
+// 旧入口仍保留路由和权限，便于历史链接与钉钉告警继续打开；顶层菜单统一收敛到
+// analytics/native 的新入口，数据源设置内部仍保留关联系统、运维系统、监控站点 tab。
+const hiddenShellIds = new Set([
+  'dashboard',
+  'chquality',
+  'logaggr',
+  'errmon',
+  'billingalert',
+  'latmon',
+  'tokenaggr',
+  'userbalance',
+  'datasource-monitor',
+  'logdegrade',
+  'alert',
+])
+
 export function normalizeGroups(data: NavGroup[]) {
-  const nextGroups = Array.isArray(data)
-    ? data.map((group) => ({ ...group, items: [...(group.items || [])] }))
-    : []
-  const hasDatasource = nextGroups.some((group) => group.items.some((item) => item.id === 'datasource'))
-  if (!hasDatasource) return nextGroups
-
-  const portalItems: NavItem[] = [
-    { id: 'linked-sites', title: '关联系统', path: linkedViewPath },
-    { id: 'ops-sites', title: '运维系统', path: '/f/datasource/#ops-linked' },
-  ]
-  let opsGroup = nextGroups.find((group) => group.group === '运维')
-  if (!opsGroup) {
-    opsGroup = { group: '运维', order: 5, items: [] }
-    nextGroups.push(opsGroup)
-  }
-  for (const item of portalItems) {
-    const index = opsGroup.items.findIndex((existing) => existing.id === item.id)
-    if (index < 0) {
-      opsGroup.items.push(item)
-    } else if (item.id === 'linked-sites') {
-      opsGroup.items[index] = { ...opsGroup.items[index], path: linkedViewPath }
+  if (!Array.isArray(data)) return []
+  const byGroup = new Map<string, NavGroup>()
+  for (const group of data) {
+    const items = (group.items || []).filter((item) => !hiddenShellIds.has(item.id))
+    if (!items.length) continue
+    const existing = byGroup.get(group.group)
+    if (existing) {
+      existing.items.push(...items)
+      existing.order = Math.min(existing.order, group.order)
+    } else {
+      byGroup.set(group.group, { ...group, items: [...items] })
     }
   }
-  return nextGroups
+  return [...byGroup.values()].sort((left, right) => left.order - right.order)
 }
 
 export function isSuperAdmin(groups: NavGroup[]) {
