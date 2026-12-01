@@ -285,6 +285,88 @@ class InstallationTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(fn(a,{},source))
 
+    def test_local_redis_discovery_when_new_api_uses_cloud_redis(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['local_redis_settings']; env=fn.__globals__
+        a=Namespace(context='fixture',namespace='newapi-master',wizard=True)
+        source='redis://:cloud-secret@fixture.redis.rds.aliyuncs.com:6379/0'
+        svc={'spec':{'selector':{'app':'redis'},'ports':[{'port':6379}],'clusterIP':'10.43.1.20'}}
+        services={'redis':svc,'analytics-site-redis':svc,'postgres':{'spec':{'ports':[{'port':5432}]}}}
+        find=helpers['local_redis_candidates']
+        self.assertEqual(find(services,a.namespace,source,'analytics-site-redis'),[('redis',6379)])
+        self.assertEqual(find(services,a.namespace,'redis://:x@redis:6379/0','analytics-site-redis'),[])
+        self.assertEqual(find(services,a.namespace,'redis://:x@10.43.1.20:6379/0','analytics-site-redis'),[])
+        self.assertEqual(find(services,a.namespace,None,'analytics-site-redis'),[('redis',6379)])
+        container={'name':'redis','env':[{'name':'REDIS_PASSWORD','valueFrom':{'secretKeyRef':{'name':'local-redis-secret','key':'password'}}}]}
+        app={'spec':{'template':{'metadata':{'labels':{'app':'redis'}},'spec':{'containers':[container]}}}}
+        calls=[]
+        def get(ctx,ns,*what,missing=False):
+            self.assertEqual(ns,a.namespace)
+            calls.append(what)
+            if what==('service','redis'): return svc
+            if what==('deployment','redis'): return app
+            if what==('secret','local-redis-secret'): return {'data':{'password':base64.b64encode(b'local:secret@123').decode()}}
+            if what==('endpointslices','-l','kubernetes.io/service-name=redis'):
+                return {'items':[{'endpoints':[{'conditions':{'ready':True},'targetRef':{'kind':'Pod','name':'redis-fixture'}}],'ports':[{'port':6379}]}]}
+            self.fail('unexpected Kubernetes read: '+str(what))
+        env['get']=get
+        replies=iter(('redis','discover','2','yes'))
+        choices=[]
+        def choose(title,options,default=0,header=''):
+            choices.append([key for key,_ in options])
+            return next(replies)
+        env['choose']=choose
+        def run(ctx,ns,*cmd,description,stdin=None):
+            self.assertEqual(cmd[:5],('exec','-i','pod/redis-fixture','-c','redis'))
+            self.assertEqual(stdin,'local:secret@123\n\n')
+            self.assertNotIn('local:secret@123',' '.join(cmd))
+            self.assertNotIn('cloud-secret',' '.join(cmd))
+            shell=cmd[8]
+            self.assertIn('CONFIG GET port\n',shell)
+            self.assertIn('CONFIG GET databases\n',shell)
+            self.assertIn('INFO keyspace',shell)
+            self.assertNotIn('CONFIG SET',shell)
+            self.assertNotIn('FLUSH',shell)
+            return 'port\n6379\ndatabases\n16\n# Keyspace\ndb0:keys=1,expires=0\ndb1:keys=10,expires=0\n# Replication\nrole:master\n# Cluster\ncluster_enabled:0\n'
+        env['run']=run
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            url,reason=fn(a,[('redis',6379)],source)
+        self.assertEqual(reason,'')
+        self.assertEqual(urlsplit(url).hostname,'redis.newapi-master.svc')
+        self.assertEqual(urlsplit(url).path,'/2')
+        self.assertEqual(urlsplit(url).password,'local%3Asecret%40123')
+        self.assertNotIn('0',choices[2])
+        self.assertNotIn('1',choices[2])
+        self.assertNotIn('local:secret@123',out.getvalue())
+        self.assertNotIn('cloud-secret',out.getvalue())
+        self.assertEqual([c for c in calls if c[0]=='secret'],[('secret','local-redis-secret')])
+
+    def test_local_redis_manual_credentials_and_failed_probe(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['local_redis_settings']; env=fn.__globals__
+        a=Namespace(context='fixture',namespace='newapi-master')
+        env['redis_workload_container']=lambda *_:{'name':'redis'}
+        env['local_redis_credentials']=lambda *_:self.fail('manual choice must not read Secret')
+        env['choose']=lambda title,options,default=0: 'redis' if title.startswith('选择本命名空间') else 'manual'
+        env['ask']=lambda prompt,default='',secret=False:'fixture-manual' if secret else ''
+        def probe(ctx,ns,service,url,**kwargs):
+            self.assertEqual(url.password,'fixture-manual')
+            self.assertEqual(kwargs,{'container':'redis','explain':True})
+            raise env['ConfigError']('Redis 只读探测失败')
+        env['redis_inventory']=probe
+        self.assertEqual(fn(a,[('redis',6379)],'redis://:other@cloud.example/0'),(None,'Redis 只读探测失败'))
+
+    def test_local_redis_literal_requirepass_and_conflicting_credentials(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['local_redis_credentials']
+        a=Namespace(context='fixture',namespace='newapi-master')
+        container={'name':'redis','command':['redis-server'],'args':['--requirepass','literal-password']}
+        self.assertEqual(fn(a,container),('','literal-password'))
+        container['env']=[{'name':'REDIS_PASSWORD','value':'different-password'}]
+        self.assertIsNone(fn(a,container))
+        self.assertIsNone(fn(a,{'command':['sh','-c'],'args':['redis-server --requirepass literal-password']}))
+
     def test_setup_returns_to_safe_default_and_keeps_menu_open(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         menu=helpers['interactive']; env=menu.__globals__
