@@ -15,6 +15,7 @@ function isViewportFrame(item: NavItem) {
     item.id === 'datasource' ||
     item.id === 'ops-sites' ||
     item.id === 'benchmark' ||
+    item.id.startsWith('analytics-') ||
     item.path === '/f/mhome/monitor'
   )
 }
