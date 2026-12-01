@@ -42,6 +42,7 @@ var featureGroup = map[string]string{
 	"balance-monitor":    groupMonitor,
 	"probe-intelligence": groupTest,
 	"probe-availability": groupTest,
+	"admin":              groupOps,
 }
 
 // navExcludedIDs 登记挂载了路由但不进导航列表的 feature。
@@ -49,6 +50,22 @@ var featureGroup = map[string]string{
 // mhome 是移动端入口页（底部 tab 的「首页」），出现在 PC 侧栏只是一项无意义跳转。
 var navExcludedIDs = map[string]bool{
 	"mhome": true,
+}
+
+// shellHiddenIDs 是已合并或已由外部站点接管的旧入口。路由和 RBAC 仍保留，
+// 但 /api/nav 与 /api/features 不再把它们作为独立菜单暴露。
+var shellHiddenIDs = map[string]bool{
+	"dashboard":          true,
+	"chquality":          true,
+	"logaggr":            true,
+	"errmon":             true,
+	"billingalert":       true,
+	"latmon":             true,
+	"tokenaggr":          true,
+	"userbalance":        true,
+	"datasource-monitor": true,
+	"logdegrade":         true,
+	"alert":              true,
 }
 
 // navExcluded 判断 feature 是否不进导航列表。
