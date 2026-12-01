@@ -23,6 +23,17 @@
 - `legacy-iframe`：旧 HTML/JS 页面在 React 外壳中兼容承载；
 - `analytics-embed`：后续由 analytics-site 提供的分析、日志和排行页面。
 
+## 嵌入现状复核
+
+当前 main 已经提供了 analytics-site 的后端嵌入通道，本次主线收口没有重复实现它：
+
+- ops-site 已有受保护的 `GET /analytics/embed?page=overview|logs|rank`，仅超级管理员可签发短时一次性 SKey；目标地址、HTTPS 和密钥长度在服务端校验。
+- analytics-site 已有 `embed=1` 模式，会隐藏自己的侧栏，并从 URL fragment 读取 SKey，调用 `/api/analytics/v1/embed/session` 换取只读 HttpOnly 会话；分析站侧做签名、过期和 Redis 防重放校验。
+- 当前缺口在 ops-site React 外壳：还没有把三个 analytics 页面注册为导航项或 `AnalyticsFrame`，也没有决定是否隐藏/替代旧的 `logaggr`、`tokenaggr` 等重叠入口。
+- 嵌入权限目前是全仓只读的超级管理员策略；如果要开放给普通 RBAC 运维账号，需要另行定义 station 范围和分析站查询边界，不能只改前端导航。
+
+因此阶段二的第一步不是重新设计认证协议，而是把现有协议接入外壳，并先用一个明确的导航策略验证嵌入体验。
+
 ## 页面渲染契约
 
 后续页面注册表需要显式区分三种模式：
