@@ -10,9 +10,13 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const [uploading,setUploading]=useState(false),[lineage,setLineage]=useState(false),[activation,setActivation]=useState<Obj>({}),[selection,setSelection]=useState<Obj|null>(null)
  const [trustedDate,setTrustedDate]=useState(''),[trustAck,setTrustAck]=useState(false)
  const [restartAccepted,setRestartAccepted]=useState(false),[restartError,setRestartError]=useState('')
+ const [restoreBudget,setRestoreBudget]=useState<{memory_mb:number;threads:number;spill_mb:number}|null>(null)
  const alive=useRef(true)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
  const sync=status?.sync||{}
+ const ceilings=status?.engine_budget_limits||{}
+ const budget=restoreBudget||ceilings.default_bulk||{memory_mb:400,threads:1,spill_mb:8192}
+ const budgetValid=Number.isInteger(budget.memory_mb)&&budget.memory_mb>=128&&budget.memory_mb<=(ceilings.max_memory_mb??512)&&Number.isInteger(budget.threads)&&budget.threads>=1&&budget.threads<=(ceilings.max_threads??1)&&Number.isInteger(budget.spill_mb)&&budget.spill_mb>=256&&budget.spill_mb<=65536
  const available=!restartAccepted&&status?.mode==='mirror'&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!active(job)&&!uploading&&!busy&&ack&&!activation.pending&&!activation.invalid
  async function loadCloud(next=false){
   setBusy(true)
@@ -44,9 +48,9 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
   catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
  async function prepare(item:Obj){
-  if(!available||!lineage||item.prepared||trustedDate&&!trustAck)return
+  if(!available||!lineage||item.prepared||trustedDate&&!trustAck||!budgetValid)return
   setBusy(true)
-  try{setJob(await post('/admin/backup/restore/prepare',{directory:item.directory.split('/').pop(),expected_source:item.source_identity,ack:'same-source-lineage',...(trustedDate?{trusted_until_date:trustedDate}:{})}));toast('来源校验任务已提交')}
+  try{setJob(await post('/admin/backup/restore/prepare',{directory:item.directory.split('/').pop(),expected_source:item.source_identity,ack:'same-source-lineage',resources:budget,...(trustedDate?{trusted_until_date:trustedDate}:{})}));toast('来源校验任务已提交')}
   catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
  async function requestRestoreRestart(result:Obj){
@@ -89,7 +93,8 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
    toast('已生成独立恢复目录，尚未激活');setStaged(v=>[result,...v]);await loadStaged();await reload()
   }catch(e:any){reportError(e.message)}finally{setUploading(false)}
  }
- const phase:Obj={waiting:'等待执行',cache:'准备恢复',restore_connect:'连接对象存储',restore_stream:'下载并流式校验解包',restore_verify:'校验恢复目录与快照',restore_bind:'校验目标 PG 与来源交接',done:'已完成'}
+ const restoreErrors:Obj={RESTORE_ANCHOR_MISSING:'可信范围内缺少可校验的日志锚点',RESTORE_ANCHOR_MISMATCH:'目标 PG 的日志身份与备份锚点不一致',RESTORE_TARGET_CONNECTION_FAILED:'目标 PG 连接失败',RESTORE_PG_TIMEOUT:'目标 PG 查询超时',RESTORE_PG_LOCK_TIMEOUT:'目标 PG 锁等待超时',RESTORE_SCHEMA_MISMATCH:'Parquet 字段或查询结构不兼容',RESTORE_COLUMN_DECODE_FAILED:'恢复锚点字段解码失败',RESTORE_PARQUET_READ_FAILED:'Parquet 读取失败',RESTORE_STORAGE_PERMISSION:'存储权限不足',RESTORE_STORAGE_IO_FAILED:'磁盘读写失败',RESTORE_ENGINE_OPEN_FAILED:'暂存查询引擎初始化失败',RESTORE_ANCHOR_QUERY_FAILED:'读取本地锚点失败',RESTORE_TARGET_ANCHOR_QUERY_FAILED:'目标 PG 锚点查询失败',RESTORE_SOURCE_INVENTORY_FAILED:'目标 PG 表或权限检查失败',RESTORE_MANIFEST_OR_BINDING_FAILED:'暂存清单或绑定校验失败',RESTORE_TAIL_PROBE_FAILED:'目标 PG 空扫描尾部探测失败',RESTORE_PUBLISH_FAILED:'暂存绑定发布失败',QUERY_MEMORY_LIMIT:'查询内存不足',QUERY_SPILL_LIMIT:'临时磁盘预算不足',UNSAFE_ENGINE_BUDGET:'资源预算超出容器安全范围',SPILL_DISK_LOW:'临时磁盘空间不足'}
+ const phase:Obj={waiting:'等待执行',cache:'准备恢复',restore_connect:'连接对象存储',restore_stream:'下载并流式校验解包',restore_verify:'校验恢复目录与快照',restore_bind:'校验来源交接',restore_inventory:'检查目标 PG 表和权限',restore_manifest:'校验暂存清单与可信前缀',restore_anchor_open:'打开暂存 DuckDB 查询引擎',engine_wait:'等待查询槽',engine:'打开查询引擎',restore_anchor:'读取本地首尾锚点',restore_target_anchor:'目标 PG 锚点核对',restore_tail:'探测空扫描尾部',restore_publish:'发布暂存绑定快照',done:'已完成'}
  return <Panel title="恢复数据仓库" extra={<Badge tone="warn">独立目录 · 不覆盖在线数据</Badge>}>
   <div className="space-y-4 p-5" data-testid="restore-panel">
    <p className="text-sm leading-6 text-muted">从 COS / OSS / S3 直接下载归档或已发布对象快照，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，确认恢复到主目录后，K3s 已授权时自动请求重启分析站；其他环境手动重启即可。不会复制测试机资源设置。</p>
@@ -137,8 +142,9 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     <label className="flex flex-1 flex-col gap-1 text-xs text-muted">本地归档（tar.gz）<input type="file" accept=".gz,.tgz,application/gzip" disabled={uploading} onChange={e=>setFile(e.target.files?.[0]||null)} className="rounded-lg border border-line p-2"/></label>
     <Btn disabled={!available||!file} onClick={upload}>{uploading?'上传并恢复中…':'上传并恢复'}</Btn>
    </div>
-   {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between"><b className="text-sm">{job.operation==='backup-prepare'?'来源校验':'云端恢复'}：{job.state}</b>{active(job)&&<Btn danger disabled={job.state==='canceling'} onClick={async()=>{try{setJob(await post('/query-jobs/'+job.id+'/cancel',{}))}catch(e:any){reportError(e.message)}}}>取消任务</Btn>}</div><p className="text-xs text-muted">{phase[job.phase]||job.phase}{job.total>0?' · '+job.done+' / '+job.total+' 文件':''}{job.error?' · '+(({RESTORE_TRUST_REQUIRED:'跨库恢复必须填写已核实的可信截止日期',RESTORE_TRUST_INVALID:'可信截止日期必须在备份覆盖范围内，且保留有效历史前缀'} as Obj)[job.error]||job.error):''}</p></div>}
+   {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between"><b className="text-sm">{job.operation==='backup-prepare'?'来源校验':'云端恢复'}：{job.state}</b>{active(job)&&<Btn danger disabled={job.state==='canceling'} onClick={async()=>{try{setJob(await post('/query-jobs/'+job.id+'/cancel',{}))}catch(e:any){reportError(e.message)}}}>取消任务</Btn>}</div><p className="text-xs text-muted">{phase[job.phase]||job.phase}{job.total>0?' · '+job.done+' / '+job.total+(job.operation==='backup-prepare'?' 项':' 文件'):''}{job.error?' · '+(({RESTORE_TRUST_REQUIRED:'跨库恢复必须填写已核实的可信截止日期',RESTORE_TRUST_INVALID:'可信截止日期必须在备份覆盖范围内，且保留有效历史前缀'} as Obj)[job.error]||restoreErrors[job.error]||job.error):''}</p>{job.error_detail&&<p className="text-xs text-rose-700 break-all">诊断位置：{job.error_detail} · {job.error}</p>}</div>}
    <div className="flex justify-between items-center"><b className="text-sm">暂存恢复目录</b><Btn onClick={loadStaged}>刷新</Btn></div>
+   {staged.some(item=>!item.prepared)&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between gap-2"><b className="text-sm">本次来源校验资源预算</b><Btn disabled={busy||active(job)} onClick={()=>setRestoreBudget(null)}>恢复推荐值</Btn></div><p className="text-xs text-muted">独立于普通同步，默认使用维护预算；可用临时磁盘 {formatBytes(ceilings.disk_free_bytes)}。不会修改日常配置。</p><div className="grid gap-2 sm:grid-cols-3">{([["memory_mb","DuckDB 内存 MB",128,ceilings.max_memory_mb??512],["threads","线程数",1,ceilings.max_threads??1],["spill_mb","临时磁盘 MB",256,65536]] as const).map(([key,label,min,max])=><label key={key} className="text-xs text-muted">{label}<input className="block w-full rounded border border-line px-2 py-2" type="number" min={min} max={max} step={1} disabled={busy||active(job)} value={budget[key]} onChange={e=>setRestoreBudget({...budget,[key]:Number(e.target.value)})}/></label>)}</div>{!budgetValid&&<p role="alert" className="text-xs text-rose-700">预算超出当前容器安全范围，请调整。</p>}</div>}
    {staged.some(item=>!item.prepared)&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={lineage} onChange={e=>setLineage(e.target.checked)}/>确认备份与当前配置的目标 PG 属于同一逻辑数据库，站点 ID 保持一致。</label>}
    {staged.some(item=>!item.prepared)&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2"><p className="text-sm font-medium">跨环境恢复 · 可信截止日期（北京时间，不含当日）</p><p className="text-xs leading-5 text-muted">测试镜像停止接收业务后，扫描水位仍可能推进。跨源迁移必须填写已核实的历史边界，保留此前可信数据，后续分区从目标 PG 重新同步。同一来源正常灾难恢复可留空。准备启用时会读取本地最后记录，并探测目标 PG 的空扫描尾部；发现数据则自动回退对应游标。</p><input aria-label="可信截止日期" type="date" value={trustedDate} onChange={e=>{setTrustedDate(e.target.value);setTrustAck(false)}} className="rounded-lg border border-line p-2 text-sm"/>{trustedDate&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={trustAck} onChange={e=>setTrustAck(e.target.checked)}/>已核实此前数据与生产一致，并确认目标 PG 仍保留截止日期后的四类日志；只从新快照排除未验证尾部，原备份保留。</label>}</div>}
    {staged.map(item=><div key={item.directory} className="rounded-lg border border-line p-3 space-y-2">
@@ -150,7 +156,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     {!item.prepared&&!!item.empty_tails?.length&&<div className="text-xs text-muted space-y-1"><b>备份中的空扫描尾部（非生产可信水位）</b>{item.empty_tails.map((t:Obj)=><p key={t.kind}>{({common:"使用日志",login:"登录日志",drawing:"绘图日志",task:"任务日志"} as Obj)[t.kind]}：{timestamp(t.empty_from)} 至 {timestamp(t.scanned_until)}</p>)}</div>}
     {item.replay_required&&<p className="text-xs text-amber-800">原扫描截止 {timestamp(item.original_data_as_of)}；{item.trusted_data_until?"人工确认截止 "+timestamp(item.trusted_data_until)+"；":""}当前覆盖至 {timestamp(item.data_as_of)}。启用后先从目标 PG 追平，不要将未覆盖尾部用于账单。</p>}
     {!!item.tail_replay?.length&&<div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900 space-y-1"><b>目标 PG 在原扫描尾部发现记录，已回退补录游标</b>{item.tail_replay.map((t:Obj)=><p key={t.kind}>{({common:"使用日志",login:"登录日志",drawing:"绘图日志",task:"任务日志"} as Obj)[t.kind]}：从 {timestamp(t.from)} 补录，首条目标记录 {timestamp(t.first_target_record_at)}。</p>)}<p>启动后恢复普通同步或执行快速追平，即可按原去重规则写回记录。</p></div>}
-    {!item.prepared&&<Btn primary disabled={!available||!lineage||!!trustedDate&&!trustAck} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
+    {!item.prepared&&<Btn primary disabled={!available||!lineage||!!trustedDate&&!trustAck||!budgetValid} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
     {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>恢复到主目录</Btn>}
     {item.prepared&&!activation.enabled?<p role="alert" className="text-xs text-amber-800">当前仓库布局不支持受控恢复。请先核对固定主数据目录及管理卷，不要将挂载指向暂存目录。</p>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
    </div>)}

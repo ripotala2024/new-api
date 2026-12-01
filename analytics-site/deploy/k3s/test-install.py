@@ -163,6 +163,83 @@ class InstallationTest(unittest.TestCase):
             objects['role']['rules'].append({'resources':['secrets'],'verbs':['get']})
             self.assertEqual(fn('ctx',ns,name,owner,sts),(False,True,True))
 
+    def test_temporary_resource_budget_preserves_original_and_other_resources(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        original={'requests':{'cpu':'200m','memory':'1Gi','ephemeral-storage':'128Mi'},
+                  'limits':{'cpu':'1','memory':'1Gi','ephemeral-storage':'512Mi'}}
+        uid='fixture-uid'
+        container={'name':'analytics','image':'existing-image','resources':original}
+        sts={'metadata':{'uid':uid,'resourceVersion':'17','annotations':{helpers['OWNER']:'owner'}}}
+        current=helpers['cpu_memory_resources'](original)
+        desired={'requests':{'cpu':'2','memory':'4Gi'},'limits':{'cpu':'4','memory':'8Gi'}}
+        patch=helpers['temporary_budget_patch'](sts,0,container,current,desired,None)
+        self.assertEqual(patch[1],{'op':'test','path':'/metadata/resourceVersion','value':'17'})
+        self.assertEqual(patch[3]['value']['limits']['ephemeral-storage'],'512Mi')
+        self.assertEqual(patch[3]['value']['requests']['memory'],'4Gi')
+        record=json.loads(patch[4]['value'])
+        self.assertEqual(record['before'],current)
+        sts['metadata']['annotations'][helpers['TEMP_BUDGET']]=patch[4]['value']
+        self.assertEqual(helpers['read_temporary_budget'](sts),record)
+        self.assertTrue(helpers['same_cpu_memory'](desired,{'requests':{'cpu':'2000m','memory':'4096Mi'},'limits':desired['limits']}))
+        container['resources']=patch[3]['value']
+        bigger={'requests':{'cpu':'4','memory':'8Gi'},'limits':{'cpu':'8','memory':'16Gi'}}
+        more=helpers['temporary_budget_patch'](sts,0,container,desired,bigger,record)
+        self.assertEqual(json.loads(more[4]['value'])['before'],current)
+        restored=helpers['temporary_budget_patch'](sts,0,container,desired,current,record,True)
+        self.assertEqual(restored[3]['value'],original)
+        self.assertEqual(restored[4]['op'],'remove')
+        self.assertFalse(helpers['same_cpu_memory'](current,desired))
+
+    def test_temporary_resource_budget_refuses_drift_and_previews_before_write(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        action=helpers['manage_resource_budget']; env=action.__globals__
+        values={'name':'app','node':'fixture-node','host':'/data/analytics-site'}
+        current={'requests':{'cpu':'200m','memory':'1Gi'},'limits':{'cpu':'1','memory':'1Gi'}}
+        container={'name':'analytics','resources':current,'envFrom':[{'configMapRef':{'name':'app-config'}}]}
+        sts={'metadata':{'name':'app','uid':'fixture-uid','resourceVersion':'17','annotations':{helpers['OWNER']:'owner'}},
+             'spec':{'replicas':1,'template':{'spec':{'containers':[container],'nodeSelector':{'kubernetes.io/hostname':'fixture-node'},'volumes':[{'name':'data','hostPath':{'path':values['host']}}]}}}}
+        env['get']=lambda *args,**kwargs:sts
+        calls=[]
+        def run(context,ns,*args,**kwargs):
+            calls.append(args)
+            return 'ok\n'
+        env['run']=run
+        env['ask']=lambda *args,**kwargs:'RESOURCE-BUDGET'
+        a=Namespace(context='fixture',namespace='newapi-master',apply=False,resource_mode=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            action(a,values,'owner')
+            self.assertEqual(calls,[])
+            a.apply=True; a.resource_mode='boost'
+            action(a,values,'owner')
+        self.assertEqual([c[0] for c in calls],['patch','patch','rollout'])
+        self.assertIn('--dry-run=server',calls[0])
+        self.assertNotIn('--dry-run=server',calls[1])
+        patch=json.loads(calls[1][calls[1].index('--patch')+1])
+        sts['metadata']['annotations'][helpers['TEMP_BUDGET']]=patch[4]['value']
+        container['resources']=patch[3]['value']
+        container['resources']['limits']['cpu']='6'
+        calls.clear(); a.resource_mode='restore'
+        with contextlib.redirect_stdout(io.StringIO()),self.assertRaises(helpers['ConfigError']):
+            action(a,values,'owner')
+        self.assertEqual(calls,[])
+
+    def test_temporary_resource_budget_menu_preview_before_apply(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        menu=helpers['interactive']; env=menu.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); (path/'profile.json').touch()
+            calls=[]; replies=iter(('11','back','11','boost','11','restore','0'))
+            env['choose']=lambda *args,**kwargs:next(replies)
+            env['restore_menu_target']=lambda:('fixture','newapi-master',path)
+            env['show_menu_status']=lambda target: None
+            env['main']=lambda argv:calls.append(argv)
+            menu()
+        self.assertEqual(len(calls),5)
+        self.assertTrue(all(a[0]=='resource-budget' for a in calls))
+        self.assertTrue(all('--apply' not in calls[i] for i in (0,1,3)))
+        self.assertEqual(calls[2][-3:],['--apply','--resource-mode','boost'])
+        self.assertEqual(calls[4][-3:],['--apply','--resource-mode','restore'])
+
     def test_config_access_is_name_scoped(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         items=helpers['config_access_resources']('test-ns','custom-app','fixture-owner')
@@ -252,6 +329,39 @@ class InstallationTest(unittest.TestCase):
         self.assertFalse(paths[0].exists())
         with self.assertRaises(helpers['ConfigError']):
             resolve('unknown.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
+
+    def test_direct_version_image_needs_no_docker_or_registry_secret_read(self):
+        from unittest.mock import patch
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        step=helpers['SetupSession'].edit_image if 'SetupSession' in helpers else None
+        if step is None:
+            step=next(c.edit_image for c in helpers.values() if isinstance(c,type) and 'edit_image' in c.__dict__)
+        env=step.__globals__
+        image='registry.local:5000/team/analytics-site:v0.1.9'
+        def no_registry(*args,**kwargs):
+            self.fail('direct tag mode must not inspect registry or read its Secret')
+        env['resolve_image']=no_registry
+        env['registry_auth']=no_registry
+        env['pull_secret_suggestion']=lambda *args:''
+        values={}
+        session=Namespace(a=Namespace(context='fixture',namespace='newapi-master',wizard=True),values=values,previous=None)
+        replies=iter((image,'pull-secret'))
+        env['ask']=lambda *args,**kwargs:next(replies)
+        env['choose']=lambda title,options,*args,**kwargs:options[0][0]
+        with patch.object(subprocess,'run',side_effect=no_registry), contextlib.redirect_stdout(io.StringIO()):
+            step(session)
+        self.assertEqual(values,{'image':image,'pull':'pull-secret'})
+        replies=iter((image,'pull-secret'))
+        with patch.object(subprocess,'run',side_effect=no_registry), contextlib.redirect_stdout(io.StringIO()):
+            step(session)
+        self.assertEqual(values['image'],image)
+        self.assertEqual(helpers['analytics_image'](image),image)
+        for bad in ('registry.local/team/image','registry.local/team/image:latest','registry.example.invalid/image:v1','registry.local/team/image:v1 bad'):
+            with self.assertRaises(helpers['ConfigError']):
+                helpers['analytics_image'](bad)
+        yaml=helpers['app_templates']('fixture','app','fixture-node','/data/analytics-site',image,'pull-secret','owner','a'*64)
+        self.assertIn('image: "'+image+'"',yaml)
+        self.assertIn('imagePullPolicy: Always',yaml)
 
     def test_legacy_image_pin_keeps_working_without_inventing_a_version(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
