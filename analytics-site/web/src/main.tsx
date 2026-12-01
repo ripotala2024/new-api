@@ -17,6 +17,7 @@ import CustomerAPICenter from './CustomerAPICenter'
 import ResourceDiagnostics,{formatBytes,formatCPUQuota} from './ResourceDiagnostics'
 import DateRangePicker,{presetRange,parseShanghaiRange} from './DateRangePicker'
 import {CurrencyContext,quotaCny} from './currency'
+import {automaticRefreshDue,bulkImportActive} from './refresh-policy.mjs'
 
 const PREFIX='/api/analytics/v1'
 type Obj=Record<string,any>
@@ -349,8 +350,6 @@ const embedded=embedParams.get('embed')==='1'
 const initialPage=embedded&&['overview','logs','rank'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
 type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:string;pageSize:number;dim:string;query:Obj|null;data:Obj|null;rankPage:Obj|null;rankOffset:number;cursorStack:string[];logTotal:number|null;counting:boolean;issuedAt:number;appliedKey:string}
 const analysisPages=['overview','logs','rank']
-const AUTO_QUERY_MIN_MS=120_000
-const bulkImportActive=(status:Obj)=>['running','stopping'].includes(status?.sync?.bulk_import?.state)
 const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
 function App(){
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[selectedPage,setPage]=useState(initialPage),[navOpen,setNavOpen]=useState(false)
@@ -485,7 +484,7 @@ function App(){
   }catch(e:any){if(ticket===seq.current){if(override?.automatic&&keep&&e?.status!==401){setRefreshFailed(true)}else reportError(e.message)}}
   finally{if(ticket===seq.current){retainedTicket.current=0;setRetaining(false);setBusy(false);setQueryJob(null)}}
  }
- useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;execute(initialPage,'common',{filters:{}})}},[session,status?.snapshot?.snapshot_id])
+ useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;if(analysisPages.includes(page))void execute(page,category)}},[session,status?.snapshot?.snapshot_id,page])
  function navigate(next:string){
   if(next==='customer-api'&&!customerAPIAvailable)return
   if(next===selectedPage){setNavOpen(false);return}
@@ -504,7 +503,7 @@ function App(){
   const currentID=status?.snapshot?.snapshot_id
   // A navigation is a deliberate query. Keep a matching prior result
   // visible while the server resolves the latest snapshot (and its cache).
-  if(currentID)void execute(next,nextCat,{...inputs,retained:saved?.query&&saved.data?saved:null})
+  if(currentID){initialized.current=true;void execute(next,nextCat,{...inputs,retained:saved?.query&&saved.data?saved:null})}
  }
  useEffect(()=>{if(session&&apiPageUnavailable)navigate('overview')},[session,apiPageUnavailable])
  // Status polling is independent of expensive analytical queries. Coalesce
@@ -527,7 +526,7 @@ function App(){
   const now=Date.now(),last=Math.max(queryIssuedAt.current,autoAttempt.current[page]||0)
   // A completed bulk job may bypass the interval exactly once. Failures
   // and canceled attempts are also rate-limited; never loop on a stale ID.
-  if(bulkCompletedAt.current<=last&&now-last<Math.max(AUTO_QUERY_MIN_MS,Number(status.settings?.SyncIntervalSeconds||120)*1000))return
+  if(!automaticRefreshDue(now,last,status.settings?.SyncIntervalSeconds,bulkCompletedAt.current))return
   autoAttempt.current[page]=now
   void execute(page,category,{automatic:true})
  },[session,page,status,busy,modal,counting,query?.query_id,data,category,preset,start,end,filters,cursorStack.length,rankOffset])

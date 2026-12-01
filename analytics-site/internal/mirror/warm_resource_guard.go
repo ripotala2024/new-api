@@ -119,7 +119,7 @@ func(g *warmResourceGuard)saveLocked(now time.Time)error{
 }
 func(g *warmResourceGuard)observe(now time.Time,r ResourceSample,activity string)bool{
  g.mu.Lock();defer g.mu.Unlock()
- oldState,oldReason,oldActivity:=g.current.State,g.current.Reason,g.current.Activity
+ oldState,oldReason:=g.current.State,g.current.Reason
  used,limit,ratio:=workingSet(r)
  cpu,ioFull,memFull:=pressureAvg10(r.CPUPressure,"some"),pressureAvg10(r.IOPressure,"full"),pressureAvg10(r.MemoryPressure,"full")
  state,reason:="normal",""
@@ -142,7 +142,7 @@ func(g *warmResourceGuard)observe(now time.Time,r ResourceSample,activity string
  g.current.Sample,g.current.UpdatedAt=r,now.Unix()
  g.current.WorkingSet,g.current.MemoryLimit,g.current.MemoryRatio=used,limit,ratio
  g.current.CPUSome,g.current.IOFull,g.current.MemoryFull=cpu,ioFull,memFull
- if state!=oldState||reason!=oldReason||activity!=oldActivity||now.Sub(g.lastWrite)>=15*time.Second{_ = g.saveLocked(now)}
+ if state!=oldState||reason!=oldReason||now.Sub(g.lastWrite)>=15*time.Second{_ = g.saveLocked(now)}
  return state=="critical"&&g.current.Active
 }
 func(g *warmResourceGuard)begin(now time.Time,target string)(func(bool,time.Time),error){

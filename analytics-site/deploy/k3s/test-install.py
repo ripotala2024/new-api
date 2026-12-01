@@ -38,6 +38,12 @@ if verb=='apply' and os.getenv('KUBECTL_TEST_APPLY_CONFLICT'):
 
 
 class InstallationTest(unittest.TestCase):
+    def test_analytics_probe_tolerances(self):
+        template=(BASE/'statefulset.yaml').read_text()
+        self.assertIn('periodSeconds: 5\n          timeoutSeconds: 5\n          failureThreshold: 60',template)
+        self.assertIn('periodSeconds: 15\n          timeoutSeconds: 10\n          failureThreshold: 6',template)
+        self.assertIn('periodSeconds: 10\n          timeoutSeconds: 5\n          failureThreshold: 3',template)
+
     def test_configuration_and_install_lifecycle(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
