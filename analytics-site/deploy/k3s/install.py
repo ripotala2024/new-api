@@ -1574,6 +1574,8 @@ def manage_resource_budget(a, values, owner):
         desired=record['before']
     elif mode=='boost':
         desired={'requests':{'cpu':'2','memory':'4Gi'},'limits':{'cpu':'4','memory':'8Gi'}}
+        if any(resource_quantity(current[g][k],k)>resource_quantity(desired[g][k],k) for g in current for k in current[g]):
+            fail('当前预算已有项目高于推荐加速档，请选择自定义，避免意外降低资源')
     elif mode=='custom':
         desired={'requests':{'cpu':ask('CPU request',current['requests'].get('cpu','2')),
                              'memory':ask('内存 request',current['requests'].get('memory','4Gi'))},
@@ -1605,7 +1607,8 @@ def manage_resource_budget(a, values, owner):
         print(run(context,ns,'rollout','status','statefulset/'+name,'--timeout=120s',description='等待分析站重建'),end='')
         print('请刷新 Portal 核对实际容器预算，再从持久化断点继续历史导入。')
     except ConfigError:
-        print('已提交但尚未确认新 Pod 就绪；请检查 Pod 事件和调度状态。不要重复提交或强制删除。原预算记录仍随临时配置保留。')
+        print('已提交但尚未确认新 Pod 就绪；请检查 Pod 事件和调度状态。不要重复提交或强制删除。')
+        print('原始预算已写回模板，等待 Pod 生效。' if mode=='restore' else '原预算记录仍随临时配置保留，可在本菜单恢复。')
 
 
 def interactive():

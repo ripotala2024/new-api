@@ -190,6 +190,39 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(restored[4]['op'],'remove')
         self.assertFalse(helpers['same_cpu_memory'](current,desired))
 
+    def test_temporary_resource_budget_refuses_drift_and_previews_before_write(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        action=helpers['manage_resource_budget']; env=action.__globals__
+        values={'name':'app','node':'fixture-node','host':'/data/analytics-site'}
+        current={'requests':{'cpu':'200m','memory':'1Gi'},'limits':{'cpu':'1','memory':'1Gi'}}
+        container={'name':'analytics','resources':current,'envFrom':[{'configMapRef':{'name':'app-config'}}]}
+        sts={'metadata':{'name':'app','uid':'fixture-uid','resourceVersion':'17','annotations':{helpers['OWNER']:'owner'}},
+             'spec':{'replicas':1,'template':{'spec':{'containers':[container],'nodeSelector':{'kubernetes.io/hostname':'fixture-node'},'volumes':[{'name':'data','hostPath':{'path':values['host']}}]}}}}
+        env['get']=lambda *args,**kwargs:sts
+        calls=[]
+        def run(context,ns,*args,**kwargs):
+            calls.append(args)
+            return 'ok\n'
+        env['run']=run
+        env['ask']=lambda *args,**kwargs:'RESOURCE-BUDGET'
+        a=Namespace(context='fixture',namespace='newapi-master',apply=False,resource_mode=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            action(a,values,'owner')
+            self.assertEqual(calls,[])
+            a.apply=True; a.resource_mode='boost'
+            action(a,values,'owner')
+        self.assertEqual([c[0] for c in calls],['patch','patch','rollout'])
+        self.assertIn('--dry-run=server',calls[0])
+        self.assertNotIn('--dry-run=server',calls[1])
+        patch=json.loads(calls[1][calls[1].index('--patch')+1])
+        sts['metadata']['annotations'][helpers['TEMP_BUDGET']]=patch[4]['value']
+        container['resources']=patch[3]['value']
+        container['resources']['limits']['cpu']='6'
+        calls.clear(); a.resource_mode='restore'
+        with contextlib.redirect_stdout(io.StringIO()),self.assertRaises(helpers['ConfigError']):
+            action(a,values,'owner')
+        self.assertEqual(calls,[])
+
     def test_temporary_resource_budget_menu_preview_before_apply(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         menu=helpers['interactive']; env=menu.__globals__
