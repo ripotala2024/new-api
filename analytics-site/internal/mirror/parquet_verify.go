@@ -13,7 +13,7 @@ var errParquetMismatch=errors.New("Parquet exact field mismatch")
 func resourceRetryable(err error)bool{
  if err==nil||errors.Is(err,errParquetMismatch)||errors.Is(err,context.Canceled)||errors.Is(err,context.DeadlineExceeded){return false}
  s:=strings.ToLower(err.Error())
- return strings.Contains(s,"out of memory")||strings.Contains(s,"failed to pin block")||strings.Contains(s,"failed to allocate")||strings.Contains(s,"max_temp_directory_size")
+ return strings.Contains(s,"out of memory")||strings.Contains(s,"failed to pin block")||strings.Contains(s,"failed to allocate")||strings.Contains(s,"cannot allocate memory")||strings.Contains(s,"max_temp_directory_size")
 }
 func segmentCount(rows,target int64)int{
  n:=1;for n<maxValidationSegments&&rows>int64(n)*target{n*=2};return n

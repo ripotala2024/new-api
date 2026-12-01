@@ -38,6 +38,7 @@ type QueryJob struct {
  Started int64 `json:"started"`
  Finished int64 `json:"finished,omitempty"`
  Error string `json:"error,omitempty"`
+ ErrorDetail string `json:"error_detail,omitempty"`
  Result json.RawMessage `json:"result,omitempty"`
  WaiterID string `json:"waiter_id,omitempty"`
  Waiters int `json:"waiters"`
@@ -197,7 +198,7 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
    committedRepair:=op=="data-consistency-repair"&&err==nil&&len(result)>0
    if err==nil&&ctx.Err()!=nil&&!committedRepair{err=ctx.Err()}
    if err!=nil{
-    if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err)};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T)",op,snapshot,v.view.Phase,v.view.Error,err)}
+    if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err);if op=="backup-prepare"{v.view.Error,v.view.ErrorDetail=restorePrepareDiagnostic(err,v.view.Phase)}};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T) detail=%s",op,snapshot,v.view.Phase,v.view.Error,err,v.view.ErrorDetail)}
    }else{v.view.State="success";v.view.Phase="done";v.view.Result=result}
    j.pruneLocked()
   }
