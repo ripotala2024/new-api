@@ -26,7 +26,7 @@ type embedClaims struct{
  Nonce string `json:"nonce"`
  Expires int64 `json:"exp"`
 }
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"}
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"}
 func readEmbedConfig(insecure bool)(EmbedConfig,error){return readEmbedConfigFrom(os.Getenv,insecure)}
 func readEmbedConfigFrom(get func(string)string,insecure bool)(EmbedConfig,error){
  c:=EmbedConfig{Secret:get("ANALYTICS_EMBED_SKEY_SECRET"),ParentOrigin:strings.TrimSuffix(get("ANALYTICS_EMBED_PARENT_ORIGIN"),"/")}
@@ -63,7 +63,7 @@ func(s *Server) embeddedAuthenticated(r *http.Request)bool{
  h:=hmac.New(sha256.New,s.secret[:]);h.Write([]byte("embed-session-v1|"+p[0]+"."+p[1]))
  return hmac.Equal(given,h.Sum(nil))
 }
-// Embedded sessions may only use the three read-only analytical workspaces.
+// Embedded sessions may only use the read-only analytical workspaces.
 // The POST operations create/release query handles, never mutate warehouse,
 // settings, backups or globally cancel shared jobs.
 func embeddedRouteAllowed(r *http.Request)bool{
