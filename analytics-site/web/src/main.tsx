@@ -253,12 +253,23 @@ const backupTabs=[['create','创建备份'],['restore','恢复数据'],['verify'
 function Backups({status,reload,reportError,toast}:any){
  const [tab,setTab]=useState<(typeof backupTabs)[number][0]>('create')
  const [records,setRecords]=useState<Obj[]>([]),[target,setTarget]=useState('none'),[file,setFile]=useState<File|null>(null),[checking,setChecking]=useState(false),[manifest,setManifest]=useState<Obj|null>(null),[backupFormat,setBackupFormat]=useState('archive')
- async function load(){try{const v=await api('/backups');setRecords(v.records||[]);setTarget(v.target||'none')}catch(e:any){reportError(e.message)}}
+ const [backupTargetID,setBackupTargetID]=useState(''),[deleteSelection,setDeleteSelection]=useState<Obj|null>(null),[deleteAck,setDeleteAck]=useState(false),[deleting,setDeleting]=useState(false)
+ async function load(){try{const v=await api('/backups');setRecords(v.records||[]);setTarget(v.target||'none');setBackupTargetID(v.target_id||'')}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load()},[status?.backup?.last?.backup_id])
  const taskController=useBackupTask(api,post,reportError)
  const busy=taskController.busy||!taskController.status||!!taskController.status.active||!!taskController.statusError
  const completedID=taskController.status?.task?.backup_id
  useEffect(()=>{if(completedID)void reload()},[completedID])
+ async function removeLocalBackup(){
+  if(!deleteSelection||!deleteAck||deleting||busy)return
+  const item=deleteSelection;setDeleting(true)
+  try{
+   const result=await post('/admin/backup/delete',{target:'local',target_id:item.target_id,key:item.object,sha256:item.sha256,bytes:item.bytes,ack:'delete-backup'})
+   if(!result.deleted)throw new Error('删除结果未确认')
+   setDeleteSelection(null);toast(result.history_warning?'归档已删除，本地历史记录更新失败':'本地归档已删除',result.history_warning?'warning':'success')
+   await load();await reload()
+  }catch(e:any){reportError(e.message)}finally{setDeleting(false)}
+ }
  async function verify(){
   if(!file){reportError('请选择一个 .tar.gz 备份归档');return}
   if(file.size>5*1024*1024*1024){reportError('单个归档超过 5 GiB，当前版本不接受');return}
@@ -315,10 +326,11 @@ function Backups({status,reload,reportError,toast}:any){
   </Panel>
   </div>
   <div role="tabpanel" id="backup-panel-history" aria-labelledby="backup-tab-history" hidden={tab!=='history'} className="min-w-0">
-  <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}>
-   <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge><div className="text-xs text-muted">{r.format==='objects'?'对象增量':'归档'}</div></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}<div className="text-xs text-muted">{pretty(r.files)} 个文件</div>{r.format==='objects'&&<div className="text-xs text-muted">上传 {formatBytes(r.uploaded_bytes||0)} · 复用 {formatBytes(r.reused_bytes||0)}</div>}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
+  <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><p className="px-5 pt-3 text-xs text-muted">此处是本地历史记录；云端实际存量与删除操作请到恢复数据页刷新云端列表。</p>
+   <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th><th>操作</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge><div className="text-xs text-muted">{r.format==='objects'?'对象增量':'归档'}</div></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}<div className="text-xs text-muted">{pretty(r.files)} 个文件</div>{r.format==='objects'&&<div className="text-xs text-muted">上传 {formatBytes(r.uploaded_bytes||0)} · 复用 {formatBytes(r.reused_bytes||0)}</div>}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td><td>{r.target==='local'&&target==='local'?<Btn danger disabled={busy||deleting||!backupTargetID||!r.sha256||!r.object} onClick={()=>{setDeleteSelection({...r,target_id:backupTargetID});setDeleteAck(false)}}>删除</Btn>:r.target==='s3'&&target==='s3'?<Btn onClick={()=>setTab('restore')}>云端管理</Btn>:<span className="text-xs text-muted">非当前目标</span>}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
   </Panel>
   </div>
+  {deleteSelection&&<Modal title="删除本地归档" onClose={()=>{if(!deleting)setDeleteSelection(null)}}><div className="space-y-3 text-sm"><p className="break-all">{deleteSelection.object} · {formatBytes(deleteSelection.bytes)}</p><p className="text-rose-700">确认后先核对本地归档大小、SHA-256 和路径，再删除所选文件。此操作不可在分析站撤销；不会删除活动数据仓库。</p><label className="flex gap-2"><input type="checkbox" checked={deleteAck} onChange={e=>setDeleteAck(e.target.checked)}/>确认该备份不再需要。</label><div className="flex justify-end gap-2"><Btn disabled={deleting} onClick={()=>setDeleteSelection(null)}>取消</Btn><Btn danger disabled={deleting||busy||!deleteAck} onClick={removeLocalBackup}>{deleting?'校验并删除中…':'确认删除'}</Btn></div></div></Modal>}
  </div>
 }
 function Settings({status,reload,reportError,toast}:any){

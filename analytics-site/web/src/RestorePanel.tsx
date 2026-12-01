@@ -10,6 +10,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const [uploading,setUploading]=useState(false),[lineage,setLineage]=useState(false),[activation,setActivation]=useState<Obj>({}),[selection,setSelection]=useState<Obj|null>(null)
  const [trustedDate,setTrustedDate]=useState(''),[trustAck,setTrustAck]=useState(false)
  const [restartAccepted,setRestartAccepted]=useState(false),[restartError,setRestartError]=useState('')
+ const [deleteSelection,setDeleteSelection]=useState<Obj|null>(null),[deleteAck,setDeleteAck]=useState(false)
  const [restoreBudget,setRestoreBudget]=useState<{memory_mb:number;threads:number;spill_mb:number}|null>(null)
  const alive=useRef(true)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
@@ -20,8 +21,20 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const available=!restartAccepted&&status?.mode==='mirror'&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!active(job)&&!uploading&&!busy&&ack&&!activation.pending&&!activation.invalid
  async function loadCloud(next=false){
   setBusy(true)
-  try{const v=await api('/backups/cloud'+(next&&marker?'?marker='+encodeURIComponent(marker):''));if(alive.current){setObjects(o=>next?[...o,...v.objects]:v.objects);setMarker(v.next_marker||'')}}
+  try{const v=await api('/backups/cloud'+(next&&marker?'?marker='+encodeURIComponent(marker):''));if(alive.current){setObjects(o=>{const rows=(v.objects||[]).map((item:Obj)=>({...item,target_id:v.target_id}));return next&&o.every(item=>item.target_id===v.target_id)?[...o,...rows]:rows});setMarker(v.next_marker||'')}}
   catch(e:any){reportError(e.message)}finally{if(alive.current)setBusy(false)}
+ }
+ async function removeCloudBackup(){
+  const item=deleteSelection
+  if(!item||!deleteAck||busy||active(job)||uploading)return
+  setBusy(true)
+  try{
+   const result=await post('/admin/backup/delete',{target:'s3',target_id:item.target_id,key:item.key,etag:item.etag,bytes:item.bytes,ack:'delete-backup'})
+   if(!result.deleted)throw new Error('删除结果未确认')
+   setObjects(old=>old.filter(o=>o.key!==item.key||o.target_id!==item.target_id));setDeleteSelection(null)
+   toast(result.history_warning?'云端备份已删除，本地历史记录更新失败，请刷新核对':'所选云端备份已删除',result.history_warning?'warning':'success')
+   await reload()
+  }catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
  async function loadStaged(){
   try{const v=await api('/backups/staged');if(alive.current){setStaged(v.staged||[]);setActivation(v.activation||{})}}catch(e:any){reportError(e.message)}
@@ -126,7 +139,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
          <div className="text-xs text-muted">{o.format==='objects'?'清单大小（非整库）':'归档大小'}</div>
          <div className="mt-1 tabular-nums">{formatBytes(o.bytes)}</div>
         </div>
-        <div className="lg:justify-self-end"><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></div>
+        <div className="lg:justify-self-end flex flex-wrap gap-2"><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn><Btn danger disabled={busy||active(job)||uploading||!o.etag||!o.target_id||!!activation.pending||!!activation.invalid} onClick={()=>{setDeleteSelection(o);setDeleteAck(false)}}>删除</Btn></div>
        </div>
        <details className="text-xs text-muted">
         <summary className="w-fit cursor-pointer">查看完整 OSS / S3 路径</summary>
@@ -161,6 +174,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     {item.prepared&&!activation.enabled?<p role="alert" className="text-xs text-amber-800">当前仓库布局不支持受控恢复。请先核对固定主数据目录及管理卷，不要将挂载指向暂存目录。</p>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
    </div>)}
    {!staged.length&&<p className="text-xs text-muted">暂无完整暂存包；取消或失败的任务不会发布数据。</p>}
+   {deleteSelection&&<Modal title="删除所选云端备份" onClose={()=>{if(!busy)setDeleteSelection(null)}}><div className="space-y-3 text-sm"><p className="break-all">{deleteSelection.key}</p><p>对象修改时间：{deleteSelection.modified||'—'} · {formatBytes(deleteSelection.bytes)}</p><p className="text-rose-700">{deleteSelection.format==='objects'?'只删除本次对象备份的发布清单，保留共享底层对象；该恢复点不再可用，不保证释放底层存储空间。':'删除该 tar.gz 归档，该恢复点不再可用。'} 不会删除主仓库、暂存恢复目录或其他备份。</p><label className="flex gap-2"><input type="checkbox" checked={deleteAck} onChange={e=>setDeleteAck(e.target.checked)}/>确认该恢复点不再需要，且已保留必要备份。</label><div className="flex justify-end gap-2"><Btn disabled={busy} onClick={()=>setDeleteSelection(null)}>取消</Btn><Btn danger disabled={busy||!deleteAck||active(job)||uploading} onClick={removeCloudBackup}>{busy?'删除中…':'确认删除'}</Btn></div></div></Modal>}
    {selection&&<Modal title="确认恢复到主目录" onClose={()=>{if(!busy)setSelection(null)}}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照替换固定主数据目录，恢复水位 {timestamp(selection.data_as_of)}。原仓库数据不参与合并，旧仓库独立归档；恢复水位之后由目标 PG 重新追平。</p><p className="text-xs text-muted">{activation.restart_available?'确认后安排恢复并请求安全重启分析站；若重启未确认，可在本页重试。':'确认后安排恢复，请正常重启分析站以发布主目录。'} 只影响分析站，已切流的对客接口短暂中断，不会重启 New API 或 PG。</p><div className="flex justify-end gap-2"><Btn disabled={busy} onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>{busy?'正在提交…':activation.restart_available?'确认恢复并重启':'确认恢复'}</Btn></div></div></Modal>}
   </div>
  </Panel>

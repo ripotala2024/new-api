@@ -23,7 +23,7 @@ export const backupTaskErrors: Record<string, string> = {
 
 const operations: Record<string, string> = {
   backup_task: '后台备份', backup: '同步接口备份', backup_verify: '归档校验',
-  backup_restore: '恢复操作', pg_maintenance: 'PG 维护',
+  backup_restore: '恢复操作', backup_delete: '删除备份', pg_maintenance: 'PG 维护',
 }
 const phases: Record<string, string> = {
   preparing: '扫描快照文件', hashing: '计算本地文件摘要', checking_objects: '检查 OSS 对象',
