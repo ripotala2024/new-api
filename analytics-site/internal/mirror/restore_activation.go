@@ -19,11 +19,13 @@ type dataActivation struct {
  Active string `json:"active"`
  Previous string `json:"previous"`
  RequestedAt int64 `json:"requested_at"`
+ ExpectedSnapshot string `json:"expected_snapshot,omitempty"`
 }
 type dataActivationStatus struct{
  Enabled bool `json:"enabled"`
  RunningRoot string `json:"running_root"`
  NextRoot string `json:"next_root"`
+ SelectedRoot string `json:"selected_root,omitempty"`
  PreviousRoot string `json:"previous_root,omitempty"`
  Pending bool `json:"pending"`
  Invalid bool `json:"invalid"`
@@ -47,7 +49,7 @@ func readDataActivation(base string)(dataActivation,bool,error){
  raw,e:=readSmallBackupFile(filepath.Join(base,activationFile),64*1024)
  if errors.Is(e,os.ErrNotExist){return a,false,nil}
  if e!=nil{return a,false,e}
- if json.Unmarshal(raw,&a)!=nil||a.Version!=1||a.RequestedAt<=0||a.Active==a.Previous{return a,false,errors.New("invalid data activation record")}
+ if json.Unmarshal(raw,&a)!=nil||a.Version!=1||a.RequestedAt<=0||a.Active==a.Previous||(a.ExpectedSnapshot!=""&&!validBackupSnapshotID(a.ExpectedSnapshot)){return a,false,errors.New("invalid data activation record")}
  if _,e=managedRootPath(base,a.Active,false);e!=nil{return a,false,e}
  if _,e=managedRootPath(base,a.Previous,false);e!=nil{return a,false,e}
  return a,true,nil
@@ -57,7 +59,7 @@ func readDataActivation(base string)(dataActivation,bool,error){
 // Keep the selected root's existing lock as well, so maintenance tools cannot
 // acquire the directory while it is active. Never fall back silently if the
 // selected root is missing.
-func openManagedDataRoot(configured,control string)(root,base string,unlock func(),err error){
+func openManagedDataRoot(configured,control string,source Source)(root,base string,unlock func(),err error){
  root,err=filepath.Abs(configured);if err!=nil{return}
  if control==""||control=="off"{
   if err=os.MkdirAll(root,0700);err!=nil{return}
@@ -68,26 +70,18 @@ func openManagedDataRoot(configured,control string)(root,base string,unlock func
  base,err=filepath.EvalSymlinks(base);if err!=nil{return}
  baseUnlock,e:=lockRoot(base);if e!=nil{err=e;return}
  ok:=false
- defer func(){if !ok{baseUnlock()}}()
- a,found,e:=readDataActivation(base);if e!=nil{err=e;return}
- if found{
-  root,err=managedRootPath(base,a.Active,true);if err!=nil{return}
-  // A selected restored directory must never be initialized as a new empty
-  // warehouse merely because CURRENT or source metadata was lost.
-  if strings.HasPrefix(a.Active,".restore-staging"+string(filepath.Separator)){
-   current,e:=readBootstrapText(filepath.Join(root,"CURRENT"));if e!=nil||!validBackupSnapshotID(current){err=errors.New("selected restore CURRENT missing or invalid; roll back activation");return}
-   for _,name:=range []string{"MODE","SOURCE_IDENTITY"}{st,e:=os.Stat(filepath.Join(root,name));if e!=nil||!st.Mode().IsRegular(){err=errors.New("selected restore metadata missing; roll back activation");return}}
-  }
- }else{
-  rel,e:=filepath.Rel(base,root);if e!=nil{err=e;return}
-  root,err=managedRootPath(base,rel,false);if err!=nil{return}
-  if err=os.MkdirAll(root,0700);err!=nil{return}
-  root,err=managedRootPath(base,rel,true);if err!=nil{return}
- }
- if root==base{unlock=baseUnlock}else{
-  rootUnlock,e:=lockRoot(root);if e!=nil{err=e;return}
-  unlock=func(){rootUnlock();baseUnlock()}
- }
+ var rootUnlock func()
+ defer func(){if !ok{if rootUnlock!=nil{rootUnlock()};baseUnlock()}}()
+ target,e:=filepath.Rel(base,root);if e!=nil{err=e;return}
+ root,err=managedRootPath(base,target,false);if err!=nil{return}
+ if !validPromotionTarget(target){err=errors.New("configured data root cannot be a restore staging or archive directory");return}
+ if err=os.MkdirAll(root,0700);err!=nil{return}
+ root,err=managedRootPath(base,target,true);if err!=nil{return}
+ if root!=base{rootUnlock,e=lockRoot(root);if e!=nil{err=e;return}}
+ // The control lock and the fixed data-root lock remain held through the
+ // entire offline promotion and the following service lifetime.
+ if err=promoteSelectedDataRoot(base,target,source);err!=nil{return}
+ unlock=func(){if rootUnlock!=nil{rootUnlock()};baseUnlock()}
  ok=true
  return
 }
@@ -98,9 +92,10 @@ func(s *Server) activationStatus()dataActivationStatus{
  a,found,e:=readDataActivation(base)
  if e!=nil{out.Invalid=true;return out}
  if !found{return out}
- out.NextRoot,_=managedRootPath(base,a.Active,false)
+ selected,_:=managedRootPath(base,a.Active,false)
  out.PreviousRoot,_=managedRootPath(base,a.Previous,false)
- out.Pending=out.NextRoot!=out.RunningRoot
+ out.Pending=selected!=out.RunningRoot
+ if out.Pending{out.SelectedRoot=selected}
  return out
 }
 func(s *Server) activationBlocked()bool{
@@ -149,7 +144,7 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
  if e!=nil||validatePreparedActivation(root,identity,body.Snapshot)!=nil||validateSourceSite(root,s.opt.Source.LocalSite)!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  active,e:=filepath.Rel(base,root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  previous,e:=filepath.Rel(base,s.store.Root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
- e=writeDataActivation(base,active,previous)
+ e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:active,Previous:previous,RequestedAt:time.Now().Unix(),ExpectedSnapshot:body.Snapshot})
  // A durability error can occur after rename; block writers if the on-disk
  // record nevertheless changed. Never advertise a successful write on error.
  state:=s.activationStatus()
@@ -171,16 +166,18 @@ func activationRollbackCLI(args []string,out io.Writer)error{
  base,e:=filepath.Abs(*control);if e!=nil{return e}
  base,e=filepath.EvalSymlinks(base);if e!=nil{return e}
  unlock,e:=lockRoot(base);if e!=nil{return e};defer unlock()
+ if _,pending,e:=readRootPromotion(base);e!=nil||pending{return errors.New("finish interrupted restore promotion before scheduling rollback")}
  a,found,e:=readDataActivation(base);if e!=nil{return e};if !found{return errors.New("no managed activation to roll back")}
  prev,e:=managedRootPath(base,a.Previous,true);if e!=nil{return e}
  if prev!=base{u,e:=lockRoot(prev);if e!=nil{return e};defer u()}
  source:=bootstrapSource();if e=source.Validate();e!=nil{return e}
  identity,e:=source.Identity();if e!=nil{return e}
- if e=validateActivationRoot(prev,identity,true);e!=nil{return e}
+ if e=validateActivationRoot(prev,identity,false);e!=nil{return e}
  if e=validateSourceSite(prev,source.LocalSite);e!=nil{return e}
  // Permit rollback even if the selected new directory is missing. Only
  // the destination must exist; its full snapshot is verified on startup.
- next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix()}
+ current,e:=readBootstrapText(filepath.Join(prev,"CURRENT"));if e!=nil{return e}
+ next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix(),ExpectedSnapshot:current}
  if e=durableJSON(filepath.Join(base,activationFile),next);e!=nil{return e}
  return json.NewEncoder(out).Encode(next)
 }
