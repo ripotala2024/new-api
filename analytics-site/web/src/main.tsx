@@ -151,6 +151,14 @@ function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;
 const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['consistency','数据一致性'],['history','同步记录']] as const
 const syncKinds=['common','login','drawing','task'] as const
 function ResourcesPage({status}:any){
+ const [restart,setRestart]=useState<Obj|null>(null)
+ useEffect(()=>{
+  const controller=new AbortController()
+  let pending=false
+  const refresh=async()=>{if(pending)return;pending=true;try{const data=await api('/admin/resources/restart',{signal:controller.signal});if(!controller.signal.aborted)setRestart(data)}catch{if(!controller.signal.aborted)setRestart({known:false,unavailable:'K3S_POD_STATUS_UNAVAILABLE'})}finally{pending=false}}
+  void refresh();const timer=window.setInterval(refresh,15000)
+  return()=>{controller.abort();window.clearInterval(timer)}
+ },[])
  return <div className="space-y-4" data-testid="resources-page">
    <Panel title="容器实际 I/O（按块设备）">
     <div className="p-4"><dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">{[
@@ -161,7 +169,7 @@ function ResourcesPage({status}:any){
      <p className="mt-2 text-xs text-muted">按 cgroup 设备统计整个容器 I/O，设备映射和硬限速需现场验证。</p>
     </div>
    </Panel>
-   <Panel title="资源与缓存"><ResourceDiagnostics status={status}/></Panel>
+   <Panel title="资源与缓存"><ResourceDiagnostics status={status} restart={restart}/></Panel>
   </div>
 }
 function Ops({status,reload,reportError,toast}:any){

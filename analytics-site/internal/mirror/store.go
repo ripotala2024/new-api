@@ -47,6 +47,7 @@ type Store struct{
  // Reserved read-only customer lane. Assigned once before the service starts.
  reservedMemoryMB int
  reservedSpillMB int
+ resourceManaged bool // immutable after managed service startup
 	mu sync.RWMutex
 	active Manifest
 	versions map[string]Manifest
@@ -166,8 +167,10 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
   defer func(){if err!=nil&&ctx.Err()!=nil{err=ctx.Err()}}()
  }
  reportQueryPhase(ctx,"engine",0,0)
+ b:=s.Budget()
+ if s.resourceManaged{b,err=managedReadBudget(b,resourceSample());if err!=nil{return err}}
  start:=s.startEngineJob("read")
- b:=s.Budget();s.setActiveBudget(b)
+ s.setActiveBudget(b)
  var db *sql.DB
  defer func(){s.finishEngineJob(ctx,db,start,err)}()
  db,err=s.dbBudget(ctx,b);if err!=nil{return err}
@@ -236,6 +239,13 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
  gateStarted:=time.Now()
 	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
  recordBulkDuration(opt.Timing,"gate",gateStarted)
+ if s.resourceManaged{
+  sample:=resourceSample()
+  if memoryPressureLevel(sample)>=4{return s.Current(),warmResourceError("RESOURCE_MEMORY_PRESSURE")}
+  // Routine sync uses the adaptive read/write budget. Explicit bulk/repair
+  // options retain their validated budget and fail safely at the gate.
+  if len(options)==0{opt.Budget,err=managedReadBudget(opt.Budget,sample);if err!=nil{return s.Current(),err}}
+ }
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)
 	var db *sql.DB

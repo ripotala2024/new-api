@@ -195,7 +195,9 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 	for _,k:=range append(append([]string{},kinds...),"channels","users"){if !inv[k]{return s.Store.Current(),errors.New("single PG source missing required relation or SELECT grant: "+k)}}
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
 	batches:=map[string][]Row{};cutoff:=now().Unix()-2;asOf:=cutoff;total:=0
-	batchSize:=catchupBatch(old.DataAsOf,cutoff)
+ level:=0
+ if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,warmResourceError("RESOURCE_MEMORY_PRESSURE")}}
+	batchSize:=adaptiveSyncBatch(catchupBatch(old.DataAsOf,cutoff),level)
 	for _,kind:=range kinds{
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
@@ -219,7 +221,7 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
 			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
-			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
+			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,adaptiveSyncBatch(repairBatch,level));if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
   }

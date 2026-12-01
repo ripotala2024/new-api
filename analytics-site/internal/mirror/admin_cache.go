@@ -73,6 +73,11 @@ func(s *Server) waitAdminMaintenance(ctx context.Context)error{
  }
 }
 type warmTarget struct{q Query;shape string}
+func warmTargetLabel(t warmTarget)string{
+ start,end:=day(t.q.Start),day(t.q.End-1)
+ if start!=end{start+="~"+end}
+ return start+" · "+t.shape
+}
 func historicalDayQueries(m Manifest)[]Query{return historicalDayQueriesLimit(m,60)}
 func historicalDayQueriesLimit(m Manifest,limit int)[]Query{
  out:=[]Query{}
@@ -92,10 +97,14 @@ func warmTargetsLimit(m Manifest,daily bool,limit int)[]warmTarget{
  qs:=historicalDayQueriesLimit(m,limit)
  if !daily{
   qs=nil
-  for _,preset:=range warmPresets{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
+  // 30d/60d rolling windows remain available on demand or manual warm.
+  for _,preset:=range []string{"today","yesterday","7d"}{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
  }
- for _,q:=range qs{for _,shape:=range []string{overviewHistoryShape,bundleWarmShape}{out=append(out,warmTarget{q,shape})}}
- if !daily&&len(qs)>0{out=append(out,warmTarget{qs[0],recentRateShape})}
+ for i,q:=range qs{
+  out=append(out,warmTarget{q,overviewHistoryShape})
+  if !daily&&i==0{out=append(out,warmTarget{q,recentRateShape})}
+  out=append(out,warmTarget{q,bundleWarmShape})
+ }
  return out
 }
 // Index single-day warm fingerprints once per scan, not once per target.
@@ -112,31 +121,32 @@ func indexedWarmQuery(m Manifest,t warmTarget,idx map[string][]snapshot.File)Que
  if idx!=nil&&t.shape!=recentRateShape&&t.q.End-t.q.Start==86400&&day(t.q.Start)==day(t.q.End-1){m.Files=idx[day(t.q.Start)]}
  return adminCacheQuery(m,t.q,t.shape)
 }
-func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,cursor *int){
- if len(targets)==0||!s.canAutoWarm(m){return}
+func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,cursor *int)bool{
+ if len(targets)==0||!s.canAutoWarm(m){return false}
  lookup,cancel:=context.WithTimeout(ctx,2*time.Second)
  pipe:=s.cache.client.Pipeline()
  commands:=make([]func()int64,len(targets))
  keys:=make([]string,len(targets));idx:=warmDayManifestIndex(m)
  for i,t:=range targets{keys[i]=s.cache.key(indexedWarmQuery(m,t,idx),t.shape);cmd:=pipe.Exists(lookup,keys[i]);commands[i]=cmd.Val}
- _,e:=pipe.Exec(lookup);cancel();if e!=nil{s.warmControl.recordAuto("failed","", "REDIS_CACHE_WRITE_FAILED");return}
+ _,e:=pipe.Exec(lookup);cancel();if e!=nil{s.warmControl.recordAuto("failed","", "REDIS_CACHE_WRITE_FAILED");return false}
  for step:=0;step<len(targets);step++{
   i:=(*cursor+step)%len(targets)
-  if commands[i]()>0||s.warmControl.autoCooling(keys[i]){continue}
+  if commands[i]()>0||s.warmControl.autoCooling(keys[i])||s.warmGuard.targetCooling(time.Now(),warmTargetLabel(targets[i])){continue}
   *cursor=(i+1)%len(targets)
   t:=targets[i]
   job,cancel:=context.WithTimeout(ctx,5*time.Minute)
   finish,ok:=s.jobs.beginWarm(job,cancel)
-  if !ok{cancel();return}
-  label:=day(t.q.Start)+" · "+t.shape
+  if !ok{cancel();return false}
+  label:=warmTargetLabel(t)
   s.warmControl.recordAuto("running",label,"")
   if s.canAutoWarm(m){
    e:=s.fillWarmTarget(job,m,t)
    if e==nil{s.warmControl.autoResult(keys[i],label,nil)}else if errors.Is(job.Err(),context.Canceled){s.warmControl.recordAuto("waiting",label,"WARM_PREEMPTED")}else{s.warmControl.autoResult(keys[i],label,e)}
   }else{s.warmControl.recordAuto("waiting",label,"WARM_DEFERRED")}
   finish();cancel()
-  return
+  return true
  }
+ return false
 }
 func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
  days:=allHistoricalDayQueries(m)
