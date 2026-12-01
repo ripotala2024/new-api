@@ -1,0 +1,24 @@
+# 可选，不能原样应用。仅使用经核验的内网 HTTPS 域名与现有 IngressClass。
+# 入口须另行配置 VPN/管理网段访问控制；TLS 只负责加密，不提供访问控制。
+# 使用独立域名，不能代理 New API 的既有路径，也不要使用子路径前缀。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: analytics-site-private
+  namespace: newapi-master
+spec:
+  ingressClassName: replace-with-private-ingress-class
+  tls:
+  - hosts: [analytics.example.invalid]
+    secretName: replace-with-analytics-tls
+  rules:
+  - host: analytics.example.invalid
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: analytics-site
+            port:
+              name: http

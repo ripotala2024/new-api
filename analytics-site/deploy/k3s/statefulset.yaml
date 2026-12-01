@@ -1,0 +1,141 @@
+# K3s hostPath deployment; edit example values before pasting into Kuboard.
+# Use the existing New API namespace and the actual published analytics image.
+# The selected node must have the dedicated host directory (UID/GID 65532:65532,
+# mode 0700). Never replace an existing PVC StatefulSet with this manifest.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: analytics-site # render:name
+  namespace: newapi-master # render:namespace
+spec:
+  serviceName: analytics-site-headless # render:headless
+  replicas: 1 # 单写者；禁止 HPA 或在旧实例仍存活时强制重建。
+  updateStrategy: {type: RollingUpdate}
+  selector:
+    matchLabels:
+      app: analytics-site # render:name
+  template:
+    metadata:
+      labels:
+        app: analytics-site # render:name
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: analytics-site-config-access # render:config-access
+      enableServiceLinks: false
+      # 私有镜像仓库：按需在本 namespace 预建 pull Secret 后引用。
+      # imagePullSecrets: [{name: analytics-registry}]
+      nodeSelector:
+        kubernetes.io/hostname: "replace-with-node-hostname" # render:node
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: analytics
+        image: "registry.example.invalid/new-api/analytics-site:replace-me" # render:image
+        args: ["serve"]
+        ports:
+        - name: http
+          containerPort: 3004 # render:port
+        envFrom:
+        - configMapRef:
+            name: analytics-site-config # render:config
+        env:
+        - name: ANALYTICS_KUBE_CONFIGMAP
+          value: analytics-site-config # render:config
+        - name: ANALYTICS_KUBE_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        - name: ANALYTICS_KUBE_POD
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        - name: ANALYTICS_KUBE_POD_UID
+          valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+        - name: ANALYTICS_LISTEN
+          value: ":3004" # render:listen
+        - name: ANALYTICS_MIRROR_PG_DSN
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_MIRROR_PG_DSN
+        - name: ANALYTICS_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_REDIS_URL
+        - name: ANALYTICS_REDIS_NAMESPACE
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_REDIS_NAMESPACE
+        - name: ANALYTICS_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_ADMIN_PASSWORD
+        - name: ANALYTICS_CONFIG_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_CONFIG_MASTER_KEY
+        - name: ANALYTICS_BACKUP_S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_BACKUP_S3_ACCESS_KEY
+              optional: true
+        - name: ANALYTICS_BACKUP_S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_BACKUP_S3_SECRET_KEY
+              optional: true
+        - name: ANALYTICS_BACKUP_S3_SESSION_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_BACKUP_S3_SESSION_TOKEN
+              optional: true
+        - name: ANALYTICS_EMBED_SKEY_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: analytics-site-mirror # render:secret
+              key: ANALYTICS_EMBED_SKEY_SECRET
+              optional: true
+        resources:
+          requests: {cpu: "200m", memory: "1Gi", ephemeral-storage: "128Mi"}
+          limits: {cpu: "1", memory: "1Gi", ephemeral-storage: "512Mi"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+        - {name: analytics-kube, mountPath: /var/run/analytics-kube, readOnly: true}
+        startupProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 5
+          failureThreshold: 60
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 15
+        readinessProbe:
+          # 空仓库可先通过 Pod port-forward 检查，不通过 Service 对外接流。
+          httpGet: {path: /readyz, port: http}
+          periodSeconds: 10
+      volumes:
+      - name: data
+        hostPath:
+          path: "/data/analytics-site" # render:host-path
+          type: Directory
+      - name: tmp
+        emptyDir: {sizeLimit: 128Mi}
+      - name: analytics-kube
+        projected:
+          defaultMode: 0444
+          sources:
+          - serviceAccountToken: {path: token, expirationSeconds: 3600}
+          - configMap:
+              name: kube-root-ca.crt
+              items: [{key: ca.crt, path: ca.crt}]

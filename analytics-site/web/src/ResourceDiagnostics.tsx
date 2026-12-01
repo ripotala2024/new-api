@@ -1,0 +1,60 @@
+import React from 'react'
+
+type Obj=Record<string,any>
+const known=(v:any)=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v))&&Number(v)>=0
+const integer=(v:any)=>known(v)?Number(v).toLocaleString('zh-CN',{maximumFractionDigits:0}):'—'
+export function formatBytes(value:any,unlimited=false){
+ if(value==='max')return unlimited?'不限':'—'
+ if(!known(value))return '—'
+ let n=Number(value),i=0
+ const units=['B','KiB','MiB','GiB','TiB','PiB']
+ while(n>=1024&&i<units.length-1){n/=1024;i++}
+ return n.toLocaleString('zh-CN',{maximumFractionDigits:i?2:0})+' '+units[i]
+}
+export function formatCPUQuota(raw:any){
+ if(typeof raw!=='string'||!raw)return '未观测'
+ const [quota,period]=raw.trim().split(/\s+/)
+ if(quota==='max')return '不限'
+ if(!known(quota)||!known(period)||Number(period)<=0)return '未观测'
+ return (Number(quota)/Number(period)).toLocaleString('zh-CN',{maximumFractionDigits:2})+' vCPU'
+}
+function time(v:any){return Number(v)>0?new Date(Number(v)*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'}
+function ratio(h:any,m:any){if(!known(h)||!known(m)||Number(h)+Number(m)===0)return '—';return (100*Number(h)/(Number(h)+Number(m))).toFixed(1)+'%'}
+function latency(v:any){return known(v)?Number(v).toLocaleString('zh-CN')+' ms':'—'}
+function uptime(v:any){if(!known(v))return '—';const n=Number(v);return Math.floor(n/86400)+' 天 '+Math.floor(n%86400/3600)+' 小时 '+Math.floor(n%3600/60)+' 分'}
+function FieldGrid({items}:{items:[string,React.ReactNode][]}){
+ return <dl className="grid grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-3 xl:grid-cols-4">{items.map(([label,value])=><div key={label} className="min-w-0"><dt className="text-xs leading-5 text-muted">{label}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value??'—'}</dd></div>)}</dl>
+}
+function Section({title,description,extra,children,testid}:{title:string;description:string;extra?:React.ReactNode;children:React.ReactNode;testid?:string}){
+ return <section className="space-y-4 border-b border-line px-5 py-5 last:border-b-0" data-testid={testid}><header className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="text-sm font-semibold text-ink">{title}</h4><p className="mt-1 text-xs leading-5 text-muted">{description}</p></div>{extra}</header>{children}</section>
+}
+function MemoryBar({used,limit,label}:{used:any;limit:any;label:string}){
+ if(!known(used)||!known(limit)||Number(limit)<=0)return null
+ const pct=100*Number(used)/Number(limit)
+ return <div className="space-y-2"><div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted"><span>{label}</span><span className="font-medium tabular-nums text-ink">{formatBytes(used)} / {formatBytes(limit)} · {pct.toFixed(1)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100,pct)} aria-valuetext={pct.toFixed(1)+'%'}><div style={{width:Math.min(100,pct)+'%'}} className={'h-full rounded-full '+(pct>=90?'bg-rose-500':pct>=75?'bg-amber-500':'bg-teal-600')}/></div></div>
+}
+export default function ResourceDiagnostics({status}:{status:Obj}){
+ const d=status.duckdb||{},r=status.redis||{},c=status.cache||{},storage=status.storage||{}
+ const memLimit=d.sample_budget?.memory_mb?Number(d.sample_budget.memory_mb)*1000000:known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
+ const lastSample=d.sampled_at?time(d.sampled_at):'尚未采样'
+ const redisSample=r.sampled_at?time(r.sampled_at):'尚未采样'
+ const running=d.active_job==='read'?'查询 / 读取':d.active_job==='write'?'写入 / 预聚合':d.busy?'快照维护':'空闲'
+ const redisState=status.redis_ok===true?'连接正常':status.redis_ok===false?'连接异常':'待检查'
+ return <div data-testid="resource-diagnostics">
+  <Section title="Analytics Site · Go 进程" description="应用自身运行时内存及缓存统计；不包含独立 Redis 实例的内存。">
+   <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
+  </Section>
+  <Section title="DuckDB · 分析引擎" description="嵌入式引擎，查询与写入串行执行；内存为最近一次任务结束前的缓冲管理器采样，不是实时 RSS 或实际峰值。" extra={<span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">{d.version||'版本待采样'} · {running}</span>} testid="duckdb-diagnostics">
+   <MemoryBar used={d.buffer_memory_bytes} limit={memLimit} label="最近缓冲内存 / 该任务预算"/>
+   <FieldGrid items={[['日常配置内存预算',known(d.memory_limit_mb)?d.memory_limit_mb+' MB':'—'],['最近缓冲内存',formatBytes(d.buffer_memory_bytes)],['采样最大缓冲内存',formatBytes(d.observed_peak_bytes)],['最近临时磁盘占用',formatBytes(d.temporary_storage_bytes)],['临时磁盘上限',known(d.spill_limit_mb)?d.spill_limit_mb+' MB':'—'],['执行线程',integer(d.threads)],['等待任务',integer(d.waiting)],['运行状态',running],['当前任务内存预算',d.active_budget?.memory_mb?d.active_budget.memory_mb+' MB':'—'],['当前任务线程',d.active_budget?.threads?integer(d.active_budget.threads):'—'],['读取任务（累计）',integer(d.read_jobs)],['写入任务（累计）',integer(d.write_jobs)],['失败任务（累计）',integer(d.failed_jobs)],['最近任务耗时',d.last_finished?latency(d.last_job_ms):'—'],['明细 Parquet 文件',integer(d.fact_files)],['物理明细行（含版本）',integer(d.fact_physical_rows)],['排行状态文件 / 行',integer(d.rank_state_files)+' / '+integer(d.rank_state_rows)],['总览状态文件 / 行',integer(d.overview_state_files)+' / '+integer(d.overview_state_rows)],['最近排行输入估算',integer(d.last_rank?.input_estimate)],['历史分桶复用数',integer(d.last_rank?.reused_stage_chunks)],['历史分桶复用字节',formatBytes(d.last_rank?.reused_stage_bytes)],['历史聚合复用桶',integer(d.last_rank?.reused_prefix_buckets)],['请求增量计算桶',integer(d.last_rank?.delta_buckets)],['增量回退桶',integer(d.last_rank?.delta_fallbacks)],['最近排行处理桶数',d.last_rank?integer(d.last_rank.completed)+' / '+integer(d.last_rank.buckets+d.last_rank.split_retries):'—'],['排行临时分桶文件',formatBytes(d.last_rank?.staged_bytes)],['最近排行分桶 / 聚合',d.last_rank?latency(d.last_rank.stage_ms)+' / '+latency(d.last_rank.aggregate_ms):'—'],['活跃快照大小',storage.active_size_known?formatBytes(storage.active_bytes):'—']]}/>
+   <p className="text-xs leading-5 text-muted">最近采样：{lastSample}。{d.sample_attempt_at&&!d.sample_ok?'最近采样未成功；保留上次观测值。':''}任务结束后连接关闭；采样最大值仅为本进程已观测样本最大值。物理行数不等于去重后的日志总数。</p>
+  </Section>
+  <Section title="Redis · 独立缓存服务" description="实例内存、连接与命中统计来自 Redis INFO；共享 Redis 时包含其他应用及数据库的活动。" extra={<span className={'rounded-full px-3 py-1 text-xs font-medium '+(status.redis_ok===true?'bg-emerald-50 text-emerald-700':status.redis_ok===false?'bg-rose-50 text-rose-700':'bg-slate-100 text-slate-600')}>{redisState}{r.version?' · '+r.version:''}</span>} testid="redis-diagnostics">
+   {r.info_ok===false&&<p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">INFO 暂不可用或权限不足；{r.sampled_at?'下面保留上一次成功采样，不代表当前值。':'未获得的指标显示为 —。'}连接可用性仍以 PING 为准。</p>}
+   <MemoryBar used={r.used_memory_bytes} limit={r.maxmemory_bytes} label="Redis 已分配内存 / maxmemory"/>
+   <FieldGrid items={[['已分配内存',formatBytes(r.used_memory_bytes)],['进程 RSS',formatBytes(r.rss_bytes)],['内存峰值',formatBytes(r.peak_bytes)],['maxmemory',r.maxmemory_bytes===0?'不限':formatBytes(r.maxmemory_bytes)],['淘汰策略',r.eviction_policy||'—'],['连接客户端',integer(r.connected_clients)],['阻塞客户端',integer(r.blocked_clients)],['操作数 / 秒',integer(r.ops_per_sec)],['实例命中率',ratio(r.keyspace_hits,r.keyspace_misses)],['淘汰 Key（累计）',integer(r.evicted_keys)],['过期 Key（累计）',integer(r.expired_keys)],['运行时间',uptime(r.uptime_seconds)],['当前 DB（逻辑库）',known(r.db)?'DB '+r.db:'—'],['当前 DB Key 数',integer(r.db_keys)],['其中有过期时间',integer(r.db_expires)],['INFO 采样时间',redisSample]]}/>
+   <div className="border-t border-line pt-4"><h5 className="mb-3 text-xs font-semibold text-ink">Analytics Site 专属缓存与连接池</h5><FieldGrid items={[['应用缓存命中率',ratio(c.hits,c.misses)],['命中 / 未命中',integer(c.hits)+' / '+integer(c.misses)],['缓存异常（累计）',integer(c.failures)],['结果缓存 TTL',known(r.result_ttl_seconds)?r.result_ttl_seconds/60+' 分钟':'—'],['连接池总连接 / 上限',integer(r.pool_total)+' / '+integer(r.pool_limit)],['空闲连接',integer(r.pool_idle)],['连接池等待超时',integer(r.pool_timeouts)]]}/></div>
+   <p className="text-xs leading-5 text-muted">INFO 最多每 10 秒采样一次，不扫描 Key、不修改 Redis 配置。当前 DB Key 数不是 analytics-site 命名空间独占数量。应用计数随 analytics-site 重启归零，实例计数遵循 Redis 自身生命周期。</p>
+  </Section>
+ </div>
+}
