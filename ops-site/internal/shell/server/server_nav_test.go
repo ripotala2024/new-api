@@ -77,14 +77,16 @@ func TestAppRouteServesEmbeddedSPA(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "id=\"root\"")
 }
 
-// TestSharedTailwindServesErrmonStyles 验证报错监控迁移到共享路径后，列表、详情和抽屉的样式仍可加载。
-func TestSharedTailwindServesErrmonStyles(t *testing.T) {
+// TestSharedTailwindServesLegacyComponentStyles 验证旧页面共享样式层仍提供未迁移页面在用的
+// 公共组件样式：日志归集、令牌归集的详情抽屉，数据源设置等页面的弹窗。
+// 报错监控等已迁移为 SPA 原生页，其页面样式已从共享层移除。
+func TestSharedTailwindServesLegacyComponentStyles(t *testing.T) {
 	srv := newTestServer(nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/tailwind.css", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Header().Get("Content-Type"), "text/css")
-	for _, selector := range []string{".em-card", ".em-tabbar", ".ops-drawer", ".ops-detail-"} {
+	for _, selector := range []string{".ops-drawer", ".ops-detail-", ".ops-modal"} {
 		assert.Contains(t, rec.Body.String(), selector)
 	}
 }

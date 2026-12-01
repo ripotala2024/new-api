@@ -4,9 +4,6 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path"
 	"strings"
 	"testing"
 
@@ -20,7 +17,7 @@ import (
 
 // muxRouter 复刻外壳 server.muxRouter 的前缀拼接（method+" "+prefix+pattern），
 // 用真 ServeMux 验证 Mount 出来的路由能被真实请求命中——handler 直调的单测
-// 覆盖不到路由模式写错、静态资源前缀不匹配这类问题。
+// 覆盖不到路由模式写错、前缀不匹配这类问题。
 type muxRouter struct {
 	mux    *http.ServeMux
 	prefix string
@@ -52,55 +49,25 @@ func mountWithDB(t *testing.T) *http.ServeMux {
 	return mux
 }
 
-// TestMountServesIndexPage 功能页根路径必须返回内嵌 HTML。
-func TestMountServesIndexPage(t *testing.T) {
+// TestMountRedirectsPageToApp 页面已迁移为 SPA 原生页（web/src/features/latmon）：
+// 旧地址（书签）与钉钉延迟告警的「查看详情」链接（poll_job.go 拼的 /f/latmon/?event=<id>）
+// 必须落到外壳中的同一页面，event 参数随 hash 带过去，由页面打开该事件的样本抽屉。
+func TestMountRedirectsPageToApp(t *testing.T) {
 	mux := mountWithDB(t)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/latmon/", nil))
-	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, rec.Body.String(), "延迟预警")
-	assert.Contains(t, rec.Header().Get("Content-Type"), "text/html")
-}
-
-// TestHTMLReferencesServableAssets HTML 里引用的每个本功能静态资源都必须真能取到。
-//
-// 这道守卫针对 StripPrefix 前缀与 HTML 里硬编码路径不一致的问题：
-// 一旦写歪，整页 JS 静默 404，Go 侧其他测试全绿但页面完全不能用。
-func TestHTMLReferencesServableAssets(t *testing.T) {
-	mux := mountWithDB(t)
-	refs := extractLocalRefs(string(indexHTML))
-	require.NotEmpty(t, refs, "index.html 应至少引用一个本功能静态资源")
-	for _, ref := range refs {
-		t.Run(path.Base(ref), func(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"/f/latmon/", "/app/#%2Ff%2Flatmon%2F"},
+		{"/f/latmon/?event=12", "/app/#%2Ff%2Flatmon%2F%3Fevent=12"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ref, nil))
-			assert.Equal(t, http.StatusOK, rec.Code, "%s 必须可取到", ref)
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			require.Equal(t, http.StatusFound, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get("Location"))
 		})
 	}
-}
-
-// extractLocalRefs 提取 HTML 中 src=/href= 指向本功能 /f/latmon/ui/ 的资源路径。
-func extractLocalRefs(html string) []string {
-	const prefix = `/f/latmon/ui/`
-	refs := make([]string, 0, 3)
-	for _, attr := range []string{`src="`, `href="`} {
-		for rest := html; ; {
-			i := strings.Index(rest, attr)
-			if i < 0 {
-				break
-			}
-			rest = rest[i+len(attr):]
-			j := strings.IndexByte(rest, '"')
-			if j < 0 {
-				break
-			}
-			if v := rest[:j]; strings.HasPrefix(v, prefix) {
-				refs = append(refs, v)
-			}
-			rest = rest[j:]
-		}
-	}
-	return refs
 }
 
 // TestAPIRoutesAreReachable 每个 API 路由都能被真实请求命中并返回 200。
@@ -172,12 +139,20 @@ func TestConfigRoundTripViaAPI(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-// TestMountDegradesWithoutLocalDB 本地库不可用时页面返回 503 而非 panic。
+// TestMountDegradesWithoutLocalDB 本地库不可用时不 panic：旧地址照常进外壳，
+// 接口回 503 与可读原因，由页面展示错误（而不是拿到外壳 HTML 报「不是 JSON」）。
 func TestMountDegradesWithoutLocalDB(t *testing.T) {
 	mux, _ := mountForTest(t, shell.Deps{LocalDB: func(string) *sql.DB { return nil }})
+
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/latmon/", nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Equal(t, "/app/#%2Ff%2Flatmon%2F", rec.Header().Get("Location"))
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/latmon/api/config", nil))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), "latmon local db unavailable")
 }
 
 // TestMountWithoutStationsHasNoJobs 无站点注册表时不注册判定任务，
@@ -244,110 +219,4 @@ func TestOnlyMainStationsListed(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, "main1")
 	assert.NotContains(t, body, "biz1", "业务站不应出现在延迟预警的筛选列表里")
-}
-
-// TestUIScriptHasBalancedBraces app.js 括号平衡。
-// 分块写文件时最容易出的错就是结构没闭合，而 Go 侧不解析 JS，
-// 缺一个右括号照样编译通过、测试全绿，但页面整个 JS 失效。
-func TestUIScriptHasBalancedBraces(t *testing.T) {
-	src := mustReadUI(t, "app.js")
-	for _, pair := range []struct {
-		name       string
-		open, clos rune
-	}{
-		{"花括号", '{', '}'},
-		{"圆括号", '(', ')'},
-		{"方括号", '[', ']'},
-	} {
-		assert.Equal(t, strings.Count(src, string(pair.open)),
-			strings.Count(src, string(pair.clos)),
-			"%s 数量不平衡", pair.name)
-	}
-}
-
-// TestUIScriptParsesInNode 用 node --check 真正解析 app.js。
-//
-// 括号计数只能抓到明显的结构缺失，抓不到语法错误（如多余的逗号、
-// 非法的赋值目标）。node 不可用时跳过，不阻塞 CI。
-func TestUIScriptParsesInNode(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node 不可用，跳过 JS 语法检查")
-	}
-	f := path.Join(t.TempDir(), "app.js")
-	require.NoError(t, os.WriteFile(f, []byte(mustReadUI(t, "app.js")), 0o600))
-	out, err := exec.Command(node, "--check", f).CombinedOutput()
-	assert.NoError(t, err, "app.js 语法错误：%s", out)
-}
-
-// mustReadUI 从内嵌 FS 读一个 ui/ 下的资源。用内嵌 FS 而非磁盘路径，
-// 保证测的就是实际会被服务出去的那份内容。
-func mustReadUI(t *testing.T, name string) string {
-	t.Helper()
-	b, err := uiFS.ReadFile("ui/" + name)
-	require.NoError(t, err, "读取内嵌资源 ui/%s 失败", name)
-	return string(b)
-}
-
-// extractQuoted 提取 src 中所有以 open 起始、以 closer 结束的片段内容。
-func extractQuoted(src, open string, closer byte) []string {
-	var out []string
-	for rest := src; ; {
-		i := strings.Index(rest, open)
-		if i < 0 {
-			return out
-		}
-		rest = rest[i+len(open):]
-		j := strings.IndexByte(rest, closer)
-		if j < 0 {
-			return out
-		}
-		out = append(out, rest[:j])
-		rest = rest[j:]
-	}
-}
-
-// extractClassTokens 提取 src 里出现的所有 lm-* 类名 token。
-// 同时覆盖 HTML 的 class="..." 与 JS 里拼接的类名字符串。
-func extractClassTokens(src string) []string {
-	var out []string
-	for rest := src; ; {
-		i := strings.Index(rest, "lm-")
-		if i < 0 {
-			return out
-		}
-		rest = rest[i:]
-		end := 0
-		for end < len(rest) && (rest[end] == '-' ||
-			(rest[end] >= 'a' && rest[end] <= 'z') ||
-			(rest[end] >= '0' && rest[end] <= '9')) {
-			end++
-		}
-		out = append(out, strings.TrimRight(rest[:end], "-"))
-		rest = rest[end:]
-	}
-}
-
-// TestUIReferencedIDsExistInHTML app.js 里 getElementById 的每个 id 都必须存在于 HTML。
-//
-// 这类不一致是纯运行时错误：Go 侧编译测试全过，但页面上对应控件永远
-// 拿不到、事件绑不上，且浏览器只在控制台报一次 null 引用，很容易漏掉。
-func TestUIReferencedIDsExistInHTML(t *testing.T) {
-	js := mustReadUI(t, "app.js")
-	html := string(indexHTML)
-	ids := extractQuoted(js, `getElementById('`, '\'')
-	require.NotEmpty(t, ids, "app.js 应至少引用一个 DOM id")
-	for _, id := range ids {
-		assert.Contains(t, html, `id="`+id+`"`,
-			"app.js 引用了 id=%q，但 index.html 里没有这个元素", id)
-	}
-}
-
-// TestUICSSClassesAreDefined app.js 与 HTML 用到的 lm-* 类都必须在 latmon.css 里有定义，
-// 排除纯作为事件委托钩子的 lm-act-* 类（它们不需要样式）。
-// TestUIUsesCentralTailwindLayer 验证页面使用共享 Tailwind 样式层。
-func TestUIUsesCentralTailwindLayer(t *testing.T) {
-	html := string(indexHTML)
-	assert.Contains(t, html, "/static/tailwind.css")
-	assert.NotContains(t, html, "latmon.css")
 }

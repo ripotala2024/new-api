@@ -41,13 +41,13 @@ func TestLatencyOf_NonStreamUsesUseTime(t *testing.T) {
 // （errmon 的职责），不是首字慢。计入分子会凭空抬高超标占比。
 func TestLatencyOf_StreamWithoutFrtIsSkipped(t *testing.T) {
 	for name, other := range map[string]string{
-		"other 为空":     "",
+		"other 为空":      "",
 		"other 无 frt 键": `{"admin_info":{}}`,
-		"frt 为 0":      `{"frt":0}`,
+		"frt 为 0":       `{"frt":0}`,
 		// -1000 是上游标记「断流未测到首字」的实际哨兵值，
 		// 见 model/log.go:844 与 migration_test.go:102。
 		"frt 为断流哨兵 -1000": `{"frt":-1000}`,
-		"other 非法 JSON": `{broken`,
+		"other 非法 JSON":   `{broken`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			row := upstream.LogRow{IsStream: true, UseTime: 300, Other: other}
@@ -66,8 +66,8 @@ func TestLatencyOf_NonStreamZeroUseTimeIsSkipped(t *testing.T) {
 // TestFrtFromOther_ParsesFloatAndInt frt 可能是浮点也可能是整数，两者都要认。
 func TestFrtFromOther_ParsesFloatAndInt(t *testing.T) {
 	cases := map[string]float64{
-		`{"frt":1250.5}`:              1250.5,
-		`{"frt":2000}`:                2000,
+		`{"frt":1250.5}`:               1250.5,
+		`{"frt":2000}`:                 2000,
 		`{"frt":800,"model_ratio":15}`: 800,
 	}
 	for raw, want := range cases {
@@ -131,12 +131,12 @@ func TestValidateConfig(t *testing.T) {
 	require.NoError(t, ValidateConfig(ok))
 
 	bad := map[string]Config{
-		"阈值为 0":        {ThresholdMs: 0, RatioPct: 50, WindowSec: 300, PollSec: 60, MinSamples: 20},
-		"占比 0":         {ThresholdMs: 1000, RatioPct: 0, WindowSec: 300, PollSec: 60, MinSamples: 20},
-		"占比超 100":      {ThresholdMs: 1000, RatioPct: 101, WindowSec: 300, PollSec: 60, MinSamples: 20},
-		"窗口为 0":        {ThresholdMs: 1000, RatioPct: 50, WindowSec: 0, PollSec: 60, MinSamples: 20},
-		"轮询周期为 0":      {ThresholdMs: 1000, RatioPct: 50, WindowSec: 300, PollSec: 0, MinSamples: 20},
-		"最小样本为 0":      {ThresholdMs: 1000, RatioPct: 50, WindowSec: 300, PollSec: 60, MinSamples: 0},
+		"阈值为 0":   {ThresholdMs: 0, RatioPct: 50, WindowSec: 300, PollSec: 60, MinSamples: 20},
+		"占比 0":    {ThresholdMs: 1000, RatioPct: 0, WindowSec: 300, PollSec: 60, MinSamples: 20},
+		"占比超 100": {ThresholdMs: 1000, RatioPct: 101, WindowSec: 300, PollSec: 60, MinSamples: 20},
+		"窗口为 0":   {ThresholdMs: 1000, RatioPct: 50, WindowSec: 0, PollSec: 60, MinSamples: 20},
+		"轮询周期为 0": {ThresholdMs: 1000, RatioPct: 50, WindowSec: 300, PollSec: 0, MinSamples: 20},
+		"最小样本为 0": {ThresholdMs: 1000, RatioPct: 50, WindowSec: 300, PollSec: 60, MinSamples: 0},
 	}
 	for name, c := range bad {
 		t.Run(name, func(t *testing.T) {

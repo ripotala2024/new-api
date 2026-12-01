@@ -2,8 +2,6 @@ package latmon
 
 import (
 	"context"
-	"embed"
-	"io/fs"
 	"net/http"
 	"os"
 	"strings"
@@ -12,14 +10,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
-
-//go:embed ui/index.html
-var indexHTML []byte
-
-// uiFS 内嵌功能页静态资源（app.js）。共享样式经 /static/tailwind.css 提供。
-//
-//go:embed ui/*
-var uiFS embed.FS
 
 // baseURLFromEnv 读 OPS_SITE_BASE_URL，用于拼钉钉告警里的「查看详情」链接。
 // 未配置时返回空串，告警照发但链接退化为相对路径（钉钉里不可点，只作提示）。
@@ -39,14 +29,21 @@ func (f *Feature) ID() string           { return "latmon" }
 func (f *Feature) Title() string        { return "延迟预警" }
 func (f *Feature) Migrations() []string { return Migrations() }
 
-// Mount 拿本地库挂 API + UI，并在有站点注册表时启用判定任务。
+// Mount 拿本地库挂 API，并在有站点注册表时启用判定任务。
+//
+// 页面已迁移为 SPA 原生页（web/src/features/latmon）：旧地址与钉钉告警链接
+// （/f/latmon/?event=<id>）重定向到外壳，与本地库是否可用无关，页内自行展示接口错误。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+
 	db := deps.LocalDB(NS)
 	if db == nil {
 		if deps.Logger != nil {
 			deps.Logger.Error("latmon: local db unavailable, feature degraded")
 		}
-		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
+		// 接口不注册时请求会落进上面的页面重定向，页面拿到的是外壳 HTML；
+		// 单独给 /api/ 回 503 与原因，页面错误横幅才看得懂。
+		r.Handle(http.MethodGet, "/api/", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "latmon local db unavailable", http.StatusServiceUnavailable)
 		})
 		return
@@ -77,16 +74,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/events/{id}/samples", h.ListEventSamples)
 	r.Handle(http.MethodPost, "/api/events/{id}/handle", h.HandleEvent)
 	r.Handle(http.MethodPost, "/api/events/{id}/reopen", h.ReopenEvent)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
-	// index.html 里硬编码引用 /f/latmon/ui/app.js；共享样式经 /static/tailwind.css 提供。
-	if uiSub, err := fs.Sub(uiFS, "ui"); err == nil {
-		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
-			http.StripPrefix("/f/latmon/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
-		})
-	}
 }
 
 // Jobs 返回判定任务（Mount 后调用）。

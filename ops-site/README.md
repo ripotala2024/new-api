@@ -6,7 +6,7 @@
 
 ## Quick Start
 
-ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。迁移期间旧 vanilla Feature 页面通过 SPA iframe 兼容承载。
+ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。SPA 的外层框架与公共组件沿用分析站（analytics-site）的视觉与写法：Tailwind `@theme` token、手写组件、内联 SVG 图标，不引入 UI 组件库或路由库。已迁移的功能页在 SPA 内原生渲染（`web/src/features/`，注册在 `web/src/app/pages.tsx`），其旧地址 `/f/<id>/` 由 `shell.RedirectToApp` 重定向到 `/app/#<路径>`；未迁移的旧 vanilla Feature 页面继续通过 SPA iframe 兼容承载。
 
 本地开发依赖：
 
@@ -34,7 +34,7 @@ python ops-dev.py up ops
 
 ## Build
 
-生产构建会先生成 React/Tailwind SPA 和旧 Feature 页面共享的 Tailwind 样式层，再把 SPA 产物和共享样式复制到 Go embed 静态目录，最后编译单二进制：
+生产构建由 Vite 的两个入口同时产出 SPA（`web/dist/index.html` 与 `web/dist/assets/`）和旧 Feature 页面共享的样式层（`web/dist/tailwind.css`，入口 `web/src/legacy-styles.ts`）。两者分开，SPA 改版不改变旧页面外观；旧页样式层只从旧页面源码生成工具类，重复构建结果一致。随后把产物复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
@@ -70,7 +70,12 @@ backend/
 
 ```
 web/
-  src/              — React/Tailwind SPA 与共享 legacy 样式层
+  src/app/          — SPA 外层框架：侧栏、顶栏、hash 路由、原生页面注册表、旧页 iframe 承载
+  src/components/   — 公共组件（与分析站同款）：按钮、面板、表格、弹窗、确认框、toast、图标
+  src/lib/          — 请求层（401 跳登录）、页面数据加载 hook
+  src/features/     — 已迁移为原生 React 的功能页
+  src/styles/app.css — SPA 样式与分析站 token
+  src/styles.css、legacy.css、benchmark.css — 旧 Feature 页面共享样式层源码
   dist/             — Node 构建产物
 dingtalk-miniapp/
                     — 原生钉钉小程序与 ding CLI 配置

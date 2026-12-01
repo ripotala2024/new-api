@@ -13,7 +13,7 @@ import (
 )
 
 // fakeUpstream 只实现本测试用到的 LogList，其余方法由嵌入的接口占位
-//（调用即 panic，说明被测代码走了不该走的路径）。
+// （调用即 panic，说明被测代码走了不该走的路径）。
 type fakeUpstream struct {
 	upstream.Upstream
 	rows []upstream.LogRow

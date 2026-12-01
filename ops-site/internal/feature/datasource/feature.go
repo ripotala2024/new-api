@@ -184,7 +184,8 @@ func (f *Feature) mountUI(r shell.Router) {
 	r.Handle(http.MethodGet, "/ops-linked", servePage("ui/ops-linked.html"))
 	r.Handle(http.MethodGet, "/monitor-sites", servePage("ui/monitor-sites.html"))
 	r.Handle(http.MethodGet, "/ops-view", servePage("ui/ops-view.html"))
-	r.Handle(http.MethodGet, "/monitor", servePage("ui/monitor.html"))
+	// 渠道余额监控已迁移为 SPA 原生页（web/src/features/channel-balance），旧地址转到外壳。
+	r.Handle(http.MethodGet, "/monitor", shell.RedirectToApp)
 }
 
 // serveUI 返回壳页（顶部三 Tab + iframe），承载 operate/upstream/linked 三个子页片段。

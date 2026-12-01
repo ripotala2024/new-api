@@ -13,8 +13,9 @@ COPY web/ ./
 # Tailwind 需要扫描 legacy Feature 页面中的工具类。
 COPY internal/feature/ /build/internal/feature/
 COPY internal/shell/server/ /build/internal/shell/server/
-RUN npm run build && \
-    cp dist/assets/*.css dist/tailwind.css
+COPY internal/shell/auth/ /build/internal/shell/auth/
+# 构建同时产出 SPA（dist/index.html + dist/assets）与旧页面样式层 dist/tailwind.css。
+RUN npm run build
 
 # ============================================================
 # Stage 2: 编译 Go 二进制
@@ -51,7 +52,7 @@ RUN go build -ldflags "-s -w -X 'main.version=${VERSION}'" -o ops-site ./cmd/ops
 FROM debian:bookworm-slim
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates && \
+    apt-get install -y --no-install-recommends ca-certificates wget && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

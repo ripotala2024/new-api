@@ -2,8 +2,6 @@ package errmon
 
 import (
 	"context"
-	"embed"
-	"io/fs"
 	"net/http"
 	"os"
 	"strconv"
@@ -13,17 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
-
-//go:embed ui/index.html
-var indexHTML []byte
-
-//go:embed ui/detail.html
-var detailHTML []byte
-
-// uiFS 内嵌功能页静态资源（app.js）。页面 JS 单独成文件，避免 index.html 过长。
-//
-//go:embed ui/*
-var uiFS embed.FS
 
 // pollIntervalFromEnv 读 OPS_ERRMON_POLL_SEC（秒），默认 60s，非法或缺省回落默认。
 func pollIntervalFromEnv() time.Duration {
@@ -57,14 +44,20 @@ func (f *Feature) ID() string           { return "errmon" }
 func (f *Feature) Title() string        { return "报错监控" }
 func (f *Feature) Migrations() []string { return Migrations() }
 
-// Mount 拿本地库挂 API + UI，并在有站点注册表时启用拉取任务。
+// Mount 拿本地库挂 API，并在有站点注册表时启用拉取任务。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
+	// 列表页与事件详情已迁移为 SPA 原生页（web/src/features/errmon），旧地址与钉钉告警里的
+	// /f/errmon/detail?event=<id> 重定向到外壳并保留查询串。与本地库是否可用无关，始终挂载，
+	// 接口错误由页面展示。
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/detail", shell.RedirectToApp)
+
 	db := deps.LocalDB(NS)
 	if db == nil {
 		if deps.Logger != nil {
 			deps.Logger.Error("errmon: local db unavailable, feature degraded")
 		}
-		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
+		r.Handle(http.MethodGet, "/api/", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "errmon local db unavailable", http.StatusServiceUnavailable)
 		})
 		return
@@ -74,7 +67,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	// 拉取任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
 	var job *PollJob
 	if deps.Upstream != nil && deps.Stations != nil {
-		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.Notify, baseURLFromEnv(), deps.Logger)
+		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.ErrmonNotify, baseURLFromEnv(), deps.Logger)
 		f.jobList = []jobs.Job{{
 			Name:     "errmon.poll",
 			Interval: pollIntervalFromEnv(),
@@ -106,23 +99,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/events/{id}/reopen", h.ReopenEvent)
 	// 手动回溯：联调与补数据用，不影响定时轮询的游标推进。
 	r.Handle(http.MethodPost, "/api/backfill", h.Backfill)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
-	// 详情二级页面：/f/errmon/detail?event=<id>，独立页而非抽屉，
-	// 承载四视角 Tab 与处理记录，可直接分享 URL。
-	r.Handle(http.MethodGet, "/detail", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(detailHTML)
-	})
-	// index.html 里硬编码引用 /f/errmon/ui/app.js，StripPrefix 前缀必须与之一致，
-	// 否则整页 JS 404 失效（由 mount_test 兜底）。
-	if uiSub, err := fs.Sub(uiFS, "ui"); err == nil {
-		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
-			http.StripPrefix("/f/errmon/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
-		})
-	}
 }
 
 // Jobs 返回拉取任务（Mount 后调用）。

@@ -2,7 +2,7 @@
 
 > 本文件仅作用于 `ops-site/` 子目录及其后代。在 `ops-site/` 下工作的任何 AI agent **必须**先读完本文 + 权威 spec 再写代码。
 > 主站根 `CLAUDE.md` 仍然适用（含 Rule 5 品牌保护、commonGroupCol 等通用规则）；本文是 ops-site 子站的**叠加约束**。
-> 架构形态：一个轻量 Go host（独立 module、`net/http.ServeMux`、React/Tailwind SPA 静态资源经 Go embed 提供）挂一组自包含功能页。旧 Feature 页面在迁移期间继续保留业务 DOM 与脚本，同时统一加载 Go embed 提供的 Tailwind 共享样式层，再按页面逐步迁移到 React/Tailwind。bootstrap 超管走 `.env`、运维账号/角色走 authz 库（`/admin/` 页面管理），按 station 切目标主站。
+> 架构形态：一个轻量 Go host（独立 module、`net/http.ServeMux`、React/Tailwind SPA 静态资源经 Go embed 提供）挂一组自包含功能页。SPA 外层框架与公共组件沿用分析站的视觉与写法；已迁移的功能页在 SPA 内原生渲染（`web/src/features/`），旧地址重定向到 `/app/#<路径>`。未迁移的旧 Feature 页面继续保留业务 DOM 与脚本，加载独立构建的 Tailwind 共享样式层，再按页面逐步迁移。bootstrap 超管走 `.env`、运维账号/角色走 authz 库（`/admin/` 页面管理），按 station 切目标主站。
 > Go module 根：`github.com/QuantumNous/new-api/ops-site`（独立 module，代码 import 标识，品牌标识按根 `CLAUDE.md` Rule 5 原样保留）。
 > 仓库托管：`https://cnb.cool/lingmiaoai.com/CC/EXTENDS/new-api`（origin；module 路径与托管地址是两回事，互不影响）。
 
@@ -38,6 +38,7 @@
 
 11. **禁用原生弹窗，统一走 `OpsUI`**：严禁使用 `alert()` / `confirm()` / `prompt()`（含 `window.*` 形式）。一切二次确认走 `window.OpsUI.confirm(...)`（Promise 化，`await` 取布尔），提示走 `window.OpsUI.toast(text, {type})`，单按钮告知走 `OpsUI.alert(...)`。三者定义在全站公共 `internal/shell/server/static/shell-nav.js`，各功能页已引入 shell-nav 即可直接调用，不得自行重复实现确认弹窗。
     > 确认弹窗铁律：遮罩点击、ESC 一律**不关闭**（只吞事件），只能显式点「取消/确认」；删除等不可逆操作传 `danger:true`。
+    > React 原生页面使用 `web/src/components/Feedback.tsx` 的 `useFeedback()`（`toast` / `confirm` / `alert`，参数与默认值同 `OpsUI`）实现同一语义；表单弹窗使用 `web/src/components/Overlay.tsx` 的 `Modal`（默认 `mode="form"`，遮罩与 ESC 不关闭），纯展示弹窗与抽屉才用 `mode="display"` / `Drawer`。
 12. **表单模态防误触**：新增/编辑等承载用户输入的模态，**禁止点击遮罩即关闭**（`overlay.onclick -> closeModal` 是反模式）。关闭只能经显式「取消」按钮或右上角关闭键，避免误触丢失已填数据。纯展示型弹窗不受此限。
 
 > 注：旧版铁律中的「auditor.Write 审计」「secret.Get secret store」「图表/反馈主题化包装」「单体 migrations/」已随架构演进废弃——写操作由主站 `sql_exec_logs` 审计（actor=SK 服务账号），SK 入 `.env`。Web 前端正在迁移到 React/Tailwind SPA，旧 Feature 页面先通过共享 Tailwind 样式层统一视觉，再逐步替换业务 DOM 与脚本。
