@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit, urlunsplit
 
 TEMPLATES = Path(__file__).resolve().parent
 OWNER = 'analytics-site/install-id'
+TEMP_BUDGET = 'analytics-site/temporary-resource-budget-v1'
 HOST_PATH = '/data/analytics-site'
 FILES = ('settings.yaml', 'redis-rendered.yaml', 'app.yaml')
 REDIS_IMAGE = 'docker.io/library/redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99'
@@ -1448,11 +1449,173 @@ def offer_oss_restore(path,values):
     return '已保存 OSS 恢复选择到 oss-restore-plan.json；尚未下载或执行恢复。'
 
 
+def resource_quantity(value, kind):
+    # Compare the exact quantities even when the API canonicalizes 1000m
+    # to 1 or 1024Mi to 1Gi. Only positive CPU/memory quantities are accepted.
+    if not isinstance(value,str) or len(value)>40:
+        fail('CPU 或内存数量格式无效')
+    match=re.fullmatch(r'([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)',value)
+    factors={'':1,'m':Decimal('0.001'),'u':Decimal('0.000001'),'n':Decimal('0.000000001')} if kind=='cpu' else {'':1,'k':1000,'M':10**6,'G':10**9,'T':10**12,'Ki':1024,'Mi':1024**2,'Gi':1024**3,'Ti':1024**4}
+    if not match or match[2] not in factors:
+        fail('CPU 或内存数量格式无效（例如 2、500m、4Gi、512Mi）')
+    result=Decimal(match[1])*factors[match[2]]
+    if result<=0:
+        fail('CPU 或内存必须大于零')
+    return result
+
+
+def cpu_memory_resources(resources):
+    out={}
+    for group in ('requests','limits'):
+        raw=resources.get(group,{})
+        if not isinstance(raw,dict): fail('容器资源配置格式无效')
+        out[group]={k:raw[k] for k in ('cpu','memory') if k in raw}
+        for k,v in out[group].items(): resource_quantity(v,k)
+    return out
+
+
+def same_cpu_memory(left,right):
+    return all(set(left[g])==set(right[g]) and all(resource_quantity(left[g][k],k)==resource_quantity(right[g][k],k) for k in left[g]) for g in ('requests','limits'))
+
+
+def resource_target(sts, values, owner):
+    if not sts: fail('未找到已部署的分析站 StatefulSet，请先安装')
+    meta=sts['metadata']; spec=sts['spec']; pod=spec['template']['spec']
+    if meta.get('name')!=values['name'] or meta.get('annotations',{}).get(OWNER)!=owner or not meta.get('uid') or not meta.get('resourceVersion'):
+        fail('工作负载归属或身份不匹配')
+    strategy=spec.get('updateStrategy',{})
+    if spec.get('replicas',1)!=1 or strategy.get('type','RollingUpdate')!='RollingUpdate' or strategy.get('rollingUpdate',{}).get('partition',0)!=0:
+        fail('仅支持单实例、正常滚动更新的分析站')
+    candidates=[(i,c) for i,c in enumerate(pod.get('containers',[])) if c.get('name')=='analytics']
+    if len(candidates)!=1 or pod.get('nodeSelector',{}).get('kubernetes.io/hostname')!=values['node']:
+        fail('分析站容器或固定节点不匹配')
+    index,container=candidates[0]
+    if not any(x.get('configMapRef',{}).get('name')==values['name']+'-config' for x in container.get('envFrom',[])):
+        fail('分析站 ConfigMap 引用不匹配')
+    if not any(x.get('name')=='data' and x.get('hostPath',{}).get('path')==values['host'] for x in pod.get('volumes',[])):
+        fail('分析站数据卷不匹配')
+    current=cpu_memory_resources(container.get('resources',{}))
+    return index,container,current
+
+
+def read_temporary_budget(sts):
+    meta=sts['metadata']
+    raw=meta.get('annotations',{}).get(TEMP_BUDGET)
+    if raw is None: return None
+    if not isinstance(raw,str) or len(raw)>8192: fail('临时预算记录格式异常，请人工核对')
+    try:
+        record=json.loads(raw)
+        if record['version']!=1 or record['uid']!=meta['uid'] or not isinstance(record['at'],str):
+            raise ValueError()
+        for key in ('before','applied'):
+            snapshot=record[key]
+            if set(snapshot)!=set(('requests','limits')) or cpu_memory_resources(snapshot)!=snapshot:
+                raise ValueError()
+    except (ValueError,KeyError,TypeError,AttributeError):
+        fail('临时预算记录格式或工作负载 UID 不匹配，请人工核对')
+    return record
+
+
+def show_budget_values(title, values):
+    print(title)
+    for key in ('requests','limits'):
+        row=values[key]
+        print('  '+key+': CPU '+row.get('cpu','未设置')+' · 内存 '+row.get('memory','未设置'))
+
+
+def temporary_budget_patch(sts,index,container,current,desired,record,restore=False):
+    # Only CPU and memory are replaced. Preserve ephemeral-storage, hugepages
+    # and other resource keys, as well as all unrelated workload fields.
+    updated=json.loads(json.dumps(container.get('resources',{})))
+    for key in ('requests','limits'):
+        if key in updated or desired[key]:
+            group=updated.setdefault(key,{})
+            for k in ('cpu','memory'): group.pop(k,None)
+            group.update(desired[key])
+            if not group: updated.pop(key,None)
+    meta=sts['metadata']
+    base='/spec/template/spec/containers/'+str(index)
+    patch=[
+        {'op':'test','path':'/metadata/uid','value':meta['uid']},
+        {'op':'test','path':'/metadata/resourceVersion','value':meta['resourceVersion']},
+        {'op':'test','path':base+'/name','value':'analytics'},
+        {'op':'add','path':base+'/resources','value':updated},
+    ]
+    annotation='/metadata/annotations/'+TEMP_BUDGET.replace('~','~0').replace('/','~1')
+    if restore:
+        patch.append({'op':'remove','path':annotation})
+    else:
+        next_record={'version':1,'uid':meta['uid'],'at':datetime.now(timezone.utc).isoformat(),
+                     'before':record['before'] if record else current,'applied':desired}
+        patch.append({'op':'add','path':annotation,'value':json.dumps(next_record,ensure_ascii=False,separators=(',',':'))})
+    return patch
+
+
+def manage_resource_budget(a, values, owner):
+    context,ns,name=a.context,a.namespace,values['name']
+    sts=get(context,ns,'statefulset',name,missing=True)
+    index,container,current=resource_target(sts,values,owner)
+    record=read_temporary_budget(sts)
+    drift=bool(record and not same_cpu_memory(current,record['applied']))
+    print(f'资源预算目标：{context}/{ns}/{name} · 固定节点：{values["node"]}')
+    show_budget_values('当前 StatefulSet 声明预算：',current)
+    if record:
+        show_budget_values('临时调整前的原始预算（保存在集群内）：',record['before'])
+        print('临时预算记录：'+('存在外部修改，禁止自动覆盖' if drift else '已启用，可恢复'))
+    else:
+        print('临时预算记录：未启用')
+    status=sts.get('status',{})
+    print('滚动状态：'+('已确认就绪' if status.get('readyReplicas')==1 and status.get('currentRevision') and status.get('currentRevision')==status.get('updateRevision') else '尚未确认就绪，请查看 Pod 状态'))
+    if not a.apply: return
+    if drift: fail('CPU/内存已被其他操作修改，请人工核对；未覆盖现有配置')
+    mode=a.resource_mode
+    if mode=='restore':
+        if not record: print('没有临时预算记录，无需恢复。');return
+        desired=record['before']
+    elif mode=='boost':
+        desired={'requests':{'cpu':'2','memory':'4Gi'},'limits':{'cpu':'4','memory':'8Gi'}}
+        if any(resource_quantity(current[g][k],k)>resource_quantity(desired[g][k],k) for g in current for k in current[g]):
+            fail('当前预算已有项目高于推荐加速档，请选择自定义，避免意外降低资源')
+    elif mode=='custom':
+        desired={'requests':{'cpu':ask('CPU request',current['requests'].get('cpu','2')),
+                             'memory':ask('内存 request',current['requests'].get('memory','4Gi'))},
+                 'limits':{'cpu':ask('CPU limit',current['limits'].get('cpu','4')),
+                           'memory':ask('内存 limit',current['limits'].get('memory','8Gi'))}}
+    else:
+        fail('请选择 boost、custom 或 restore')
+    if mode!='restore':
+        for k in ('cpu','memory'):
+            if resource_quantity(desired['requests'][k],k)>resource_quantity(desired['limits'][k],k):
+                fail('request 不能大于 limit')
+        if same_cpu_memory(current,desired):
+            print('资源预算未变化，无需重建。');return
+    show_budget_values('拟提交预算：',desired)
+    if 'cpu' in desired['limits'] and 'memory' in desired['limits']:
+        cores=resource_quantity(desired['limits']['cpu'],'cpu')
+        memory=resource_quantity(desired['limits']['memory'],'memory')
+        print(f'历史导入理论上限（未扣除对客 API 预留）：DuckDB {min(32768,int(memory/2000000))} MB / {min(16,max(1,int(cores)))} 线程。')
+    print('请确认节点有足够资源，并在 Portal 停止历史导入、暂停普通同步，等待账单/备份/恢复/PG 维护结束。')
+    print('本操作会正常滚动重建分析站；不会修改 ConfigMap、Secret、镜像、数据卷或 Redis，也不会强制删除 Pod。')
+    if ask('输入 RESOURCE-BUDGET 确认已暂停任务并提交')!='RESOURCE-BUDGET':
+        fail('确认不匹配，未写入集群')
+    patch=temporary_budget_patch(sts,index,container,current,desired,record,mode=='restore')
+    args=('patch','statefulset',name,'--type=json','--patch',json.dumps(patch,ensure_ascii=False),'--request-timeout=30s')
+    run(context,ns,*args,'--dry-run=server',description='预检临时资源预算')
+    print(run(context,ns,*args,description='提交临时资源预算'),end='')
+    print('预算变更已提交；正在检查滚动重建状态。')
+    try:
+        print(run(context,ns,'rollout','status','statefulset/'+name,'--timeout=120s',description='等待分析站重建'),end='')
+        print('请刷新 Portal 核对实际容器预算，再从持久化断点继续历史导入。')
+    except ConfigError:
+        print('已提交但尚未确认新 Pod 就绪；请检查 Pod 事件和调度状态。不要重复提交或强制删除。')
+        print('原始预算已写回模板，等待 Pod 生效。' if mode=='restore' else '原预算记录仍随临时配置保留，可在本菜单恢复。')
+
+
 def interactive():
     target = restore_menu_target()
     selected = 1 if target else 0
     feedback = '已恢复上次配置目录（未连接或操作集群）。' if target else ''
-    options=[('1','选择集群和配置目录'),('2','设置或修改部署配置'),('3','检查安装目标（不写集群）'),('4','安装或更新（提交前再次确认）'),('5','查看部署状态'),('6','卸载（保留数据和凭据）'),('7','查看镜像 PG root 密码'),('8','查看分析站管理员密码'),('9','检查 OSS 既有备份'),('10','启用 / 修复 K3s 在线配置授权'),('0','退出')]
+    options=[('1','选择集群和配置目录'),('2','设置或修改部署配置'),('3','检查安装目标（不写集群）'),('4','安装或更新（提交前再次确认）'),('5','查看部署状态'),('6','卸载（保留数据和凭据）'),('7','查看镜像 PG root 密码'),('8','查看分析站管理员密码'),('9','检查 OSS 既有备份'),('10','启用 / 修复 K3s 在线配置授权'),('11','临时资源预算调整（历史导入）'),('0','退出')]
     while True:
         out=io.StringIO()
         with redirect_stdout(out):
@@ -1473,7 +1636,7 @@ def interactive():
                     selected = 1
                     feedback = '目标已选择，可继续设置部署配置。'
                 continue
-            actions = {'2':'setup','3':'install','4':'install','5':'status','6':'uninstall','10':'config-access'}
+            actions = {'2':'setup','3':'install','4':'install','5':'status','6':'uninstall','10':'config-access','11':'resource-budget'}
             if target is None:
                 target = choose_menu_target()
                 if target is None: continue
@@ -1505,6 +1668,19 @@ def interactive():
                 selected=options.index(('10','启用 / 修复 K3s 在线配置授权'))
                 if sys.stdin.isatty():
                     input('按 Enter 返回菜单…')
+                continue
+            if option == '11':
+                out=io.StringIO()
+                with redirect_stdout(out):
+                    main(argv)
+                mode=choose('临时资源预算调整',[('back','返回（只查看）'),('boost','加速导入：4 CPU / 8 GiB 上限'),('custom','自定义 CPU / 内存 requests 和 limits'),('restore','恢复临时调整前的预算')],header=out.getvalue())
+                if mode not in (None,'back'):
+                    main(argv+['--apply','--resource-mode',mode])
+                    feedback='预算操作结束，请核对 Pod 状态和 Portal 实际资源。'
+                else:
+                    feedback='已完成只读预算检查，未写入集群。'
+                selected=options.index(('11','临时资源预算调整（历史导入）'))
+                if sys.stdin.isatty(): input('按 Enter 返回菜单…')
                 continue
             if option == '2': argv.append('--wizard')
             if option in ('4','6'): argv.append('--apply')
@@ -1561,16 +1737,19 @@ def main(argv=None):
     if not argv:
         return interactive()
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('setup','install','status','uninstall','config-access'))
+    parser.add_argument('action',choices=('setup','install','status','uninstall','config-access','resource-budget'))
     parser.add_argument('--context',required=True,help='显式选择已核对的 kubeconfig context')
     parser.add_argument('--namespace',type=label,default='newapi-master')
     parser.add_argument('--output',type=Path,required=True,help='Git 仓库外的私密配置目录')
     parser.add_argument('--wizard',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--pg-secret',help='仅 setup：明确授权读取的专用只读 DSN Secret')
     parser.add_argument('--pg-secret-key',default='SQL_DSN')
-    parser.add_argument('--apply',action='store_true',help='显式提交 install/uninstall/config-access；默认不写集群')
+    parser.add_argument('--apply',action='store_true',help='显式提交 install/uninstall/config-access/resource-budget；默认不写集群')
     parser.add_argument('--prepare-local-path',action='store_true',help='install --apply：核对本机后创建新的专用 hostPath，不修改已存在的目录')
+    parser.add_argument('--resource-mode',choices=('boost','custom','restore'),help='resource-budget --apply：加速、自定义、恢复原始预算')
     a=parser.parse_args(argv)
+    if a.resource_mode and (a.action!='resource-budget' or not a.apply): fail('--resource-mode 仅用于 resource-budget --apply')
+    if a.action=='resource-budget' and a.apply and not a.resource_mode: fail('提交预算必须指定 --resource-mode')
     path=private_dir(a.output)
     if a.pg_secret and a.action!='setup': fail('--pg-secret 仅用于 setup')
     if a.prepare_local_path and not (a.action=='install' and a.apply): fail('--prepare-local-path 仅用于 install --apply')
@@ -1583,6 +1762,9 @@ def main(argv=None):
         fail('当前目标与保存的集群 context / namespace 身份不匹配')
     app,redis,settings=resources(v)
     name=v['name']; context=a.context; ns=a.namespace
+    if a.action=='resource-budget':
+        check_owner(context,ns,p['owner'],[('statefulset',name)])
+        return manage_resource_budget(a,v,p['owner'])
     check_owner(context,ns,p['owner'],app+redis+settings)
     if a.action=='config-access':
         sts=get(context,ns,'statefulset',name)
@@ -1622,6 +1804,10 @@ def main(argv=None):
         print(run(context,ns,'get','pods','-l','app='+name,'-o','wide',description='检查分析站 Pod'),end='')
         return
     if a.action=='install':
+        if a.apply:
+            live_sts=get(context,ns,'statefulset',name,missing=True)
+            if live_sts and TEMP_BUDGET in live_sts.get('metadata',{}).get('annotations',{}):
+                fail('存在临时资源预算；请先用主菜单第11项恢复原始预算，避免安装覆盖')
         # Never replay stale installer defaults over Portal changes.
         live=get(context,ns,'configmap',name+'-config',missing=True)
         if live and live.get('metadata',{}).get('annotations',{}).get('analytics-site/config-history-v1'):
