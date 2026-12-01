@@ -108,8 +108,10 @@ func(s *Server) initPGMaintenance()error{
  r:=&next.Records[0]
  if r.State=="running"{r.State="interrupted";r.Error="PG_MAINTENANCE_RESTARTED";r.Finished=now}
  r.Released=now
+ // Persist the manual-review fence before releasing the old audit hold.
+ s.syncer.mu.Lock();e=s.syncer.setSyncIntentLocked(false,"pg_maintenance_interrupted");s.syncer.mu.Unlock()
+ if e!=nil{return e}
  if e=m.persist(next);e!=nil{return e}
- s.syncer.mu.Lock();s.syncer.status.Paused=true;s.syncer.mu.Unlock()
  return nil
 }
 func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
@@ -161,6 +163,9 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:endpoint.Host,TargetPort:endpoint.Port,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix(),SyncWasRunning:!s.syncer.status.Paused}
  next:=m.ledger;next.Hold=true;next.Records=append([]pgMaintenanceRecord{record},m.ledger.Records...)
  if len(next.Records)>pgMaintenanceMaxRecords{next.Records=next.Records[:pgMaintenanceMaxRecords]}
+ // A durable paused intent precedes the maintenance audit and SQL. An
+ // interruption between these writes leaves ordinary sync safely paused.
+ if e=s.syncer.setSyncIntentLocked(false,"pg_maintenance");e!=nil{fail(w,500,e.Error());return}
  // Persist the hold before the maintenance password is used or SQL can run.
  if e=m.persist(next);e!=nil{s.syncer.status.PGMaintenanceHold=true;fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
  s.syncer.status.Paused=true;s.syncer.status.Running=true;s.syncer.status.PGMaintenanceHold=true;s.syncer.pgMaintenanceKeepPaused=false
@@ -198,8 +203,16 @@ func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  // Never record driver messages, supplied credentials or query text.
  s.syncer.mu.Lock()
  resume:=(s.jobContext==nil||s.jobContext.Err()==nil)&&rec.SyncWasRunning&&!s.syncer.pgMaintenanceKeepPaused&&(ctx.Err()==nil&&err==nil||pgMaintenanceBackendExited(err))
- rec.SyncResumed=resume
+ // Release the durable maintenance fence before enabling ordinary sync.
+ // If interrupted between these writes the safe result is paused.
+ rec.SyncResumed=false
  persisted:=m.persist(next)==nil
+ if persisted&&resume {
+  if e:=s.syncer.setSyncIntentLocked(true,"pg_maintenance_completed");e!=nil{resume=false;s.syncer.status.LastError=e.Error()}else{
+   rec.SyncResumed=true
+   if e=m.persist(next);e!=nil{persisted=false;resume=false;rec.SyncResumed=false;_ = s.syncer.setSyncIntentLocked(false,"pg_maintenance_audit_failed")}
+  }
+ }
  if !persisted{rec.SyncResumed=false;m.ledger=next}
  m.cancel();m.cancel=nil;m.progress=nil
  s.pgHealthLast.Store(nil)

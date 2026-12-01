@@ -1,5 +1,10 @@
 name: Analytics mirror integration
 on:
+  pull_request:
+    paths:
+      - 'analytics-site/**'
+      - '.github/workflows/analytics-mirror.yml'
+  workflow_dispatch:
   push:
     branches: [feat/ranking-duckdb-lab]
     paths:
@@ -49,7 +54,7 @@ jobs:
           docker run -d --name analytics-mirror-ci --network host --cpus=1 --memory=1g \
             -e ANALYTICS_MODE=mirror -e ANALYTICS_MIRROR_ACK=isolated-readonly -e ANALYTICS_LOCAL_SITE=ci-fixture \
             -e ANALYTICS_MIRROR_PG_DSN -e ANALYTICS_REDIS_URL -e ANALYTICS_REDIS_NAMESPACE=ci-mirror \
-            -e ANALYTICS_ADMIN_PASSWORD -e ANALYTICS_INSECURE_HTTP=1 -e ANALYTICS_INITIAL_DAYS=7 \
+            -e ANALYTICS_ADMIN_PASSWORD -e ANALYTICS_INSECURE_HTTP=1 -e ANALYTICS_INITIAL_DAYS=7 -e ANALYTICS_START_PAUSED=0 \
             analytics-site:mirror-test serve
       - name: Verify real mirror API and embedded frontend
         env:

@@ -149,7 +149,7 @@ try{
  // Use an exact binary size in the API fixture so the unit contract is
  // independent of the runner filesystem size and concurrent writes. The
  // settings page no longer has a storage panel; the size is shown in the
- // resource diagnostics on the sync page.
+ // resource diagnostics on the independent Resource & I/O page.
  await page.route('**/api/analytics/v1/status',async route=>{
   const response=await route.fetch()
   if(!response.ok())return route.fulfill({response})
@@ -158,7 +158,8 @@ try{
   await route.fulfill({response,json:status})
  })
  await page.getByRole('button',{name:'数据源与同步',exact:true}).click()
- await page.getByRole('tab',{name:'资源与 I/O',exact:true}).click()
+ await page.getByRole('button',{name:'资源与 I/O',exact:true}).click()
+ await page.getByTestId('resources-page').waitFor()
  const field=page.getByTestId('resource-diagnostics').getByText('活跃快照大小',{exact:true}).locator('..')
  await field.getByText('573 MiB',{exact:true}).waitFor({timeout:20000})
  console.log('PASS switching pages, waiter release, shared layout newline and storage units')

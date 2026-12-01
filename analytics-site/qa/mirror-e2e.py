@@ -215,6 +215,12 @@ def bootstrap_catchup():
     request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
     seed=json.load(open(os.environ["ANALYTICS_BOOTSTRAP_META"]))
     cutoff=seed["cutoff_exclusive"]
+    initial=request("/status")
+    assert initial["sync"]["paused"],initial["sync"]
+    assert initial["snapshot"]["data_as_of"]==cutoff,initial["snapshot"]
+    # A restored or legacy warehouse has no durable operator intent yet.
+    # Deliberately authorize ordinary sync only after checking the safe pause.
+    request("/admin/sync",{"action":"resume"})
     deadline=time.monotonic()+90
     while time.monotonic()<deadline:
         status=request("/status")
@@ -234,8 +240,27 @@ def bootstrap_catchup():
         time.sleep(1)
     raise AssertionError("offline bootstrap did not catch up: "+json.dumps(status))
 
+def restart_intent(expect_enabled):
+    wait_ready(90)
+    request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    status=request("/status")["sync"]
+    intent=status["intent"]
+    assert intent["known"] and intent["enabled"]==expect_enabled,status
+    assert status["paused"]!=expect_enabled,status
+    if expect_enabled:
+        assert intent["reason"]=="restart_recovered" and intent["recovered_at"]>0,intent
+        # Establish a durable manual pause before a second abrupt restart.
+        request("/admin/sync",{"action":"pause"})
+        wait_sync_idle()
+        assert request("/status")["sync"]["paused"]
+    else:
+        assert intent["reason"]=="persisted_pause",intent
+    print("PASS abrupt restart preserved enabled" if expect_enabled else "PASS abrupt restart preserved operator pause")
+
 if __name__=="__main__":
     mode=sys.argv[1] if len(sys.argv)>1 else ""
     if mode=="correction": correction()
     elif mode=="bootstrap": bootstrap_catchup()
+    elif mode=="restart-enabled": restart_intent(True)
+    elif mode=="restart-paused": restart_intent(False)
     else: check()

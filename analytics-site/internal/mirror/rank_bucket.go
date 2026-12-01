@@ -119,7 +119,12 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
  // Filter literal is derived only from trusted logcontract SQL/typed args.
  pred,e:=bindOverviewPredicate(p.Predicate,p.Args);if e!=nil{return e}
  chunks,estimate:=s.rankChunks(m,q)
- buckets:=segmentCount(estimate,rankTargetRows)
+ targetRows:=rankTargetRows
+ if s.resourceManaged{
+  s.engineMu.Lock();budget:=s.engine.ActiveBudget.MemoryMB;s.engineMu.Unlock()
+  if budget>0&&budget<400{targetRows=max(int64(50000),rankTargetRows*int64(budget)/400)}
+ }
+ buckets:=segmentCount(estimate,targetRows)
  if forceBuckets>0{if forceBuckets>maxValidationSegments||forceBuckets&(forceBuckets-1)!=0{return errors.New("invalid bucket count")};buckets=forceBuckets}
  metrics:=&RankWorkMetrics{InputEstimate:estimate,Buckets:buckets}
  defer func(){s.engineMu.Lock();value:=*metrics;s.engine.LastRank=&value;s.engineMu.Unlock()}()

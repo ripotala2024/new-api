@@ -17,6 +17,7 @@ type SyncStatus struct{
 	Running bool `json:"running"`
 	Paused bool `json:"paused"`
  PGMaintenanceHold bool `json:"pg_maintenance_hold,omitempty"`
+ Intent SyncIntentStatus `json:"intent"`
 	LastStarted int64 `json:"last_started"`
 	LastFinished int64 `json:"last_finished"`
 	LastError string `json:"last_error"`
@@ -29,6 +30,7 @@ type SyncStatus struct{
 }
 type Syncer struct{
  pgMaintenanceKeepPaused bool
+ intentPath,intentIdentity,intentActivation string
 	Store *Store
 	Source Source
 	mu sync.Mutex
@@ -102,18 +104,20 @@ func (s *Syncer) SaveConfig(c config.Config)error{
 func (s *Syncer) Pause(p bool){s.mu.Lock();if p||!s.status.PGMaintenanceHold{s.status.Paused=p};s.mu.Unlock()}
 // A running auto-resuming catchup owns the pause state. Refuse conflicting
 // operator requests rather than acknowledging a pause we cannot honor.
-func(s *Syncer) RequestPause()bool{
+func(s *Syncer) RequestPause()bool{return s.requestPause()==nil}
+func(s *Syncer) requestPause()error{
  s.mu.Lock();defer s.mu.Unlock()
- if s.bulkCancel!=nil&&s.status.Bulk.Catchup&&s.status.Bulk.AutoResume{return false}
- if s.status.PGMaintenanceHold{s.pgMaintenanceKeepPaused=true};s.status.Paused=true;return true
+ if s.bulkCancel!=nil&&s.status.Bulk.Catchup&&s.status.Bulk.AutoResume{return errCatchupAutoResume}
+ if s.status.PGMaintenanceHold{s.pgMaintenanceKeepPaused=true}
+ return s.setSyncIntentLocked(false,"operator_pause")
 }
 // Resume cannot release maintenance mode while a bulk job is active.
-func (s *Syncer) Resume() bool {
-	s.mu.Lock(); defer s.mu.Unlock()
-	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking || s.activationPending || s.status.PGMaintenanceHold { return false }
- if cp:=s.Store.Current().Bulk;cp!=nil&&cp.Catchup{return false}
-	s.status.Paused = false
-	return true
+func (s *Syncer) Resume() bool {return s.requestResume()==nil}
+func (s *Syncer) requestResume()error {
+ s.mu.Lock(); defer s.mu.Unlock()
+ if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking || s.activationPending || s.status.PGMaintenanceHold { return errBulkBusy }
+ if cp:=s.Store.Current().Bulk;cp!=nil&&cp.Catchup{return errBulkBusy}
+ return s.setSyncIntentLocked(true,"operator_resume")
 }
 func (s *Syncer) Trigger(){select{case s.trigger<-struct{}{}:default:}}
 func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
@@ -191,7 +195,9 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 	for _,k:=range append(append([]string{},kinds...),"channels","users"){if !inv[k]{return s.Store.Current(),errors.New("single PG source missing required relation or SELECT grant: "+k)}}
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
 	batches:=map[string][]Row{};cutoff:=now().Unix()-2;asOf:=cutoff;total:=0
-	batchSize:=catchupBatch(old.DataAsOf,cutoff)
+ level:=0
+ if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,warmResourceError("RESOURCE_MEMORY_PRESSURE")}}
+	batchSize:=adaptiveSyncBatch(catchupBatch(old.DataAsOf,cutoff),level)
 	for _,kind:=range kinds{
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
@@ -215,7 +221,7 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
 			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
-			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
+			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,adaptiveSyncBatch(repairBatch,level));if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
   }
@@ -464,6 +470,9 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
   }
   if !validBulkCheckpoint(cp){return nil,BulkImportStatus{},errBulkCheckpoint}
  }
+ // A managed historical writer must fence ordinary sync durably before
+ // acknowledging admission, even if the legacy endpoint omitted pause.
+ if s.intentPath!=""{if e:=s.setSyncIntentLocked(false,"bulk_import");e!=nil{return nil,BulkImportStatus{},e}}
 	job, cancel := context.WithCancel(ctx)
 	s.status.Running = true
 	s.status.LastStarted = now.Unix()
@@ -523,6 +532,9 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   // Such a job is successful as data work, but must not restart ordinary sync.
   stopRequested:=bulk.State=="stopping"||ctx.Err()!=nil
   finishBulkState(&s.status,cp,result,stopRequested)
+  if result=="success"&&cp.Catchup&&bulk.AutoResume{
+   if e:=s.setSyncIntentLocked(true,"catchup_completed");e!=nil{bulk.AutoResume=false;s.status.LastError=e.Error()}
+  }
   s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:total,SnapshotID:m.ID,Result:result,Error:s.status.LastError,Kind:"bulk",JobID:bulk.ID})
   if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
   _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)

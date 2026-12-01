@@ -33,22 +33,40 @@ function MemoryBar({used,limit,label}:{used:any;limit:any;label:string}){
  const pct=100*Number(used)/Number(limit)
  return <div className="space-y-2"><div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted"><span>{label}</span><span className="font-medium tabular-nums text-ink">{formatBytes(used)} / {formatBytes(limit)} · {pct.toFixed(1)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100,pct)} aria-valuetext={pct.toFixed(1)+'%'}><div style={{width:Math.min(100,pct)+'%'}} className={'h-full rounded-full '+(pct>=90?'bg-rose-500':pct>=75?'bg-amber-500':'bg-teal-600')}/></div></div>
 }
-export default function ResourceDiagnostics({status}:{status:Obj}){
+function cgroupStat(raw:any):Obj{
+ if(typeof raw!=='string')return {}
+ const out:Obj={}
+ for(const line of raw.split('\n')){const [key,val]=line.trim().split(/\s+/);if(key&&known(val))out[key]=Number(val)}
+ return out
+}
+export default function ResourceDiagnostics({status,restart}:{status:Obj;restart?:Obj|null}){
  const d=status.duckdb||{},r=status.redis||{},c=status.cache||{},storage=status.storage||{},guard=status.warm_guard||{},g=guard.current||{},prior=guard.previous
+ const cg=cgroupStat(status.resource?.sample?.memory_stat),events=cgroupStat(status.resource?.sample?.memory_events),go=status.go_memory||{}
  const memLimit=d.sample_budget?.memory_mb?Number(d.sample_budget.memory_mb)*1000000:known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
  const lastSample=d.sampled_at?time(d.sampled_at):'尚未采样'
  const redisSample=r.sampled_at?time(r.sampled_at):'尚未采样'
  const running=d.active_job==='read'?'查询 / 读取':d.active_job==='write'?'写入 / 预聚合':d.busy?'快照维护':'空闲'
  const redisState=status.redis_ok===true?'连接正常':status.redis_ok===false?'连接异常':'待检查'
  return <div data-testid="resource-diagnostics">
-  <Section title="Analytics Site · Go 进程" description="应用自身运行时内存及缓存统计；不包含独立 Redis 实例的内存。">
-   <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
+  <Section title="同步启停与重启恢复" description="普通同步按持久化意图恢复，首次安装、旧版本未知状态及维护/恢复安全门禁优先。">
+   <FieldGrid items={[['运行状态',status.sync?.paused?'已暂停':status.sync?.running?'同步中':'待命'],['已持久化意图',status.sync?.intent?.known?(status.sync.intent.enabled?'开启':'暂停'):'未知'],['恢复原因',({first_start:'首次初始化',legacy_state_unknown:'旧版本状态未知',persisted_pause:'保持暂停',restart_recovered:'重启自动恢复',operator_pause:'人工暂停',operator_resume:'人工恢复',interrupted_import:'导入中断',pg_maintenance:'PG 维护',pg_maintenance_interrupted:'PG 维护中断',catchup_completed:'追平完成',source_or_restore_changed:'恢复代次或来源变化',invalid_state:'状态无效',persistence_failed:'持久化失败',pg_maintenance_completed:'PG 维护完成'} as Obj)[status.sync?.intent?.reason]||'—'],['自动恢复时间',time(status.sync?.intent?.recovered_at)],['状态更新时间',time(status.sync?.intent?.updated_at)],['状态错误',status.sync?.intent?.error||'—']]}/>
   </Section>
-  {guard.current&&<Section title="容器资源保护与重启诊断" description="基于当前容器的 cgroup v2 指标保护低优先级预热，不扩大资源硬限额；无采样时显示未知。上次记录不是 Kubernetes 终止原因。" testid="warm-resource-guard">
+  <Section title="容器内存构成" description="cgroup 分类口径；Go 属于进程内存的一部分，文件缓存和内核子项不可简单重复相加。">
+   <MemoryBar used={status.resource?.sample?.memory_current} limit={status.resource?.sample?.memory_max} label="容器当前内存 / 硬上限"/>
+   <FieldGrid items={[['匿名内存（含原生分配）',formatBytes(cg.anon)],['文件缓存',formatBytes(cg.file)],['非活跃文件缓存',formatBytes(cg.inactive_file)],['内核内存',formatBytes(cg.kernel)],['达到内存上限（累计）',integer(events.max)],['OOM 事件（累计）',integer(events.oom)],['OOM kill（累计）',integer(events.oom_kill)],['压力等级',g.memory_level===undefined||(!known(g.memory_ratio)&&!known(g.memory_full_avg10))?'未观测':['正常','轻度 ≥60%','高压 ≥70%','取消预热 ≥80%','严重 · 阻止新计算'][g.memory_level]||'—']]}/>
+  </Section>
+  <Section title="K3s 容器退出记录" description="仅查询当前 Pod 的 analytics 容器 lastState；Pod 已重建或权限不足时无法确认上一 Pod 的真实终止原因。">
+   <FieldGrid items={[['当前 Pod 重启次数',integer(restart?.restart_count)],['上次终止原因',restart?.known?(restart.reason||'未知'):'未知'],['退出码',restart?.known?integer(restart.exit_code):'—'],['信号',restart?.known?integer(restart.signal):'—'],['终止时间',restart?.known&&restart.finished_at?new Date(restart.finished_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'],['来源',restart?.known?'Kubernetes lastState':restart?.unavailable||'等待采样']]}/>
+  </Section>
+  <Section title="Analytics Site · Go 进程" description="应用自身 Go 运行时内存，不含 DuckDB 原生分配及独立 Redis；软限制不是容器硬上限。">
+   <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['Go 管理内存（估计）',formatBytes(go.managed_bytes)],['Go 软限制',Number(go.soft_limit_bytes)>9e18?'未设限':formatBytes(go.soft_limit_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
+  </Section>
+  {guard.current&&<Section title="容器资源保护与重启诊断" description="基于工作集、PSI 和内存事件保护预热；新查询及同步在安全边界按实际压力缩减预算或推迟。无采样时不推断故障。" testid="warm-resource-guard">
    <MemoryBar used={g.working_set_bytes} limit={g.memory_limit_bytes} label="容器工作集（扣除可回收 inactive_file）"/>
    <FieldGrid items={[['保护状态',({normal:'正常',unknown:'未观测',tight:'资源紧张 · 降低预热频率',blocked:'暂停新预热',critical:'危险 · 请求取消预热'} as Obj)[g.state]||'—'],['当前阻塞原因',guard.blocked_reason||'—'],['容器 CPU 限额',formatCPUQuota(g.sample?.cpu_max)],['容器内存硬上限',formatBytes(g.sample?.memory_max,true)],['内存当前 / 峰值',formatBytes(g.sample?.memory_current)+' / '+formatBytes(g.sample?.memory_peak)],['CPU PSI some avg10',known(g.cpu_some_avg10)?g.cpu_some_avg10+'%':'—'],['IO PSI full avg10',known(g.io_full_avg10)?g.io_full_avg10+'%':'—'],['内存 PSI full avg10',known(g.memory_full_avg10)?g.memory_full_avg10+'%':'—'],['当前任务',g.activity||'—'],['最近预热目标',g.target||'—'],['异常中断计数',integer(g.consecutive_interruptions)],['重启退避截止',time(g.cooldown_until)],['最近采样',time(g.updated_at)],['诊断保存',g.storage_error?'写入失败':'正常']]}/>
-   {prior&&<div className="rounded-lg border border-line p-3 space-y-2"><h5 className="text-xs font-semibold">上一次进程留存的诊断</h5><FieldGrid items={[['记录时间',time(prior.updated_at)],['任务',prior.activity||'—'],['预热目标',prior.target||'—'],['记录时仍在预热',prior.warm_active?'是':'否'],['内存当前 / 峰值',formatBytes(prior.sample?.memory_current)+' / '+formatBytes(prior.sample?.memory_peak)],['压力状态',prior.state||'—']]}/><details className="text-xs text-muted"><summary>上次 cgroup 事件与压力原始计数</summary><pre className="whitespace-pre-wrap break-all">{[prior.sample?.memory_events,prior.sample?.cpu_stat,prior.sample?.cpu_pressure,prior.sample?.io_pressure,prior.sample?.memory_pressure].filter(Boolean).join('\n\n')||'未采集'}</pre></details></div>}
-   <p className="text-xs text-muted">实际 OOMKilled、退出码及探针失败原因仍以 Pod 上一次终止状态和日志为准。</p>
+   {prior&&<div className="rounded-lg border border-line p-3 space-y-2"><h5 className="text-xs font-semibold">上一次进程留存的诊断</h5><FieldGrid items={[['记录时间',time(prior.updated_at)],['任务',prior.activity||'—'],['预热目标',prior.target||'—'],['记录时仍在预热',prior.warm_active?'是':'否'],['内存当前 / 峰值',formatBytes(prior.sample?.memory_current)+' / '+formatBytes(prior.sample?.memory_peak)],['压力状态',prior.state||'—'],['Go 管理内存',formatBytes(prior.go_memory?.managed_bytes)],['Go Heap',formatBytes(prior.go_memory?.heap_bytes)]]}/><details className="text-xs text-muted"><summary>上次 cgroup 事件与压力原始计数</summary><pre className="whitespace-pre-wrap break-all">{[prior.sample?.memory_events,prior.sample?.cpu_stat,prior.sample?.cpu_pressure,prior.sample?.io_pressure,prior.sample?.memory_pressure].filter(Boolean).join('\n\n')||'未采集'}</pre></details></div>}
+   {Object.keys(guard.target_cooldowns||{}).length>0&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3"><h5 className="text-xs font-semibold text-amber-900">高风险预热目标冷却中</h5><div className="mt-2 space-y-1 text-xs">{Object.entries(guard.target_cooldowns).map(([target,until])=><div key={target} className="flex flex-wrap justify-between gap-2"><span>{target}</span><span>{time(until)}</span></div>)}</div></div>}
+   <p className="text-xs text-muted">进程留存诊断仅说明当时的资源和任务活动；实际 OOMKilled、退出码及探针失败仍以 Kubernetes 记录和日志为准。</p>
   </Section>}
   <Section title="DuckDB · 分析引擎" description="嵌入式引擎，查询与写入串行执行；内存为最近一次任务结束前的缓冲管理器采样，不是实时 RSS 或实际峰值。" extra={<span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">{d.version||'版本待采样'} · {running}</span>} testid="duckdb-diagnostics">
    <MemoryBar used={d.buffer_memory_bytes} limit={memLimit} label="最近缓冲内存 / 该任务预算"/>
