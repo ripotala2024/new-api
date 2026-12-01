@@ -152,6 +152,12 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
   Ack string `json:"ack"`
  }
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupSnapshotID(body.Snapshot)||body.Ack!="activate-on-restart"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ // Resolve pending config before fencing the current warehouse, so an
+ // unrelated saved configuration cannot strand a scheduled restore.
+ if c:=s.opt.Runtime;c!=nil{
+  c.mu.Lock();defer c.mu.Unlock()
+  if c.broken||c.hasPending(){fail(w,409,"RESTORE_RESTART_CONFIG_PENDING");return}
+ }
  release,e:=s.restoreAdmission();if e!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return};defer release()
  root,e:=managedRootPath(base,filepath.Join(".restore-staging",body.Directory),true)
  if e!=nil||root==s.store.Root{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
