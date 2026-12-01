@@ -27,6 +27,8 @@ type restoreResult struct{
  Files int `json:"files"`
  Prepared bool `json:"prepared"`
  OriginalDataAsOf int64 `json:"original_data_as_of,omitempty"`
+ OriginalCoverageStart int64 `json:"original_coverage_start,omitempty"`
+ TrustedDataFrom int64 `json:"trusted_data_from,omitempty"`
  TrustedDataUntil int64 `json:"trusted_data_until,omitempty"`
  ReplayRequired bool `json:"replay_required,omitempty"`
  EmptyTails []emptyTailInfo `json:"empty_tails,omitempty"`
@@ -196,14 +198,20 @@ func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
 
 // Bind only a complete staged directory, never change the active root.
 func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
+ if !s.authenticated(r){fail(w,403,"EMBED_READ_ONLY");return}
  var body struct{
   Directory string `json:"directory"`
   ExpectedSource string `json:"expected_source"`
   Ack string `json:"ack"`
   TrustedUntilDate string `json:"trusted_until_date,omitempty"`
+  TrustedFromDate string `json:"trusted_from_date,omitempty"`
+  ExpectedSnapshot string `json:"expected_snapshot,omitempty"`
+  ExpectedTarget string `json:"expected_target,omitempty"`
+  RetentionToken string `json:"retention_token,omitempty"`
   Resources *EngineBudget `json:"resources,omitempty"`
  }
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupDigest(body.ExpectedSource)||body.Ack!="same-source-lineage"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ if body.TrustedFromDate!=""&&(body.TrustedUntilDate==""||!validBackupSnapshotID(body.ExpectedSnapshot)||!validBackupDigest(body.ExpectedTarget)||!validBackupDigest(body.RetentionToken)){fail(w,400,"RESTORE_PREFLIGHT_REQUIRED");return}
  st:=s.syncer.Status()
  if s.opt.Mode!="mirror"||!st.Paused||st.Running||st.Checkpoint!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
  dir,e:=s.restoreParent();if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
@@ -219,7 +227,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
   reportQueryPhase(ctx,"restore_bind",0,0)
   if e=s.store.validateBudget(budget,resourceSample());e!=nil{return nil,e}
-  result,e:=prepareRestoreTrusted(ctx,root,s.opt.Source,body.ExpectedSource,3600,body.TrustedUntilDate,budget);if e!=nil{return nil,e}
+  result,e:=prepareRestoreWindow(ctx,root,s.opt.Source,body.ExpectedSource,3600,restoreWindowSelection{FromDate:body.TrustedFromDate,UntilDate:body.TrustedUntilDate,SnapshotID:body.ExpectedSnapshot,TargetIdentity:body.ExpectedTarget,RetentionToken:body.RetentionToken},budget);if e!=nil{return nil,e}
   return json.Marshal(result)
  })
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
@@ -256,10 +264,11 @@ func restoreCLI(ctx context.Context,args []string,out io.Writer)error{
   expected:=fs.String("expected-source","","source_identity in restore result")
   ack:=fs.String("ack","","same-source-lineage")
   overlap:=fs.Int("overlap-seconds",3600,"overlap before restored watermarks")
-  trusted:=fs.String("trusted-until-date","","verified prefix ends at this Shanghai midnight (exclusive); required for cross-source restore")
+  trusted:=fs.String("trusted-until-date","","verified interval ends at this Shanghai midnight (exclusive); required for cross-source restore")
+  trustedFrom:=fs.String("trusted-from-date","","verified interval begins at this Shanghai midnight (inclusive)")
   if e:=fs.Parse(args[1:]);e!=nil{return e}
   if fs.NArg()!=0||*ack!="same-source-lineage"||!validBackupDigest(*expected)||*overlap<300||*overlap>86400{return errors.New("explicit source lineage acknowledgement, expected source and bounded overlap required")}
-  result,e:=prepareRestoreTrusted(ctx,*root,bootstrapSource(),*expected,*overlap,*trusted);if e!=nil{return e}
+  result,e:=prepareRestoreWindow(ctx,*root,bootstrapSource(),*expected,*overlap,restoreWindowSelection{FromDate:*trustedFrom,UntilDate:*trusted});if e!=nil{return e}
   return json.NewEncoder(out).Encode(result)
  }
  return errors.New("unsupported backup command")

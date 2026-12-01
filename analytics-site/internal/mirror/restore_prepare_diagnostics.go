@@ -48,6 +48,7 @@ func restorePrepareDiagnostic(err error,phase string)(string,string){
   default:
    switch phase{
    case "restore_inventory":code="RESTORE_SOURCE_INVENTORY_FAILED"
+   case "restore_retention":code="RESTORE_RETENTION_QUERY_FAILED"
    case "restore_manifest","restore_bind":code="RESTORE_MANIFEST_OR_BINDING_FAILED"
    case "restore_anchor_open":code="RESTORE_ENGINE_OPEN_FAILED"
    case "restore_anchor":code="RESTORE_ANCHOR_QUERY_FAILED"
@@ -58,7 +59,7 @@ func restorePrepareDiagnostic(err error,phase string)(string,string){
   }
  }
  // phases are internal fixed constants, never arbitrary input.
- switch phase{case "waiting","cache","restore_inventory","restore_manifest","restore_bind","restore_anchor_open","restore_anchor","restore_target_anchor","restore_tail","restore_publish":default:phase="restore_prepare"}
+ switch phase{case "waiting","cache","restore_inventory","restore_retention","restore_overlap","restore_manifest","restore_bind","restore_anchor_open","restore_anchor","restore_target_anchor","restore_tail","restore_publish":default:phase="restore_prepare"}
  message:=phase
  if detail!=nil&&kindValid(detail.kind){message+=" / "+detail.kind}
  if detail!=nil&&len(detail.day)==10{if _,e:=time.Parse("2006-01-02",detail.day);e==nil{message+=" / "+detail.day}}
