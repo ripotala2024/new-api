@@ -198,6 +198,7 @@ func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
 
 // Bind only a complete staged directory, never change the active root.
 func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
+ if !s.authenticated(r){fail(w,403,"EMBED_READ_ONLY");return}
  var body struct{
   Directory string `json:"directory"`
   ExpectedSource string `json:"expected_source"`

@@ -108,7 +108,7 @@ func restorePreflightView(root string,m Manifest,original,target string,ranges [
    if r.BackupFirstDay==""||d<r.BackupFirstDay{r.BackupFirstDay=d}
    if d>r.BackupLastDay{r.BackupLastDay=d}
   }
-  if r.Kind=="common"&&!r.Empty&&r.FirstSecond<m.DataAsOf&&day(r.FirstNative/specs[r.Kind].Scale)>start{start=day(r.FirstNative/specs[r.Kind].Scale)}
+  if r.Kind=="common"&&!r.Empty&&day(r.FirstNative/specs[r.Kind].Scale)>start{start=day(r.FirstNative/specs[r.Kind].Scale)}
  }
  if start<out.MaxUntilDate{out.SuggestedFromDate=start}
  return out

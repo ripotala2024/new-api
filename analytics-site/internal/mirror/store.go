@@ -32,6 +32,7 @@ type Manifest struct{
 	Bulk *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
  RestoreFloorSequence int64 `json:"restore_floor_sequence,omitempty"`
  RestoreTrustedUntil int64 `json:"restore_trusted_until,omitempty"`
+ RestoreTrustedFrom int64 `json:"restore_trusted_from,omitempty"`
 }
 
 // Store owns one Go writer and serialized DuckDB heavy jobs. Active and recently
@@ -242,7 +243,7 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil,RestoreTrustedFrom:prior.RestoreTrustedFrom}
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
@@ -250,7 +251,13 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	for _,kind:=range kinds{
 		byDay:=map[string][]Row{}
 		latest:=map[string]Row{}
-		for _,r:=range batches[kind]{latest[fmt.Sprintf("%d:%s:%d",len(r.Site),r.Site,r.SourceID)]=r}
+		for _,r:=range batches[kind]{
+   // Task updated_at repair can see old submissions. Do not silently revive
+   // partitions deliberately excluded from a restored lower boundary.
+   // An explicit historical import may still extend coverage intentionally.
+   if prior.RestoreTrustedFrom>0&&(opt.Checkpoint==nil||opt.Checkpoint.Catchup)&&r.CreatedAt<prior.CoverageStart{continue}
+   latest[fmt.Sprintf("%d:%s:%d",len(r.Site),r.Site,r.SourceID)]=r
+  }
 		for _,r:=range latest{byDay[day(r.CreatedAt)]=append(byDay[day(r.CreatedAt)],r)}
 		days:=[]string{};for d:=range byDay{days=append(days,d)};sort.Strings(days)
 		for _,d:=range days{
