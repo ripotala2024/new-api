@@ -149,7 +149,7 @@ try{
  // Use an exact binary size in the API fixture so the unit contract is
  // independent of the runner filesystem size and concurrent writes. The
  // settings page no longer has a storage panel; the size is shown in the
- // resource diagnostics on the sync page.
+ // resource diagnostics on the independent Resource & I/O page.
  await page.route('**/api/analytics/v1/status',async route=>{
   const response=await route.fetch()
   if(!response.ok())return route.fulfill({response})

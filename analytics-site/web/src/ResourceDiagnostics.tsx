@@ -53,7 +53,7 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
   </Section>
   <Section title="容器内存构成" description="cgroup 分类口径；Go 属于进程内存的一部分，文件缓存和内核子项不可简单重复相加。">
    <MemoryBar used={status.resource?.sample?.memory_current} limit={status.resource?.sample?.memory_max} label="容器当前内存 / 硬上限"/>
-   <FieldGrid items={[['匿名内存（含原生分配）',formatBytes(cg.anon)],['文件缓存',formatBytes(cg.file)],['非活跃文件缓存',formatBytes(cg.inactive_file)],['内核内存',formatBytes(cg.kernel)],['达到内存上限（累计）',integer(events.max)],['OOM 事件（累计）',integer(events.oom)],['OOM kill（累计）',integer(events.oom_kill)],['压力等级',g.memory_level===undefined?'—':['正常','轻度 ≥60%','高压 ≥70%','取消预热 ≥80%','严重 · 阻止新计算'][g.memory_level]||'—']]}/>
+   <FieldGrid items={[['匿名内存（含原生分配）',formatBytes(cg.anon)],['文件缓存',formatBytes(cg.file)],['非活跃文件缓存',formatBytes(cg.inactive_file)],['内核内存',formatBytes(cg.kernel)],['达到内存上限（累计）',integer(events.max)],['OOM 事件（累计）',integer(events.oom)],['OOM kill（累计）',integer(events.oom_kill)],['压力等级',g.memory_level===undefined||(!known(g.memory_ratio)&&!known(g.memory_full_avg10))?'未观测':['正常','轻度 ≥60%','高压 ≥70%','取消预热 ≥80%','严重 · 阻止新计算'][g.memory_level]||'—']]}/>
   </Section>
   <Section title="K3s 容器退出记录" description="仅查询当前 Pod 的 analytics 容器 lastState；Pod 已重建或权限不足时无法确认上一 Pod 的真实终止原因。">
    <FieldGrid items={[['当前 Pod 重启次数',integer(restart?.restart_count)],['上次终止原因',restart?.known?(restart.reason||'未知'):'未知'],['退出码',restart?.known?integer(restart.exit_code):'—'],['信号',restart?.known?integer(restart.signal):'—'],['终止时间',restart?.known&&restart.finished_at?new Date(restart.finished_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'],['来源',restart?.known?'Kubernetes lastState':restart?.unavailable||'等待采样']]}/>

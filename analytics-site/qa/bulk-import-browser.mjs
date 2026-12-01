@@ -30,6 +30,7 @@ try{
  await diagnostics.getByText('应用缓存命中率',{exact:true}).waitFor()
  await diagnostics.scrollIntoViewIfNeeded()
  await diagnostics.screenshot({path:path.join(dir,'resource-diagnostics-desktop.png')})
+ await page.getByRole('button',{name:'数据源与同步',exact:true}).click()
  const importTab=tabs.getByRole('tab',{name:'历史导入',exact:true})
  await importTab.click()
  const start=bulk.getByRole('button',{name:'开始批量导入'})

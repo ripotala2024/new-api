@@ -1,5 +1,10 @@
 name: Analytics mirror integration
 on:
+  pull_request:
+    paths:
+      - 'analytics-site/**'
+      - '.github/workflows/analytics-mirror.yml'
+  workflow_dispatch:
   push:
     branches: [feat/ranking-duckdb-lab]
     paths:

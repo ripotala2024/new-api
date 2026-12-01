@@ -37,3 +37,15 @@ func TestManagedSyncIntentWriteFailure(t *testing.T) {
  if e=s.requestResume();e!=errSyncIntentWrite{t.Fatalf("unexpected error %v",e)}
  if !s.Status().Paused{t.Fatal("failed write enabled sync")}
 }
+
+func TestManagedSyncIntentInterruptedBulk(t *testing.T) {
+ store,e:=NewStore(t.TempDir(),400,0);if e!=nil{t.Fatal(e)}
+ s:=NewSyncer(store,Source{},config.Config{},30)
+ s.initializeSyncIntent("source-a","",false)
+ if e=s.requestResume();e!=nil{t.Fatal(e)}
+ // The durable intent must not override an interrupted historical operation.
+ store.active.Bulk=&BulkCheckpoint{}
+ recovered:=NewSyncer(store,Source{},config.Config{},30)
+ recovered.initializeSyncIntent("source-a","",false)
+ if !recovered.Status().Paused{t.Fatal("interrupted bulk operation auto-resumed ordinary sync")}
+}
