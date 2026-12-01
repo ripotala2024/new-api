@@ -84,7 +84,8 @@ func TestNavLevel_ReadonlyUser(t *testing.T) {
 	defer ts.Close()
 
 	groups := decodeNav(t, ts, m, "reader")
-	assert.Equal(t, authz.LevelRead, levelOf(groups, "logaggr"))
+	// 日志归集已并入分析站日志查询，不再作为独立菜单项暴露。
+	assert.Equal(t, "", levelOf(groups, "logaggr"))
 	assert.Equal(t, authz.LevelRead, levelOf(groups, "datasource"))
 	// 合并入口复用 datasource 的 level。
 	assert.Equal(t, authz.LevelRead, levelOf(groups, "balance-monitor"))
