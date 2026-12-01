@@ -24,10 +24,12 @@ type cloudBackupObject struct {
  Format string `json:"format" xml:"-"`
  Size int64 `json:"bytes" xml:"Size"`
  Modified string `json:"modified" xml:"LastModified"`
+ ETag string `json:"etag,omitempty" xml:"ETag"`
 }
 type cloudBackupList struct {
  Objects []cloudBackupObject `json:"objects"`
  NextMarker string `json:"next_marker,omitempty"`
+ TargetID string `json:"target_id"`
 }
 func backupPrefix(c BackupConfig)string{
  if c.S3Prefix==""{return "snapshots/"}
@@ -74,7 +76,7 @@ func signedBackupRead(ctx context.Context,c BackupConfig,u *url.URL)(*http.Respo
  return resp,nil
 }
 func listCloudBackups(ctx context.Context,c BackupConfig,marker string)(cloudBackupList,error){
- result:=cloudBackupList{Objects:[]cloudBackupObject{}}
+ result:=cloudBackupList{Objects:[]cloudBackupObject{},TargetID:backupDeleteTargetID(c)}
  if len(marker)>2048||strings.ContainsAny(marker,"\x00\r\n")||(marker!=""&&!strings.HasPrefix(marker,backupPrefix(c))){return result,errors.New("invalid cloud listing marker")}
  u,e:=backupS3URL(c,"");if e!=nil{return result,e}
  // ListObjects v1 marker contract works with COS GET Bucket and S3.

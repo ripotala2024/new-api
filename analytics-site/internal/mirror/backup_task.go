@@ -18,6 +18,7 @@ const (
 	backupOperationTask    = "backup_task"
 	backupOperationVerify  = "backup_verify"
 	backupOperationRestore = "backup_restore"
+ backupOperationDelete = "backup_delete"
 	backupOperationPG      = "pg_maintenance"
 )
 
