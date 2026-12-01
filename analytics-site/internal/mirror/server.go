@@ -1029,7 +1029,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	if e != nil {
 		return e
 	}
- root,control,unlock,e:=openManagedDataRoot(o.Root,o.RestoreControlDir)
+ root,control,unlock,e:=openManagedDataRoot(o.Root,o.RestoreControlDir,o.Source)
  if e!=nil{return e}
  defer unlock()
  o.Root=root;o.RestoreControlDir=control

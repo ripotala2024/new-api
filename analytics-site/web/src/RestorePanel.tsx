@@ -71,9 +71,9 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
    <p className="text-sm leading-6 text-muted">从 COS / OSS / S3 直接下载归档或已发布对象快照，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，再确认下次启动启用，并重启 analytics-site。不会复制测试机资源设置。</p>
    {activation.enabled&&<div className="rounded-lg border border-line p-3 text-xs leading-6">
     <div>当前运行目录：<code className="break-all">{activation.running_root}</code></div>
-    <div>下次启动目录：<code className="break-all">{activation.next_root}</code></div>
+    <div>固定主数据目录：<code className="break-all">{activation.next_root}</code></div>{activation.selected_root&&<div>已选择恢复暂存：<code className="break-all">{activation.selected_root}</code></div>}
     {activation.previous_root&&<div>回退目录：<code className="break-all">{activation.previous_root}</code></div>}
-    {activation.pending&&<p className="font-medium text-amber-800">已安排启用。请重启 analytics-site；不需要修改挂载或停止 New API。</p>}
+    {activation.pending&&<p className="font-medium text-amber-800">已安排恢复。重启时替换固定主目录，再从恢复水位向目标 PG 追平；不需要修改挂载或停止 New API。</p>}
     {activation.invalid&&<p role="alert" className="text-rose-700">启用记录异常，请停止服务并核对数据目录。</p>}
    </div>}
    <label className="flex gap-2 text-sm"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已暂停普通同步，并确认有足够磁盘空间及分析站维护窗口。</label>
@@ -127,11 +127,11 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     {item.replay_required&&<p className="text-xs text-amber-800">原扫描截止 {timestamp(item.original_data_as_of)}；{item.trusted_data_until?"人工确认截止 "+timestamp(item.trusted_data_until)+"；":""}当前覆盖至 {timestamp(item.data_as_of)}。启用后先从目标 PG 追平，不要将未覆盖尾部用于账单。</p>}
     {!!item.tail_replay?.length&&<div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900 space-y-1"><b>目标 PG 在原扫描尾部发现记录，已回退补录游标</b>{item.tail_replay.map((t:Obj)=><p key={t.kind}>{({common:"使用日志",login:"登录日志",drawing:"绘图日志",task:"任务日志"} as Obj)[t.kind]}：从 {timestamp(t.from)} 补录，首条目标记录 {timestamp(t.first_target_record_at)}。</p>)}<p>启动后恢复普通同步或执行快速追平，即可按原去重规则写回记录。</p></div>}
     {!item.prepared&&<Btn primary disabled={!available||!lineage||!!trustedDate&&!trustAck} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
-    {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>下次启动启用</Btn>}
+    {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>下次启动恢复至主目录</Btn>}
     {item.prepared&&!activation.enabled?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">ANALYTICS_CONTAINER_DATA_DIR={item.directory}</code>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
    </div>)}
    {!staged.length&&<p className="text-xs text-muted">暂无完整暂存包；取消或失败的任务不会发布数据。</p>}
-   {selection&&<Modal title="确认下次启动启用" onClose={()=>setSelection(null)}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照，数据水位 {timestamp(selection.data_as_of)}。当前在线目录不变，旧目录保留。确认备份来源、磁盘空间及后续追平方式。</p><p className="text-xs text-muted">需要你重启 analytics-site；本操作不会自动重启服务或切换 Nginx。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>确认安排启用</Btn></div></div></Modal>}
+   {selection&&<Modal title="确认下次启动启用" onClose={()=>setSelection(null)}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照替换固定主数据目录，恢复水位 {timestamp(selection.data_as_of)}。原仓库数据不参与合并，旧仓库独立归档；恢复水位之后由目标 PG 重新追平。</p><p className="text-xs text-muted">需要你重启 analytics-site；本操作不会自动重启服务或切换 Nginx。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>确认安排启用</Btn></div></div></Modal>}
   </div>
  </Panel>
 }
