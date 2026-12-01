@@ -21,7 +21,8 @@ import React from 'react';
 import { Button, Form } from '@douyinfe/semi-ui';
 import { IconSearch, IconDownload } from '@douyinfe/semi-icons';
 
-import { DATE_RANGE_PRESETS } from '../../../constants/console.constants';
+import { DEFAULT_USAGE_LOG_DATE_RANGE_PRESET } from '../../../constants/console.constants';
+import UsageLogsDateRangePicker from './components/UsageLogsDateRangePicker';
 
 const LogsFilters = ({
   formInitValues,
@@ -51,20 +52,7 @@ const LogsFilters = ({
         <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2'>
           {/* 时间选择器 */}
           <div className='col-span-1 lg:col-span-2'>
-            <Form.DatePicker
-              field='dateRange'
-              className='w-full'
-              type='dateTimeRange'
-              placeholder={[t('开始时间'), t('结束时间')]}
-              showClear
-              pure
-              size='small'
-              presets={DATE_RANGE_PRESETS.map((preset) => ({
-                text: t(preset.text),
-                start: preset.start(),
-                end: preset.end(),
-              }))}
-            />
+            <UsageLogsDateRangePicker t={t} />
           </div>
 
           {/* 其他搜索字段 */}
@@ -179,6 +167,11 @@ const LogsFilters = ({
               onClick={() => {
                 if (formApi) {
                   formApi.reset();
+                  // 时间预设不是注册字段，reset 不会恢复，需单独设回默认；refresh 会按预设重算时间。
+                  formApi.setValue(
+                    'dateRangePreset',
+                    DEFAULT_USAGE_LOG_DATE_RANGE_PRESET,
+                  );
                   setLogType(0);
                   setTimeout(() => {
                     refresh();

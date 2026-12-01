@@ -39,6 +39,10 @@ import {
   renderTaskBillingProcess,
 } from '../../helpers';
 import { ITEMS_PER_PAGE } from '../../constants';
+import {
+  DEFAULT_USAGE_LOG_DATE_RANGE_PRESET,
+  resolveUsageLogDateRange,
+} from '../../constants/console.constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import ParamOverrideEntry from '../../components/table/usage-logs/components/ParamOverrideEntry';
 
@@ -56,12 +60,6 @@ const buildLogTypeQuery = (currentLogType) => {
     return `type=2&stream_status=error`;
   }
   return `type=${currentLogType}`;
-};
-
-// 默认时间范围：当前时间的前一小时到当前时间。
-const getDefaultDateRange = () => {
-  const nowSec = Math.floor(Date.now() / 1000);
-  return [timestamp2string(nowSec - 3600), timestamp2string(nowSec)];
 };
 
 export const useLogsData = () => {
@@ -134,6 +132,10 @@ export const useLogsData = () => {
 
   // Form state
   const [formApi, setFormApi] = useState(null);
+  // 只在挂载时计算一次，首次加载（此时还没有 formApi）与之后翻页使用同一时间范围。
+  const [initialDateRange] = useState(() =>
+    resolveUsageLogDateRange(DEFAULT_USAGE_LOG_DATE_RANGE_PRESET),
+  );
   const formInitValues = {
     username: '',
     token_name: '',
@@ -142,7 +144,10 @@ export const useLogsData = () => {
     group: '',
     request_id: '',
     ip: '',
-    dateRange: getDefaultDateRange(),
+    // dateRangePreset 为选中的时间预设，手动选择时间时为 null。
+    // 这两个值由 UsageLogsDateRangePicker 通过 formApi 读写，不是注册字段，formApi.reset() 不会重置它们。
+    dateRangePreset: DEFAULT_USAGE_LOG_DATE_RANGE_PRESET,
+    dateRange: initialDateRange,
     logType: '0',
   };
 
@@ -276,20 +281,14 @@ export const useLogsData = () => {
     localStorage.setItem(BILLING_DISPLAY_MODE_STORAGE_KEY, billingDisplayMode);
   }, [BILLING_DISPLAY_MODE_STORAGE_KEY, billingDisplayMode]);
 
-  // 获取表单值的辅助函数，确保所有值都是字符串
+  // 读取表单筛选条件。清空时间后，查询仍回退到近 1 小时。
   const getFormValues = () => {
     const formValues = formApi ? formApi.getValues() : {};
-
-    let [start_timestamp, end_timestamp] = getDefaultDateRange();
-
-    if (
-      formValues.dateRange &&
-      Array.isArray(formValues.dateRange) &&
-      formValues.dateRange.length === 2
-    ) {
-      start_timestamp = formValues.dateRange[0];
-      end_timestamp = formValues.dateRange[1];
+    let dateRange = formApi ? formValues.dateRange : initialDateRange;
+    if (!Array.isArray(dateRange) || dateRange.length !== 2) {
+      dateRange = resolveUsageLogDateRange(DEFAULT_USAGE_LOG_DATE_RANGE_PRESET);
     }
+    const [start_timestamp, end_timestamp] = dateRange;
 
     return {
       username: formValues.username || '',
@@ -1003,6 +1002,11 @@ export const useLogsData = () => {
 
   // Refresh function
   const refresh = async () => {
+    // 选中预设时按本次查询的时刻重新计算并写回表单，翻页沿用这次的时间范围。
+    const datePreset = formApi?.getValue('dateRangePreset');
+    if (datePreset) {
+      formApi.setValue('dateRange', resolveUsageLogDateRange(datePreset));
+    }
     setActivePage(1);
     if (SHOW_LOG_STAT) {
       handleEyeClick();
@@ -1014,6 +1018,13 @@ export const useLogsData = () => {
     if (!isAdminUser || exportLoading) return;
 
     const params = getLogQueryParams();
+    // 选中预设时按点击导出的时刻计算，但不写回表单，翻页仍沿用上次查询的时间范围。
+    const datePreset = formApi?.getValue('dateRangePreset');
+    if (datePreset) {
+      const [presetStart, presetEnd] = resolveUsageLogDateRange(datePreset);
+      params.set('start_timestamp', Math.floor(presetStart.getTime() / 1000));
+      params.set('end_timestamp', Math.floor(presetEnd.getTime() / 1000));
+    }
     const start = Number(params.get('start_timestamp'));
     const end = Number(params.get('end_timestamp'));
     if (!(start > 0 && end >= start)) {

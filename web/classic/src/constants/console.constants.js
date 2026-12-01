@@ -47,3 +47,86 @@ export const DATE_RANGE_PRESETS = [
     end: () => dayjs().endOf('month').toDate(),
   },
 ];
+
+// ========== 使用日志时间预设 ==========
+// 分钟、小时、天是截至当前时刻的滚动窗口；今天、昨天按自然日对齐；本周、本月与 DATE_RANGE_PRESETS 一致。
+export const USAGE_LOG_DATE_RANGE_PRESETS = [
+  {
+    key: '5m',
+    text: '5分钟',
+    range: (now) => [now.subtract(5, 'minute'), now],
+  },
+  {
+    key: '30m',
+    text: '30分钟',
+    range: (now) => [now.subtract(30, 'minute'), now],
+  },
+  {
+    key: '1h',
+    text: '1小时',
+    range: (now) => [now.subtract(1, 'hour'), now],
+  },
+  {
+    key: '3h',
+    text: '3小时',
+    range: (now) => [now.subtract(3, 'hour'), now],
+  },
+  {
+    key: '12h',
+    text: '12小时',
+    range: (now) => [now.subtract(12, 'hour'), now],
+  },
+  {
+    key: '24h',
+    text: '24小时',
+    range: (now) => [now.subtract(24, 'hour'), now],
+  },
+  {
+    key: '2d',
+    text: '2天',
+    range: (now) => [now.subtract(2 * 24, 'hour'), now],
+  },
+  {
+    key: '7d',
+    text: '7天',
+    range: (now) => [now.subtract(7 * 24, 'hour'), now],
+  },
+  {
+    key: '30d',
+    text: '30天',
+    range: (now) => [now.subtract(30 * 24, 'hour'), now],
+  },
+  {
+    key: 'today',
+    text: '今天',
+    range: (now) => [now.startOf('day'), now],
+  },
+  {
+    key: 'yesterday',
+    text: '昨天',
+    range: (now) => [
+      now.subtract(1, 'day').startOf('day'),
+      now.subtract(1, 'day').endOf('day'),
+    ],
+  },
+  {
+    key: 'week',
+    text: '本周',
+    range: (now) => [now.startOf('week'), now.endOf('week')],
+  },
+  {
+    key: 'month',
+    text: '本月',
+    range: (now) => [now.startOf('month'), now.endOf('month')],
+  },
+];
+
+export const DEFAULT_USAGE_LOG_DATE_RANGE_PRESET = '1h';
+
+// 按调用时刻把预设换算成 [开始, 结束] 的 Date 数组。
+export const resolveUsageLogDateRange = (presetKey) => {
+  const preset = USAGE_LOG_DATE_RANGE_PRESETS.find(
+    (item) => item.key === presetKey,
+  );
+  return preset.range(dayjs()).map((date) => date.toDate());
+};
