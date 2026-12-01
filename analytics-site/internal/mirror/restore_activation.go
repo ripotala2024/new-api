@@ -20,6 +20,7 @@ type dataActivation struct {
  Previous string `json:"previous"`
  RequestedAt int64 `json:"requested_at"`
  ExpectedSnapshot string `json:"expected_snapshot,omitempty"`
+ FixedRoot bool `json:"fixed_root,omitempty"`
 }
 type dataActivationStatus struct{
  Enabled bool `json:"enabled"`
@@ -61,6 +62,7 @@ func readDataActivation(base string)(dataActivation,bool,error){
 // Fixed-root promotion no longer switches mounts: use the configured root as
 // its own stable control volume. Never infer a new parent for a legacy
 // manually selected staging/archive root; that layout needs explicit review.
+func automaticMirrorControl(control string)bool{return control==""||control=="off"}
 func mirrorRestoreControl(root,control string)string{
  if control!=""&&control!="off"{return control}
  for _,part:=range strings.Split(filepath.Clean(root),string(filepath.Separator)){
@@ -73,7 +75,7 @@ func mirrorRestoreControl(root,control string)string{
 // Keep the selected root's existing lock as well, so maintenance tools cannot
 // acquire the directory while it is active. Never fall back silently if the
 // selected root is missing.
-func openManagedDataRoot(configured,control string,source Source)(root,base string,unlock func(),err error){
+func openManagedDataRoot(configured,control string,source Source,automatic ...bool)(root,base string,unlock func(),err error){
  root,err=filepath.Abs(configured);if err!=nil{return}
  if control==""||control=="off"{
   if err=os.MkdirAll(root,0700);err!=nil{return}
@@ -94,7 +96,7 @@ func openManagedDataRoot(configured,control string,source Source)(root,base stri
  if root!=base{rootUnlock,e=lockRoot(root);if e!=nil{err=e;return}}
  // The control lock and the fixed data-root lock remain held through the
  // entire offline promotion and the following service lifetime.
- if err=promoteSelectedDataRoot(base,target,source);err!=nil{return}
+ if err=promoteSelectedDataRoot(base,target,source,automatic...);err!=nil{return}
  unlock=func(){if rootUnlock!=nil{rootUnlock()};baseUnlock()}
  ok=true
  return
@@ -105,7 +107,7 @@ func(s *Server) activationStatus()dataActivationStatus{
  if base==""{return out}
  a,found,e:=readDataActivation(base)
  if e!=nil{out.Invalid=true;return out}
- if !found{return out}
+ if !found||s.opt.RestoreAutoControl&&!a.FixedRoot{return out}
  selected,_:=managedRootPath(base,a.Active,false)
  out.PreviousRoot,_=managedRootPath(base,a.Previous,false)
  out.Pending=selected!=out.RunningRoot
@@ -158,7 +160,7 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
  if e!=nil||validatePreparedActivation(root,identity,body.Snapshot)!=nil||validateSourceSite(root,s.opt.Source.LocalSite)!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  active,e:=filepath.Rel(base,root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  previous,e:=filepath.Rel(base,s.store.Root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
- e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:active,Previous:previous,RequestedAt:time.Now().Unix(),ExpectedSnapshot:body.Snapshot})
+ e=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:active,Previous:previous,RequestedAt:time.Now().Unix(),ExpectedSnapshot:body.Snapshot,FixedRoot:true})
  // A durability error can occur after rename; block writers if the on-disk
  // record nevertheless changed. Never advertise a successful write on error.
  state:=s.activationStatus()
@@ -192,7 +194,7 @@ func activationRollbackCLI(args []string,out io.Writer)error{
  // Permit rollback even if the selected new directory is missing. Only
  // the destination must exist; its full snapshot is verified on startup.
  current,e:=readBootstrapText(filepath.Join(prev,"CURRENT"));if e!=nil{return e}
- next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix(),ExpectedSnapshot:current}
+ next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix(),ExpectedSnapshot:current,FixedRoot:true}
  if e=durableJSON(filepath.Join(base,activationFile),next);e!=nil{return e}
  return json.NewEncoder(out).Encode(next)
 }
