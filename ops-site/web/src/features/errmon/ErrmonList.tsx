@@ -245,9 +245,20 @@ function EventCard({
   )
 }
 
-export function ErrmonList({ state, onChange }: { state: ListState; onChange: Dispatch<SetStateAction<ListState>> }) {
+export function ErrmonList({
+  state,
+  onChange,
+  embedded = false,
+  canWriteOverride,
+}: {
+  state: ListState
+  onChange: Dispatch<SetStateAction<ListState>>
+  embedded?: boolean
+  canWriteOverride?: boolean
+}) {
   const { navigate } = useApp()
-  const canWrite = useCanWrite(NAV_ID)
+  const canWriteFromContext = useCanWrite(NAV_ID)
+  const canWrite = canWriteOverride ?? canWriteFromContext
   const narrow = useNarrow()
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [handleId, setHandleId] = useState<number | null>(null)
@@ -371,16 +382,18 @@ export function ErrmonList({ state, onChange }: { state: ListState; onChange: Di
 
   return (
     <>
-      <MobileSubnav items={errorSubnav} current={NAV_ID} />
-      <PageHeader
-        title="报错监控"
-        description={
-          <>
-            业务站报错日志本地归集 · 每分钟拉各业务站 <code className="rounded bg-slate-100 px-1 text-xs">type=5</code> 错误日志，按{' '}
-            <code className="rounded bg-slate-100 px-1 text-xs">站点 + 渠道 + 模型 + 状态码</code> 合并为报错事件；跨站链路实时查主站，不落本地表
-          </>
-        }
-      />
+      {!embedded && <MobileSubnav items={errorSubnav} current={NAV_ID} />}
+      {!embedded && (
+        <PageHeader
+          title="报错监控"
+          description={
+            <>
+              业务站报错日志本地归集 · 每分钟拉各业务站 <code className="rounded bg-slate-100 px-1 text-xs">type=5</code> 错误日志，按{' '}
+              <code className="rounded bg-slate-100 px-1 text-xs">站点 + 渠道 + 模型 + 状态码</code> 合并为报错事件；跨站链路实时查主站，不落本地表
+            </>
+          }
+        />
+      )}
       {!canWrite && <ReadonlyNote />}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
