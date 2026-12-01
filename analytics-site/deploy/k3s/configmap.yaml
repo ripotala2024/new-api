@@ -12,7 +12,7 @@ data:
   ANALYTICS_ENVIRONMENT_NAME: "" # 页面显示名；可修改，最多 80 字符，不影响数据绑定。
   ANALYTICS_LOCAL_SITE: "" # 必填。迁移原卷时使用原站点 ID；新建仓库使用唯一且长期稳定的 ID。
   ANALYTICS_DATA_DIR: "/data" # 容器挂载点；不要填宿主绝对路径。
-  ANALYTICS_RESTORE_CONTROL_DIR: "off" # 迁移首启禁用重启切卷；独立验收后才可设 /data。
+  ANALYTICS_RESTORE_CONTROL_DIR: "" # 默认使用固定主数据目录管理恢复；旧 off 同样自动启用，不切换挂载。
   ANALYTICS_CONFIG_DIR: "/data/.runtime-config" # 保留原目录、权限 0700 和原加密主密钥。
   # 监听 :3004 由 StatefulSet 的显式 ANALYTICS_LISTEN 设置，须与 Service 一致。
   ANALYTICS_INSECURE_HTTP: "0" # Secure cookie；生产通过受控 HTTPS，不公开 Pod/NodePort。
