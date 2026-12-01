@@ -37,7 +37,7 @@ type rootPromotion struct{
  NewEntries []string `json:"new_entries"`
  RequestedAt int64 `json:"requested_at"`
 }
-func pathInside(parent,child string)bool{
+func promotionPathInside(parent,child string)bool{
  rel,e:=filepath.Rel(parent,child)
  return e==nil&&(rel=="."||rel!=".."&&!strings.HasPrefix(rel,".."+string(filepath.Separator)))
 }
@@ -60,9 +60,9 @@ func validRootPromotion(base string,p rootPromotion)bool{
   found:=false;for _,x:=range p.NewEntries{if x==name{found=true}};if !found{return false}
  }
  for _,rel:=range []string{p.Source,p.Target,p.Archive,p.Previous}{if _,e:=managedRootPath(base,rel,false);e!=nil{return false}}
- if !strings.HasPrefix(p.Archive,previousDataDir+string(filepath.Separator))||p.Source==p.Target||p.Source==p.Archive||p.Previous==p.Target||p.Previous==p.Source{return false}
- if pathInside(filepath.Join(base,p.Source),filepath.Join(base,p.Target))||pathInside(filepath.Join(base,p.Source),filepath.Join(base,p.Archive))||pathInside(filepath.Join(base,p.Archive),filepath.Join(base,p.Source)){return false}
- if p.Target!="."&&(pathInside(filepath.Join(base,p.Target),filepath.Join(base,p.Source))||pathInside(filepath.Join(base,p.Target),filepath.Join(base,p.Archive))){return false}
+ if !strings.HasPrefix(p.Archive,previousDataDir+string(filepath.Separator))||p.Source=="."||p.Source==p.Target||p.Source==p.Archive||p.Previous==p.Target||p.Previous==p.Source{return false}
+ if promotionPathInside(filepath.Join(base,p.Source),filepath.Join(base,p.Target))||promotionPathInside(filepath.Join(base,p.Source),filepath.Join(base,p.Archive))||promotionPathInside(filepath.Join(base,p.Archive),filepath.Join(base,p.Source)){return false}
+ if p.Target!="."&&(promotionPathInside(filepath.Join(base,p.Target),filepath.Join(base,p.Source))||promotionPathInside(filepath.Join(base,p.Target),filepath.Join(base,p.Archive))){return false}
  return true
 }
 func readRootPromotion(base string)(rootPromotion,bool,error){
@@ -118,8 +118,20 @@ func promoteSelectedDataRoot(base,target string,source Source)error{
  if !pending&&!found{return nil}
  fixed,e:=managedRootPath(base,target,true);if e!=nil{return e}
  if !pending&&a.Active==target{
-  _,e=verifyPromotionWarehouse(fixed,source,a.ExpectedSnapshot)
-  return e
+  identity,e:=source.Identity();if e!=nil{return e}
+  if e=validateActivationRoot(fixed,identity,false);e!=nil{return e}
+  if e=validateSourceSite(fixed,source.LocalSite);e!=nil{return e}
+  // A legacy rollback can already point to the configured root. Consume
+  // its expected snapshot once, otherwise later successful sync would
+  // look like corruption on the following restart.
+  if a.ExpectedSnapshot!=""{
+   if _,e=verifyPromotionWarehouse(fixed,source,a.ExpectedSnapshot);e!=nil{return e}
+   a.ExpectedSnapshot=""
+   return durableJSON(filepath.Join(base,activationFile),a)
+  }
+  // The ordinary startup loads and verifies CURRENT immediately after
+  // this check; avoid hashing a large warehouse twice on every restart.
+  return nil
  }
  if !found{return errors.New("restore promotion has no activation record")}
  identity,e:=source.Identity();if e!=nil{return e}
@@ -129,7 +141,7 @@ func promoteSelectedDataRoot(base,target string,source Source)error{
   selected=p.Source
  }
  src,e:=managedRootPath(base,selected,true);if e!=nil{return e}
- if selected==target||pathInside(src,fixed)||target!="."&&pathInside(fixed,src){return errors.New("overlapping restore data directories")}
+ if selected==target||promotionPathInside(src,fixed)||target!="."&&promotionPathInside(fixed,src){return errors.New("overlapping restore data directories")}
  u,e:=lockRoot(src);if e!=nil{return e};defer u()
  if !pending{
   id,e:=verifyPromotionWarehouse(src,source,a.ExpectedSnapshot);if e!=nil{return e}

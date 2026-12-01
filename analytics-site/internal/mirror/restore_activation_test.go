@@ -69,3 +69,15 @@ func TestManagedPromotionResumesInterruptedRename(t *testing.T){
  prior,e:=NewStore(archive,400,0);if e!=nil||prior.Current().ID!=old.ID{t.Fatalf("archive invalid %v",e)}
  if _,e=os.Stat(filepath.Join(base,rootPromotionFile));!os.IsNotExist(e){t.Fatal("promotion journal remains")}
 }
+
+func TestManagedPromotionRejectsChangedSelectedSnapshot(t *testing.T){
+ base:=t.TempDir();source:=Source{DSN:"postgres://reader:fixture@localhost:5432/test?sslmode=disable",LocalSite:"fixture"}
+ old:=promotionFixture(t,base,source,100)
+ rel:=filepath.Join(".restore-staging","restore-fixture")
+ selected:=promotionFixture(t,filepath.Join(base,rel),source,1)
+ if selected.ID==old.ID{t.Fatal("fixture IDs must differ")}
+ if e:=durableJSON(filepath.Join(base,activationFile),dataActivation{Version:1,Active:rel,Previous:".",RequestedAt:time.Now().Unix(),ExpectedSnapshot:old.ID});e!=nil{t.Fatal(e)}
+ if _,_,u,e:=openManagedDataRoot(base,base,source);e==nil{u();t.Fatal("changed selected snapshot accepted")}
+ store,e:=NewStore(base,400,0);if e!=nil||store.Current().ID!=old.ID{t.Fatalf("invalid restore changed fixed root %v",e)}
+ if _,e=os.Stat(filepath.Join(base,rootPromotionFile));!os.IsNotExist(e){t.Fatal("invalid selection created promotion journal")}
+}
