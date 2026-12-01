@@ -16,7 +16,8 @@ function matchNavItem(items: NavItem[], route: Route) {
   if (route.raw === '/f/datasource/#linked' || route.raw.startsWith(`${linkedViewPath}?`)) {
     return items.find((item) => item.id === 'linked-sites')
   }
-  const native = findNativePage(route.path)
+  const nativeId = route.path === '/f/mhome/monitor' && route.query.get('kind') === 'availability' ? 'probe-availability' : undefined
+  const native = findNativePage(route.path, nativeId)
   if (native) return items.find((item) => item.id === native.navId)
   return items.find((item) => item.path === route.raw)
 }
@@ -70,7 +71,7 @@ export function App() {
   // hash 为空或不可访问时落到第一个可访问的导航项（S-3）。
   const activeItem = matchedItem || items[0]
   const route = matchedItem || !activeItem ? requestedRoute : parseRoute(activeItem.path)
-  const nativeCandidate = activeItem ? findNativePage(route.path) : undefined
+  const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
 
   const isLinkedView = activeItem?.id === 'linked-sites'
