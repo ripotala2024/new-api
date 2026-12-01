@@ -82,7 +82,7 @@ func (s *Syncer) Status() SyncStatus {
   if cp.Pages>s.status.Bulk.Pages {
    st.LastPageAt=m.GeneratedAt
    // A publication timestamp is not a measured batch duration.
-   st.Rate=0
+   st.Rate=0;st.LastBatchRows=0;st.LastBatchBytes=0;st.LastBatchStop=""
   }
  }
  return out
@@ -246,6 +246,7 @@ var errBulkBusy = errors.New("sync busy")
 var errBulkRange = errors.New("invalid bulk import date range")
 var errBulkBatch = errors.New("invalid bulk import batch size")
 var errBulkSourceTimeout = errors.New("invalid bulk source timeout")
+var errBulkSourceBatchBudget = errors.New("invalid or unsafe historical source batch byte budget")
 var errBulkPause = errors.New("pause ordinary sync first")
 var errBulkJob = errors.New("bulk job not active or changed")
 var errBulkCheckpoint = errors.New("bulk checkpoint missing, invalid or changed")
@@ -263,6 +264,10 @@ type BulkImportStatus struct {
 	Retries int `json:"retries"`
  SourceRetries int `json:"source_retries"`
  SourceTimeoutSeconds int `json:"source_timeout_seconds"`
+ SourceBatchMB int `json:"source_batch_mb"`
+ LastBatchRows int `json:"last_batch_rows,omitempty"`
+ LastBatchBytes int `json:"last_batch_bytes,omitempty"`
+ LastBatchStop string `json:"last_batch_stop,omitempty"`
  SourceRetryReason string `json:"source_retry_reason,omitempty"`
 	Phase string `json:"phase"`
 	RankDay string `json:"rank_day,omitempty"`
@@ -300,6 +305,7 @@ type BulkCheckpoint struct{
  KindRows [4]int `json:"kind_rows"`
  LastCreatedPositions [4]Cursor `json:"last_created_positions,omitempty"`
  SourceTimeoutSeconds int `json:"source_timeout_seconds,omitempty"`
+ SourceBatchMB int `json:"source_batch_mb,omitempty"`
  BatchSize int `json:"batch_size"`
  Budget EngineBudget `json:"budget"`
  Catchup bool `json:"catchup,omitempty"`
@@ -316,6 +322,8 @@ func cloneBulkCheckpoint(cp *BulkCheckpoint)*BulkCheckpoint{if cp==nil{return ni
 func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  if cp==nil||cp.ID==""||!validBulkRange(cp.From,cp.To)||cp.CertifiedEnd>cp.To||cp.KindIndex<0||cp.KindIndex>len(kinds)||cp.Rows<0||cp.Pages<0||cp.BatchSize<1||cp.BatchSize>MaxBatchRows{return false}
  if cp.SourceTimeoutSeconds!=0&&!validBulkSourceTimeout(cp.SourceTimeoutSeconds){return false}
+ if cp.SourceBatchMB!=0&&!validSourceBatchMB(cp.SourceBatchMB){return false}
+ if cp.Catchup&&bulkSourceBatchMB(cp.SourceBatchMB)!=defaultSourceBatchMB{return false}
  if cp.Catchup{if !validCatchupRate(cp.IOBytesPerSecond)||cp.IOOpsPerSecond<0||cp.IOOpsPerSecond>100000||cp.CertifiedEnd!=cp.To{return false}}else if cp.IOBytesPerSecond!=0||cp.IOOpsPerSecond!=0||cp.AutoResume{return false}
  if cp.TaskRepairFrom==0{
   if cp.TaskRepairCursor!=(Cursor{})||cp.TaskRepairDone{return false}
@@ -334,7 +342,7 @@ func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  return cp.Cursor.Stamp>=cp.From*scale&&cp.Cursor.Stamp<=cp.To*scale&&cp.Cursor.ID>=0
 }
 func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
- st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,SourceTimeoutSeconds:bulkSourceTimeout(cp.SourceTimeoutSeconds),Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume,TaskRepairFrom:cp.TaskRepairFrom,TaskRepairDone:cp.TaskRepairDone}
+ st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,SourceTimeoutSeconds:bulkSourceTimeout(cp.SourceTimeoutSeconds),SourceBatchMB:bulkSourceBatchMB(cp.SourceBatchMB),Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume,TaskRepairFrom:cp.TaskRepairFrom,TaskRepairDone:cp.TaskRepairDone}
  if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else if cp.Catchup&&!cp.TaskRepairDone{
   st.Phase="task_repair";st.Kind="task";st.CompletedKinds=len(kinds)-1;st.CursorUnix=cp.TaskRepairCursor.Stamp
   if st.CursorUnix==0{st.CursorUnix=cp.From}
@@ -344,6 +352,7 @@ func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
 type bulkRunOptions struct{
  Budget *EngineBudget
  SourceTimeoutSeconds int
+ SourceBatchMB int
  ResumeID string
  Catchup bool
  ExpectedSnapshot string
@@ -436,6 +445,9 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	}
  if opt.SourceTimeoutSeconds!=0{if !validBulkSourceTimeout(opt.SourceTimeoutSeconds){return nil,BulkImportStatus{},errBulkSourceTimeout};cp.SourceTimeoutSeconds=opt.SourceTimeoutSeconds}
  cp.SourceTimeoutSeconds=bulkSourceTimeout(cp.SourceTimeoutSeconds)
+ if opt.SourceBatchMB!=0{cp.SourceBatchMB=opt.SourceBatchMB}
+ cp.SourceBatchMB=bulkSourceBatchMB(cp.SourceBatchMB)
+ if !sourceBatchBudgetAllowed(cp.SourceBatchMB,budget)||opt.Catchup&&cp.SourceBatchMB!=defaultSourceBatchMB{return nil,BulkImportStatus{},errBulkSourceBatchBudget}
  if opt.Catchup{
   cp.Catchup=true;cp.IOBytesPerSecond=opt.IOBytesPerSecond;cp.IOOpsPerSecond=int64(s.cfg.IOOpsPerSecond);cp.AutoResume=opt.AutoResume
   if cp.TaskRepairFrom==0{
@@ -516,6 +528,9 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  for _,kind:=range append(append([]string{},kinds...),"channels","users"){if !inv[kind]{return total,errors.New("single PG source missing required relation or SELECT grant: "+kind)}}
  old:=s.Store.Current()
  effective:=batchSize
+ pullCtx:=context.WithValue(ctx,sourceTimeoutKey{},bulkSourceTimeout(cp.SourceTimeoutSeconds))
+ pullCtx=context.WithValue(pullCtx,sourceBatchMBKey{},defaultSourceBatchMB)
+ if !cp.Catchup{pullCtx=context.WithValue(pullCtx,sourceBatchMBKey{},bulkSourceBatchMB(cp.SourceBatchMB))}
  for cp.KindIndex<len(kinds)||cp.Catchup&&!cp.TaskRepairDone{
   index:=cp.KindIndex
   repairing:=index==len(kinds)
@@ -536,7 +551,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    for{
     started:=time.Now()
     s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.mu.Unlock()
-    page,e:=source.Pull(context.WithValue(ctx,sourceTimeoutKey{},bulkSourceTimeout(cp.SourceTimeoutSeconds)),kind,mode,cursor,upper,effective)
+    page,e:=source.Pull(pullCtx,kind,mode,cursor,upper,effective)
     if e!=nil{
      // No failed read page has committed anything. Retry the same cursor
      // and cutoff, independently of DuckDB resource retry counters.
@@ -582,7 +597,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    st.EffectiveBatch=effective;st.Phase=phase;st.CursorUnix=page.Next.Stamp/scale
    st.TaskRepairDone=cp.TaskRepairDone
    if cp.Catchup&&cp.KindIndex==len(kinds)&&!cp.TaskRepairDone{st.CompletedKinds=len(kinds)-1;st.Kind="task";st.Phase="task_repair";st.CursorUnix=cp.TaskRepairCursor.Stamp}
-   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix()}
+   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix();st.LastBatchRows=len(page.Rows);st.LastBatchBytes=page.Bytes;st.LastBatchStop=page.StopReason}
    s.mu.Unlock()
    break
   }

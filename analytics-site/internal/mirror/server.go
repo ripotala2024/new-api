@@ -829,6 +829,7 @@ type bulkImportRequest struct {
 	ToDate string `json:"to_date"`
 	BatchSize *int `json:"batch_size"`
  SourceTimeoutSeconds *int `json:"source_timeout_seconds,omitempty"`
+ SourceBatchMB *int `json:"source_batch_mb,omitempty"`
 	Resources *EngineBudget `json:"resources,omitempty"`
 	ResumeID string `json:"resume_id,omitempty"`
 }
@@ -858,6 +859,7 @@ func (s *Server) parseBulkRequest(w http.ResponseWriter, r *http.Request) (body 
 		return
 	}
  if body.SourceTimeoutSeconds!=nil&&!validBulkSourceTimeout(*body.SourceTimeoutSeconds){fail(w,400,"INVALID_SOURCE_TIMEOUT");return}
+ if body.SourceBatchMB!=nil&&!validSourceBatchMB(*body.SourceBatchMB){fail(w,400,"INVALID_SOURCE_BATCH_MB");return}
 	return body, from.Unix(), to.Unix(), batchSize, true
 }
 
@@ -867,7 +869,7 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
 	// The legacy synchronous API retains its default maintenance budget.
-	if body.Resources!=nil||body.ResumeID!=""{fail(w,400,"USE_BULK_START_FOR_OPTIONS");return}
+	if body.Resources!=nil||body.ResumeID!=""||body.SourceBatchMB!=nil{fail(w,400,"USE_BULK_START_FOR_OPTIONS");return}
 	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
 		return
@@ -893,7 +895,7 @@ func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
 	if !ok { return }
 	// Rejected requests must not affect a running warm. The syncer invokes
 	// onReserved after it owns the writer and before starting the worker.
- opt:=bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm};if body.SourceTimeoutSeconds!=nil{opt.SourceTimeoutSeconds=*body.SourceTimeoutSeconds}
+ opt:=bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm};if body.SourceTimeoutSeconds!=nil{opt.SourceTimeoutSeconds=*body.SourceTimeoutSeconds};if body.SourceBatchMB!=nil{opt.SourceBatchMB=*body.SourceBatchMB}
  job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,opt)
 	switch {
 	case errors.Is(e,errBulkBusy):
@@ -902,7 +904,9 @@ func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
 		fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST")
 	case errors.Is(e,errBulkCheckpoint):
 		fail(w,409,"BULK_CHECKPOINT_CHANGED")
-	case errors.Is(e,errEngineBudget):
+	case errors.Is(e,errBulkSourceBatchBudget):
+  fail(w,400,"UNSAFE_SOURCE_BATCH_MB")
+ case errors.Is(e,errEngineBudget):
 		fail(w,400,"UNSAFE_ENGINE_BUDGET")
 	case errors.Is(e,errSpillSpace):
 		fail(w,507,"SPILL_DISK_LOW")
