@@ -82,7 +82,7 @@ func (s *Syncer) Status() SyncStatus {
   if cp.Pages>s.status.Bulk.Pages {
    st.LastPageAt=m.GeneratedAt
    // A publication timestamp is not a measured batch duration.
-   st.Rate=0;st.LastBatchRows=0;st.LastBatchBytes=0;st.LastBatchStop=""
+   st.Rate=0;st.LastBatchRows=0;st.LastBatchBytes=0;st.LastBatchStop="";st.LastBatchTiming=nil
   }
  }
  return out
@@ -268,6 +268,7 @@ type BulkImportStatus struct {
  LastBatchRows int `json:"last_batch_rows,omitempty"`
  LastBatchBytes int `json:"last_batch_bytes,omitempty"`
  LastBatchStop string `json:"last_batch_stop,omitempty"`
+ LastBatchTiming *bulkPageTiming `json:"last_batch_timing,omitempty"`
  SourceRetryReason string `json:"source_retry_reason,omitempty"`
 	Phase string `json:"phase"`
 	RankDay string `json:"rank_day,omitempty"`
@@ -552,6 +553,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
     started:=time.Now()
     s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.mu.Unlock()
     page,e:=source.Pull(pullCtx,kind,mode,cursor,upper,effective)
+    timing:=&bulkPageTiming{PGReadMS:time.Since(started).Milliseconds()}
     if e!=nil{
      // No failed read page has committed anything. Retry the same cursor
      // and cutoff, independently of DuckDB resource retry counters.
@@ -581,7 +583,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    if !validBulkCheckpoint(next){return total,errors.New("invalid next bulk checkpoint")}
    // Even an empty exhausted page commits its category cursor. Never advance
    // the normal watermarks until the final rank-state publication succeeds.
-   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true})
+   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true,Timing:timing})
    if e!=nil{
     if !resourceRetryable(e)||effective<=1||retries>=5||ctx.Err()!=nil{return total,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
     effective=(effective+1)/2;retries++
@@ -591,13 +593,16 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
     continue
    }
    cp=next;total=cp.Rows
-   seconds:=time.Since(started).Seconds();if seconds<.001{seconds=.001}
+   elapsed:=time.Since(started)
+   timing.TotalMS=elapsed.Milliseconds()
+   timing.OtherMS=max(0,timing.TotalMS-timing.PGReadMS-timing.EngineOpenMS-timing.StageMS-timing.CompareMS-timing.ParquetMS-timing.VerifyMS-timing.PublishMS)
+   seconds:=elapsed.Seconds();if seconds<.001{seconds=.001}
    s.mu.Lock();st:=&s.status.Bulk
    s.status.Rows=total;st.Rows=total;st.Pages=cp.Pages;st.KindRows=cp.KindRows;st.CompletedKinds=cp.KindIndex
    st.EffectiveBatch=effective;st.Phase=phase;st.CursorUnix=page.Next.Stamp/scale
    st.TaskRepairDone=cp.TaskRepairDone
    if cp.Catchup&&cp.KindIndex==len(kinds)&&!cp.TaskRepairDone{st.CompletedKinds=len(kinds)-1;st.Kind="task";st.Phase="task_repair";st.CursorUnix=cp.TaskRepairCursor.Stamp}
-   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix();st.LastBatchRows=len(page.Rows);st.LastBatchBytes=page.Bytes;st.LastBatchStop=page.StopReason}
+   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix();st.LastBatchRows=len(page.Rows);st.LastBatchBytes=page.Bytes;st.LastBatchStop=page.StopReason;st.LastBatchTiming=timing}
    s.mu.Unlock()
    break
   }
