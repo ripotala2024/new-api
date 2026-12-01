@@ -24,6 +24,9 @@ type runtimeFieldView struct{
  Pending bool `json:"pending"`
  Editable bool `json:"editable"`
  Legacy bool `json:"legacy,omitempty"`
+ Storage string `json:"storage,omitempty"`
+ ConfigMapValue *string `json:"configmap_value,omitempty"`
+ PortalOverride bool `json:"portal_override,omitempty"`
 }
 type runtimeConfigDiff struct{
  Key string `json:"key"`
@@ -35,6 +38,8 @@ type runtimeConfigDiff struct{
 }
 type runtimeEdit struct{
  ExpectedVersion uint64 `json:"expected_version"`
+ KubeVersion string `json:"kube_resource_version,omitempty"`
+ KubeRollback bool `json:"kube_rollback,omitempty"`
  Changes map[string]*string `json:"changes,omitempty"`
  RestoreVersion *uint64 `json:"restore_version,omitempty"`
  Confirm bool `json:"confirm,omitempty"`
@@ -148,13 +153,17 @@ func runtimeHTTPError(w http.ResponseWriter,e error){
 }
 func(s *Server) runtimeConfigView(w http.ResponseWriter,r *http.Request){
  c:=s.opt.Runtime;if c==nil{fail(w,404,"CONFIG_CENTER_DISABLED");return}
- c.mu.Lock();defer c.mu.Unlock();writeJSON(w,200,c.view())
+ c.mu.Lock();defer c.mu.Unlock();writeJSON(w,200,s.unifiedConfigView(r.Context()))
 }
 func(s *Server) runtimeConfigPreview(w http.ResponseWriter,r *http.Request){
  c:=s.opt.Runtime;if c==nil{fail(w,404,"CONFIG_CENTER_DISABLED");return}
  var req runtimeEdit;if decode(w,r,&req)!=nil{fail(w,400,"INVALID_CONFIG_REQUEST");return}
  c.mu.Lock();defer c.mu.Unlock()
- values,e:=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{runtimeHTTPError(w,e);return}
+ if s.routesKubeEdit(req){
+  plan,e:=s.planKubeRuntime(r.Context(),req);if e!=nil{runtimeHTTPError(w,e);return}
+  writeJSON(w,200,s.kubeRuntimePreview(plan));return
+ }
+ values,e:=s.localRuntimeCandidate(req);if e!=nil{runtimeHTTPError(w,e);return}
  effective:=c.effective(values)
  o,_,e:=s.validateRuntimeCandidate(effective);if e!=nil{runtimeHTTPError(w,e);return}
  diff:=c.diff(c.effective(c.state.Current.Values),effective)
@@ -179,9 +188,15 @@ func(s *Server) runtimeConfigTest(w http.ResponseWriter,r *http.Request){
  c:=s.opt.Runtime;if c==nil{fail(w,404,"CONFIG_CENTER_DISABLED");return}
  var req runtimeEdit;if decode(w,r,&req)!=nil{fail(w,400,"INVALID_CONFIG_REQUEST");return}
  c.mu.Lock();defer c.mu.Unlock()
+ if s.routesKubeEdit(req){
+  plan,e:=s.planKubeRuntime(r.Context(),req);if e!=nil{runtimeHTTPError(w,e);return}
+  ctx,cancel:=context.WithTimeout(r.Context(),12*time.Second);defer cancel()
+  if e=s.testRuntimeConnection(ctx,plan.options,req.TestGroup);e!=nil{runtimeHTTPError(w,e);return}
+  writeJSON(w,200,map[string]any{"ok":true,"scope":"syntax-and-budget"});return
+ }
  values:=cloneValues(c.state.Current.Values);var e error
  if req.ExpectedVersion!=c.state.Current.Version{runtimeHTTPError(w,errors.New("CONFIG_REVISION_CONFLICT"));return}
- if len(req.Changes)>0||req.RestoreVersion!=nil{values,e=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{runtimeHTTPError(w,e);return}}
+ if len(req.Changes)>0||req.RestoreVersion!=nil{values,e=s.localRuntimeCandidate(req);if e!=nil{runtimeHTTPError(w,e);return}}
  o,_,e:=s.validateRuntimeCandidate(c.effective(values));if e!=nil{runtimeHTTPError(w,e);return}
  ctx,cancel:=context.WithTimeout(r.Context(),12*time.Second);defer cancel()
  if e=s.testRuntimeConnection(ctx,o,req.TestGroup);e!=nil{runtimeHTTPError(w,e);return}
@@ -194,9 +209,10 @@ func(s *Server) runtimeConfigTest(w http.ResponseWriter,r *http.Request){
 // For hot-only edits, reserve the writer and engine slots, persist first,
 // then swap in-memory policy; no mutation occurs on validation failure.
 func(s *Server) commitRuntime(ctx context.Context,req runtimeEdit)error{
+ if s.routesKubeEdit(req){p,e:=s.planKubeRuntime(ctx,req);if e!=nil{return e};_,e=s.applyKubeRuntime(ctx,p);return e}
  c:=s.opt.Runtime
  if s.syncer.Status().PGMaintenanceHold{return errors.New("PG_MAINTENANCE_ACTIVE")}
- values,e:=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{return e}
+ values,e:=s.localRuntimeCandidate(req);if e!=nil{return e}
  desired:=c.effective(values);o,cfg,e:=s.validateRuntimeCandidate(desired);if e!=nil{return e}
  if equalRuntimeValues(values,c.state.Current.Values){return nil}
  if s.activationBlocked(){return errors.New("CONFIG_RESTART_REQUIRED")}
@@ -240,14 +256,14 @@ func(s *Server) runtimeConfigSave(w http.ResponseWriter,r *http.Request){
  var req runtimeEdit;if decode(w,r,&req)!=nil||!req.Confirm{fail(w,400,"CONFIG_CONFIRM_REQUIRED");return}
  c.mu.Lock();defer c.mu.Unlock()
  if e:=s.commitRuntime(r.Context(),req);e!=nil{runtimeHTTPError(w,e);return}
- writeJSON(w,200,c.view())
+ writeJSON(w,200,s.unifiedConfigView(r.Context()))
 }
 func(s *Server) saveLegacySettings(w http.ResponseWriter,r *http.Request,cfg config.Config){
  c:=s.opt.Runtime;c.mu.Lock();defer c.mu.Unlock()
  if c.hasPending(){runtimeHTTPError(w,errors.New("CONFIG_RESTART_REQUIRED"));return}
  changes:=map[string]*string{}
  for k,v:=range syncConfigValues(cfg){if c.active[k]!=v{value:=v;changes[k]=&value}}
- if len(changes)>0{if e:=s.commitRuntime(r.Context(),runtimeEdit{ExpectedVersion:c.state.Current.Version,Changes:changes,Confirm:true});e!=nil{runtimeHTTPError(w,e);return}}
+ if len(changes)>0{req:=runtimeEdit{ExpectedVersion:c.state.Current.Version,Changes:changes,Confirm:true};if e:=s.bindLegacyKubeVersion(r.Context(),&req);e!=nil{runtimeHTTPError(w,e);return};if e:=s.commitRuntime(r.Context(),req);e!=nil{runtimeHTTPError(w,e);return}}
  writeJSON(w,200,s.syncer.Config())
 }
 func(s *Server) saveLegacyCurrency(w http.ResponseWriter,r *http.Request,rate float64){
@@ -255,7 +271,7 @@ func(s *Server) saveLegacyCurrency(w http.ResponseWriter,r *http.Request,rate fl
  if c.hasPending(){runtimeHTTPError(w,errors.New("CONFIG_RESTART_REQUIRED"));return}
  value:=strconv.FormatFloat(rate,'g',-1,64)
  if c.active["ANALYTICS_CURRENCY_RATE"]!=value{
-  if e:=s.commitRuntime(r.Context(),runtimeEdit{ExpectedVersion:c.state.Current.Version,Changes:map[string]*string{"ANALYTICS_CURRENCY_RATE":&value},Confirm:true});e!=nil{runtimeHTTPError(w,e);return}
+  req:=runtimeEdit{ExpectedVersion:c.state.Current.Version,Changes:map[string]*string{"ANALYTICS_CURRENCY_RATE":&value},Confirm:true};if e:=s.bindLegacyKubeVersion(r.Context(),&req);e!=nil{runtimeHTTPError(w,e);return};if e:=s.commitRuntime(r.Context(),req);e!=nil{runtimeHTTPError(w,e);return}
  }
  writeJSON(w,200,s.currency())
 }
