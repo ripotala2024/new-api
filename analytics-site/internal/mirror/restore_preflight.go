@@ -77,8 +77,6 @@ func readRestorePGRanges(ctx context.Context,source Source)([]restorePGRange,err
   if e!=nil{return nil,&restorePrepareFailure{stage:"restore_retention",kind:kind,cause:sourceReadFailure(ctx,"retention latest",e)}}
   r.FirstSecond=r.FirstNative/spec.Scale
   r.LastSecond=r.LastNative/spec.Scale
-  // Exclude a partial millisecond drawing second at the lower boundary.
-  if r.FirstNative%spec.Scale!=0{r.FirstSecond++}
   if r.FirstNative<=0||r.LastNative<r.FirstNative{return nil,&restorePrepareFailure{stage:"restore_retention",kind:kind,cause:errRestoreNoOverlap}}
   out=append(out,r)
  }
@@ -99,6 +97,7 @@ func restoreRetentionToken(snapshotID,target string,ranges []restorePGRange)stri
 }
 func restorePreflightView(root string,m Manifest,original,target string,ranges []restorePGRange)restorePreflightResult{
  out:=restorePreflightResult{Directory:root,SnapshotID:m.ID,SourceIdentity:original,TargetIdentity:target,SameIdentity:original==target,CoverageStart:m.CoverageStart,DataAsOf:m.DataAsOf,Ranges:append([]restorePGRange(nil),ranges...),MaxUntilDate:day(m.DataAsOf),RetentionToken:restoreRetentionToken(m.ID,target,ranges),ObservedAt:time.Now().Unix()}
+ commonAvailable:=false
  start:=day(m.CoverageStart)
  if m.CoverageStart!=todayStart(time.Unix(m.CoverageStart,0)){start=day(m.CoverageStart+86400)}
  for i:=range out.Ranges{
@@ -108,9 +107,12 @@ func restorePreflightView(root string,m Manifest,original,target string,ranges [
    if r.BackupFirstDay==""||d<r.BackupFirstDay{r.BackupFirstDay=d}
    if d>r.BackupLastDay{r.BackupLastDay=d}
   }
-  if r.Kind=="common"&&!r.Empty&&day(r.FirstNative/specs[r.Kind].Scale)>start{start=day(r.FirstNative/specs[r.Kind].Scale)}
+  if r.Kind=="common"&&!r.Empty&&r.BackupFirstDay!=""{
+   commonAvailable=r.FirstSecond<m.DataAsOf&&r.LastSecond>=m.CoverageStart
+   if first:=day(r.FirstSecond);first>start{start=first}
+  }
  }
- if start<out.MaxUntilDate{out.SuggestedFromDate=start}
+ if commonAvailable&&start<out.MaxUntilDate{out.SuggestedFromDate=start}
  return out
 }
 func inspectStagedRestore(ctx context.Context,root string,source Source,expected,snapshotID string)(restorePreflightResult,error){

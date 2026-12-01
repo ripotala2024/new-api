@@ -55,7 +55,9 @@ func(s *Store) restoreWindowAnchors(ctx context.Context,m Manifest,ranges map[st
    if ranges!=nil{
     r,ok:=ranges[kind]
     if !ok||r.Empty{return &restorePrepareFailure{stage:"restore_overlap",kind:kind,cause:errRestoreNoOverlap}}
-    lower=max(lower,r.FirstSecond);upper=min(upper,r.LastSecond+1)
+    earliest:=r.FirstSecond
+    if r.FirstNative%specs[kind].Scale!=0{earliest++}
+    lower=max(lower,earliest);upper=min(upper,r.LastSecond+1)
     if lower>=upper{return &restorePrepareFailure{stage:"restore_overlap",kind:kind,cause:errRestoreNoOverlap}}
    }
    search:=func(reverse bool,lo,hi int64)(restoreAnchor,error){
