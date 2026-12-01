@@ -79,9 +79,22 @@ func restoreAnchorBefore(a,b restoreAnchor,reverse bool)bool{
  if reverse{return a.CreatedAt>b.CreatedAt||(a.CreatedAt==b.CreatedAt&&a.ID>b.ID)}
  return a.CreatedAt<b.CreatedAt||(a.CreatedAt==b.CreatedAt&&a.ID<b.ID)
 }
+// Keep the exact existing identity predicate, but distinguish missing
+// records from differences. Only fixed field names leave the verifier.
+func restoreAnchorMismatchFields(expected,actual restoreAnchor,missing bool)[]string{
+ if missing{return []string{"id_not_found"}}
+ fields:=[]string{}
+ if actual.ID!=expected.ID{fields=append(fields,"id")}
+ if actual.CreatedAt!=expected.CreatedAt{fields=append(fields,"created_at")}
+ if actual.SourceID!=expected.SourceID{fields=append(fields,"source_id")}
+ if actual.Site!=expected.Site{fields=append(fields,"site")}
+ if actual.RequestID!=expected.RequestID{fields=append(fields,"request_id")}
+ return fields
+}
 func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnchor)error{
  conn,e:=source.connect(ctx);if e!=nil{return &restorePrepareFailure{stage:"restore_target_anchor",cause:errRestoreTargetConnection}};defer conn.Close(context.Background())
- for _,a:=range anchors{
+ for i,a:=range anchors{
+  reportQueryPhase(ctx,"restore_target_anchor",i,len(anchors))
   var id,stamp,sourceID int64;site,requestID:=source.LocalSite,""
   spec,ok:=specs[a.Kind];if !ok{return errors.New("invalid restore anchor kind")}
   if a.Kind=="common"{
@@ -92,8 +105,16 @@ func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnc
    e=conn.QueryRow(ctx,"SELECT id,"+spec.Stamp+" FROM public."+spec.Table+" WHERE id=$1",a.ID).Scan(&id,&stamp)
    sourceID=id
   }
-  if e!=nil&&!errors.Is(e,pgx.ErrNoRows){return &restorePrepareFailure{stage:"restore_target_anchor",kind:a.Kind,cause:sourceReadFailure(ctx,"target anchor",e)}}
-  if e!=nil||id!=a.ID||stamp/spec.Scale!=a.CreatedAt||sourceID!=a.SourceID||site!=a.Site||requestID!=a.RequestID{return &restorePrepareFailure{stage:"restore_target_anchor",kind:a.Kind,cause:errRestoreAnchorMismatch}}
+  detail:=&restorePrepareFailure{stage:"restore_target_anchor",kind:a.Kind,day:day(a.CreatedAt),anchorID:a.ID,anchorCreatedAt:a.CreatedAt}
+  if e!=nil&&!errors.Is(e,pgx.ErrNoRows){detail.cause=sourceReadFailure(ctx,"target anchor",e);return detail}
+  mismatch:=restoreAnchorMismatchFields(a,restoreAnchor{Kind:a.Kind,ID:id,SourceID:sourceID,Site:site,RequestID:requestID,CreatedAt:stamp/spec.Scale},errors.Is(e,pgx.ErrNoRows))
+  if len(mismatch)>0{
+   detail.cause=errRestoreAnchorMismatch
+   detail.mismatchFields=mismatch
+   if e==nil{detail.targetCreatedAt=stamp/spec.Scale}
+   return detail
+  }
+  reportQueryPhase(ctx,"restore_target_anchor",i+1,len(anchors))
  }
  return nil
 }

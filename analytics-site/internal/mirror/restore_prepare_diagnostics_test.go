@@ -45,3 +45,15 @@ func TestRestoreAnchorsTrustedPrefixUsesRealParquet(t *testing.T){
  if len(anchors)!=2||anchors[0].ID!=1||anchors[1].ID!=2{t.Fatalf("unexpected anchors %+v",anchors)}
  if store.Current().ID!=m.ID{t.Fatal("read-only anchor check changed CURRENT")}
 }
+
+func TestRestoreTargetAnchorMismatchIdentifiesFieldsWithoutExposingValues(t *testing.T){
+ expected:=restoreAnchor{Kind:"common",ID:42,SourceID:41,CreatedAt:1794000000,Site:"private-site",RequestID:"private-request"}
+ same:=expected
+ if got:=restoreAnchorMismatchFields(expected,same,false);len(got)!=0{t.Fatalf("identical anchor rejected: %v",got)}
+ if got:=restoreAnchorMismatchFields(expected,same,true);strings.Join(got,",")!="id_not_found"{t.Fatalf("missing anchor: %v",got)}
+ actual:=same;actual.CreatedAt++;actual.SourceID++;actual.Site="other-private-site";actual.RequestID="other-private-request"
+ fields:=restoreAnchorMismatchFields(expected,actual,false)
+ if strings.Join(fields,",")!="created_at,source_id,site,request_id"{t.Fatalf("mismatch fields: %v",fields)}
+ code,detail:=restorePrepareDiagnostic(&restorePrepareFailure{stage:"restore_target_anchor",kind:"common",anchorID:expected.ID,anchorCreatedAt:expected.CreatedAt,targetCreatedAt:actual.CreatedAt,mismatchFields:fields,cause:errRestoreAnchorMismatch},"restore_target_anchor")
+ if code!="RESTORE_ANCHOR_MISMATCH"||!strings.Contains(detail,"id=42")||!strings.Contains(detail,"mismatch=created_at,source_id,site,request_id")||!strings.Contains(detail,"target_created_at=")||strings.Contains(detail,"private"){t.Fatalf("unexpected diagnostic %s %s",code,detail)}
+}

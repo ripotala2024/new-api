@@ -14,6 +14,8 @@ var errRestoreTargetConnection=errors.New("target connection failed")
 type restorePrepareFailure struct{
  stage,kind,day string
  bucket,parts int
+ anchorID,anchorCreatedAt,targetCreatedAt int64
+ mismatchFields []string
  cause error
 }
 func(e *restorePrepareFailure) Error()string{return e.stage+": "+e.cause.Error()}
@@ -61,5 +63,15 @@ func restorePrepareDiagnostic(err error,phase string)(string,string){
  if detail!=nil&&kindValid(detail.kind){message+=" / "+detail.kind}
  if detail!=nil&&len(detail.day)==10{if _,e:=time.Parse("2006-01-02",detail.day);e==nil{message+=" / "+detail.day}}
  if detail!=nil&&detail.parts>0{message+=fmt.Sprintf(" / bucket %d/%d",detail.bucket+1,detail.parts)}
+ if detail!=nil&&phase=="restore_target_anchor"{
+  if detail.anchorID>0{message+=fmt.Sprintf(" / id=%d",detail.anchorID)}
+  if detail.anchorCreatedAt>0{message+=" / expected_created_at="+time.Unix(detail.anchorCreatedAt,0).In(tz).Format(time.RFC3339)}
+  if detail.targetCreatedAt>0&&detail.targetCreatedAt!=detail.anchorCreatedAt{message+=" / target_created_at="+time.Unix(detail.targetCreatedAt,0).In(tz).Format(time.RFC3339)}
+  fields:=[]string{}
+  for _,name:=range detail.mismatchFields{
+   switch name{case "id_not_found","id","created_at","source_id","site","request_id":fields=append(fields,name)}
+  }
+  if len(fields)>0{message+=" / mismatch="+strings.Join(fields,",")}
+ }
  return code,message
 }
