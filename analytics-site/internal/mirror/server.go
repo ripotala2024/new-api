@@ -114,7 +114,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
 		return o, err
 	}
 	o.Backup = backup
- if o.Mode=="mirror"{o.RestoreControlDir=get("ANALYTICS_RESTORE_CONTROL_DIR")}
+ if o.Mode=="mirror"{o.RestoreControlDir=mirrorRestoreControl(o.Root,get("ANALYTICS_RESTORE_CONTROL_DIR"))}
  customerGet:=get
  if enabled:=get(customerAPIEnabled);enabled!=""{
   if enabled!="0"&&enabled!="1"{return o,fmt.Errorf("invalid %s",customerAPIEnabled)}
