@@ -37,7 +37,12 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "logaggr"}, fakeFeature{id: "datasource"}},
+		AllFeatures: []shell.Feature{
+			fakeFeature{id: "channel"},
+			fakeFeature{id: "logaggr"},
+			fakeFeature{id: "errmon"},
+			fakeFeature{id: "datasource"},
+		},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

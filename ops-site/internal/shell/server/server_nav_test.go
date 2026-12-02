@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +22,7 @@ func authedReq(t *testing.T, srv *Server, path string) *http.Request {
 	return req
 }
 
-// TestFeaturesNavReflectsMounted 验证 /api/features 含所有挂载 feature 的 {id,title}。
+// TestFeaturesNavReflectsMounted 验证 /api/features 含所有已挂载可见 feature 以及超管分析站嵌入入口，且顺序符合菜单编排。
 func TestFeaturesNavReflectsMounted(t *testing.T) {
 	all := []shell.Feature{
 		fakeFeature{id: "channel"},
@@ -34,22 +33,26 @@ func TestFeaturesNavReflectsMounted(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/api/features"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code=%d", rec.Code)
-	}
+	require.Equal(t, http.StatusOK, rec.Code)
+
 	var out struct {
 		Features []navItem `json:"features"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+
+	gotIDs := make([]string, 0, len(out.Features))
+	for _, item := range out.Features {
+		gotIDs = append(gotIDs, item.ID)
 	}
-	if len(out.Features) != 3 {
-		t.Fatalf("want 3 nav items, got %d (%+v)", len(out.Features), out.Features)
-	}
-	ids := out.Features[0].ID + "," + out.Features[1].ID + "," + out.Features[2].ID
-	if !strings.Contains(ids, "channel") || !strings.Contains(ids, "portal") || !strings.Contains(ids, "sqltpl") {
-		t.Errorf("nav ids=%q, want channel+sqltpl+portal", ids)
-	}
+	assert.Equal(t, []string{
+		"analytics-overview",
+		"analytics-rank",
+		"channel",
+		"analytics-bills",
+		"analytics-logs",
+		"sqltpl",
+		"portal",
+	}, gotIDs)
 }
 
 // TestRootRedirectsWhenEnabled 验证 / 重定向到持久化 SPA 外壳。
