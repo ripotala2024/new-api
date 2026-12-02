@@ -71,12 +71,14 @@ func sameEmbed(a,b embedClaims)bool{return a.Page==b.Page&&a.Parent==b.Parent&&a
 // Existing management access token, never an inference token. Check against
 // this warehouse's fixed source using a parameterized, read-only query.
 // Do not SELECT or return the token, do not mirror it, and suppress PG errors.
+// Send only a domain-separated digest as the PG parameter, not the bearer token.
 func(s Source) embedAdmin(ctx context.Context,uid int64,token string)(bool,error){
  ctx,cancel:=context.WithTimeout(context.WithValue(ctx,sourceTimeoutKey{},5),5*time.Second);defer cancel()
  conn,e:=s.connect(ctx);if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  defer conn.Close(context.Background())
  var ok bool
- e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND access_token=$2 AND status=1 AND role IN (10,100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,token).Scan(&ok)
+ digest:=sha256.Sum256([]byte("analytics-admin-sk-v1|"+token))
+ e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:]).Scan(&ok)
  if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  return ok,nil
 }

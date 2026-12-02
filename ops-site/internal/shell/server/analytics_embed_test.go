@@ -54,3 +54,14 @@ func TestAnalyticsBindingRequiresSuperAdminAndExactOrigin(t *testing.T){
  w=run("GET","/analytics/embed/config?station=a&page=rank","ops","","")
  if w.Code!=200||strings.Contains(w.Body.String(),st.SK){t.Fatal("credential exposed",w.Code)}
 }
+
+func TestAnalyticsEmbedNeverFollowsCredentialRedirect(t *testing.T){
+ st:=station.Station{ID:"a",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
+ calls:=0
+ client:=&http.Client{Transport:analyticsRoundTrip(func(r *http.Request)(*http.Response,error){
+  calls++
+  if calls!=1{t.Fatal("redirect followed")}
+  return &http.Response{StatusCode:307,Header:http.Header{"Location":[]string{"https://evil.example.test/collect"}},Body:io.NopCloser(strings.NewReader(""))},nil
+ })}
+ if _,e:=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","https://ops.example.test","overview",st);e==nil||calls!=1{t.Fatal("redirect should fail closed",e,calls)}
+}

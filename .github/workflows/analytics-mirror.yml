@@ -60,6 +60,19 @@ jobs:
         env:
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
         run: python3 analytics-site/qa/mirror-e2e.py
+      - name: Verify existing admin SK embedding against isolated PostgreSQL and Redis
+        env:
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: |
+          trap 'docker rm -f -v analytics-embed-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name analytics-embed-ci --network host --cpus=1 --memory=1g \
+            -e ANALYTICS_MODE=mirror -e ANALYTICS_MIRROR_ACK=isolated-readonly -e ANALYTICS_LOCAL_SITE=ci-embed-fixture \
+            -e ANALYTICS_MIRROR_PG_DSN -e ANALYTICS_REDIS_URL -e ANALYTICS_REDIS_NAMESPACE=ci-embed \
+            -e ANALYTICS_ADMIN_PASSWORD -e ANALYTICS_INSECURE_HTTP=0 -e ANALYTICS_INITIAL_DAYS=7 -e ANALYTICS_START_PAUSED=1 \
+            -e ANALYTICS_LISTEN=127.0.0.1:3005 analytics-site:mirror-test serve
+          python3 analytics-site/qa/embed-e2e.py
       - name: Verify offline bootstrap, guarded rebind and online catch-up
         env:
           ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable

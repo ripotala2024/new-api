@@ -128,7 +128,10 @@ func requestAnalyticsTicket(ctx context.Context,client *http.Client,target,paren
  req.Header.Set("X-Analytics-Action","1")
  req.Header.Set("Authorization","Bearer "+st.SK)
  req.Header.Set("New-Api-User",strconv.Itoa(st.UID))
- resp,e:=client.Do(req)
+ // A bound destination may never redirect a credential-bearing request.
+ safeClient:=*client
+ safeClient.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+ resp,e:=safeClient.Do(req)
  if e!=nil{return ticket,errors.New("analytics ticket unavailable")}
  defer resp.Body.Close()
  if resp.StatusCode!=200{return ticket,errors.New("analytics source administrator verification failed or service unavailable")}

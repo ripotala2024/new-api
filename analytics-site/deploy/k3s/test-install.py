@@ -128,7 +128,7 @@ class InstallationTest(unittest.TestCase):
         check(local,live)
         check(local+'  ANALYTICS_EMBED_PARENT_ORIGIN: "https://other.example"\n',live)
         live['data']['ANALYTICS_CONFIG_LOCKED']='ANALYTICS_MIRROR_PG_DSN,ANALYTICS_EMBED_PARENT_ORIGIN'
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(helpers['ConfigError']):
             check(local,live)
         for name in ('configmap.yaml','statefulset.yaml','secret.example.yaml'):
             self.assertNotIn('ANALYTICS_EMBED_', (BASE/name).read_text())
