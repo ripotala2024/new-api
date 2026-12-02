@@ -108,8 +108,8 @@ export function ChannelCard({
   const running = Boolean(group)
   const inflight = group?.inflight ?? 0
   const tps = computeTps(points)
-  const canOperate = canWrite && ready && !readonly
-  const disabledReason = !canWrite ? READONLY_TITLE : readonly ? '当前为只读模式' : !ready ? '压测服务未就绪' : undefined
+  const canOperate = canWrite && ready && !readonly && model.credential_source !== 'missing'
+  const disabledReason = !canWrite ? READONLY_TITLE : readonly ? '当前为只读模式' : !ready ? '压测服务未就绪' : model.credential_source === 'missing' ? '该模型未配置可用 SK' : undefined
 
   const totalReq = stats?.total ?? 0
   const successReq = stats?.success ?? 0

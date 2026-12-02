@@ -7,6 +7,7 @@ import { SessionExpiredError, describeError, getJSON, isAbort, sendJSON, withQue
 import { thousands } from '../../lib/format'
 import { useRemote, useSubmitting } from '../../lib/useRemote'
 import { ChannelCard } from './ChannelCard'
+import { BenchmarkSettingsModal } from './BenchmarkSettingsModal'
 import { OverviewTable } from './OverviewTable'
 import { RecentRequests } from './RecentRequests'
 import {
@@ -82,6 +83,7 @@ export function BenchmarkPage() {
   const [bulkAction, setBulkAction] = useState<'start-all' | 'stop-all' | null>(null)
   const [recentModel, setRecentModel] = useState(() => route.query.get('model') ?? '')
   const [recentRefreshSeq, setRecentRefreshSeq] = useState(0)
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   // 地址查询串带 ?model=... 时同步筛选最近请求。
   const modelParam = route.query.get('model')
@@ -103,6 +105,7 @@ export function BenchmarkPage() {
   const ready = Boolean(cfg?.ready)
   const backendReadonly = Boolean(cfg?.readonly)
   const canOperate = canWrite && ready && !backendReadonly
+  const canConfigure = canWrite && Boolean(cfg?.config_editable) && !backendReadonly
   const writeDisabledTitle = !canWrite ? READONLY_TITLE : backendReadonly ? '当前为只读模式' : !ready ? '压测服务未就绪' : undefined
 
   const { runningSet, groupMap, totalInflight, totalWorkers, totals } = useMemo(() => {
@@ -215,6 +218,9 @@ export function BenchmarkPage() {
         description="实时观测各模型 Token 吞吐、延迟分位（P50/P95/P99）与异常分类，支持按模型启停压测与持久化明细回查"
         extra={
           <>
+            <Btn icon="settings" disabled={!canConfigure} title={!canWrite ? READONLY_TITLE : undefined} onClick={() => setSettingsOpen(true)}>
+              压测设置
+            </Btn>
             <Btn
               variant="primary"
               icon="zap"
@@ -300,9 +306,9 @@ export function BenchmarkPage() {
         >
           <Icon name="alert" className="mt-0.5 shrink-0 text-amber-600" />
           <div className="min-w-0 flex-1">
-            <div className="font-semibold">压测服务当前未就绪（降级只读）</div>
+            <div className="font-semibold">压测服务当前未就绪</div>
             <p className="mt-0.5 break-words text-xs leading-relaxed text-amber-800">
-              {cfg.init_err || 'OPS_BENCH_SK 未配置或配置加载失败，历史请求记录仍可查看。'}
+              {cfg.init_err || '可通过压测设置配置 SK 和模型；历史请求记录仍可查看。'}
             </p>
           </div>
         </div>
@@ -378,7 +384,7 @@ export function BenchmarkPage() {
                   icon="zap"
                   text={
                     cfg && !cfg.ready
-                      ? '未配置压测模型或 OPS_BENCH_SK，完成配置并重启后即可在此发起压测。'
+                      ? '尚未配置压测模型或可用 SK，请在压测设置中完成配置，无需重启服务。'
                       : '暂无压测模型 · 配置模型后可查看吞吐、延迟和异常。'
                   }
                 />
@@ -413,6 +419,9 @@ export function BenchmarkPage() {
           />
         </>
       ) : null}
+      {settingsOpen && cfg?.defaults && (
+        <BenchmarkSettingsModal config={cfg} canWrite={canConfigure} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterMutation} />
+      )}
     </>
   )
 }

@@ -8,15 +8,23 @@ export const SOFT_W = 32
 export const SOFT_Q = 100
 export const READONLY_TITLE = '只读权限，无法操作'
 
-export type BenchmarkModel = {
-  name: string
-  workers: number
-  qps: number
+export type BenchmarkParams = {
+  base_url: string
+  timeout_sec: number
   stream: boolean
   prompt_target_tokens: number
   max_tokens: number
   temperature: number
-  categories: string[] | null
+  categories: string[]
+}
+
+export type BenchmarkModel = BenchmarkParams & {
+  name: string
+  workers: number
+  qps: number
+  overrides: Partial<BenchmarkParams>
+  sk_configured: boolean
+  credential_source: 'model' | 'global' | 'env' | 'missing'
 }
 
 export type BenchmarkConfigResponse = {
@@ -25,6 +33,13 @@ export type BenchmarkConfigResponse = {
   ready: boolean
   init_err: string
   readonly?: boolean
+  defaults?: BenchmarkParams
+  retain_days?: number
+  config_editable?: boolean
+  global_sk_configured?: boolean
+  env_sk_configured?: boolean
+  sk_encryption_available?: boolean
+  available_categories?: string[]
 }
 
 export type GroupInfo = {
