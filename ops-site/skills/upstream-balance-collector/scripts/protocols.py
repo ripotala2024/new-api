@@ -32,7 +32,10 @@ def number(value, limit=10**9, strings=False, integer=False):
     if type(value) not in (int, float, Decimal) and not (strings and type(value) is str):
         raise CollectError("data_missing")
     try:
-        d = Decimal(str(value))
+        text = str(value)
+        if len(text) > 128:
+            raise ValueError()
+        d = Decimal(text)
         if not d.is_finite() or d.copy_abs() > Decimal(limit) or (integer and d != d.to_integral_value()):
             raise ValueError()
         return d
@@ -53,15 +56,22 @@ def parse(site, obj, expected):
         raw = number(obj["data"].get("quota"), 5*10**14, integer=True)
         amount = raw / Decimal(500000)
     elif site == "sub2api":
-        if obj.get("isValid") is False:
+        valid = obj.get("isValid")
+        if valid is not None and type(valid) is not bool:
+            raise CollectError("data_missing")
+        if valid is False:
             raise CollectError("auth_expired")
         if obj.get("unit") is not None and obj["unit"] != "USD":
             raise CollectError("currency_mismatch")
         field = "balance" if obj.get("balance") is not None else "remaining"
         amount = raw = number(obj.get(field))
         if field == "remaining":
-            kind = "subscription_remaining" if obj.get("mode") == "subscription" else "unknown"
-        elif obj.get("mode") == "subscription":
+            # The original Go contract explicitly allows remaining in the
+            # unrestricted wallet mode. Preserve it without conflating subscriptions.
+            mode = obj.get("mode")
+            kind = ("subscription_remaining" if mode == "subscription" else
+                    "available" if mode == "unrestricted" else "unknown")
+        elif obj.get("mode") not in (None, "unrestricted"):
             kind = "unknown"
     elif site == "kimi":
         if type(obj.get("code")) is not int or obj.get("code") != 0 or obj.get("status") is not True or not isinstance(obj.get("data"), dict):
