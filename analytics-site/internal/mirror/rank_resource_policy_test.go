@@ -30,7 +30,7 @@ func TestRankingFallbackOnlyReturnsCompleteBundle(t *testing.T){
   calls++
   if !serial{return map[string]RankPage{"user":{}},oom}
   if len(dims)!=1{t.Fatal("fallback retained multiple dimensions")}
-  return map[string]RankPage{dims[0]:{Total:calls}},nil
+  return map[string]RankPage{dims[0]:{Total:int64(calls)}},nil
  })
  if e!=nil||calls!=1+len(dimensions)||len(result)!=len(dimensions){t.Fatal("fallback did not complete all dimensions",calls,e,result)}
  calls=0
