@@ -198,7 +198,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	budget := &analyticsBillBudget{limit: r.maxBytes}
 	artifacts := make([]AnalyticsBillArtifact, 0)
 	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
-  err = r.store.Read(ctx, func(dbCtxDB *sql.DB) error {
+  err = r.store.ReadContext(ctx,func(ctx context.Context,dbCtxDB *sql.DB)error{
 			if err := ctx.Err(); err != nil {
 				return err
 			}

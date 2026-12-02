@@ -84,7 +84,7 @@ func legacyLogWire(r Record)Record{
 func(s *Store) logCompatList(ctx context.Context,m Manifest,q Query,p logCompatRequest)(out logCompatPage,err error){
  out=logCompatPage{Page:p.Page,PageSize:p.PageSize}
  offset:=int64(p.Page-1)*int64(p.PageSize)
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   for _,d:=range logDays(m,q){
    if e:=ctx.Err();e!=nil{return e}
    plan,e:=dayLogPlan(q,d);if e!=nil{return e}
