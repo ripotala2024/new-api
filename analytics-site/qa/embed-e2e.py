@@ -85,3 +85,14 @@ for local_parent in ('http://localhost:3002','http://127.0.0.1:3002','http://[::
     assert call(API+'/me',headers=local_headers)[0]['role']=='embed-readonly'
     call(API+'/admin/config',headers=local_headers,expected=403)
 print('PASS: localhost HTTP parents, exact CSP and unchanged authorization fences')
+
+bills_grant=issue(101,SK,page='bills')
+assert "frame-ancestors "+PARENT in html(bills_grant['frame'],'bills')['Content-Security-Policy']
+bills_session=call(API+'/embed/session','POST',{'skey':bills_grant['ticket'],'frame':bills_grant['frame'],'page':'bills'})[0]['session']
+bills_headers={'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':bills_grant['frame'],'X-Analytics-Embed-Session':bills_session}
+assert isinstance(call(API+'/bills',headers=bills_headers)[0],list)
+call(API+'/bills','POST',{'snapshot_id':'latest','start_date':'2026-12-01','end_date':'2026-12-01','user_id':1,'confirm':True,'preview_confirmed':True},bills_headers,403)
+call(API+'/bills/missing/cancel','POST',{},bills_headers,403)
+call(API+'/bills/missing/void','POST',{},bills_headers,403)
+call(API+'/bills/missing','DELETE',None,bills_headers,403)
+print('PASS: bills page embed ticket, read-only bill list and blocked bill mutations')

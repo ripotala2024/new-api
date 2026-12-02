@@ -10,6 +10,8 @@ type Obj=Record<string,any>
 type Props={
  api:(path:string,opts?:RequestInit)=>Promise<any>
  post:(path:string,body:Obj)=>Promise<any>
+ embedded?:boolean
+ downloadFile?:(path:string,fallbackName:string)=>Promise<void>
  status:Obj
  Panel:any
  Btn:any
@@ -51,14 +53,15 @@ const billStates:Record<string,string>={pending:'排队中',running:'生成中',
 const billTone=(state:string)=>state==='succeeded'?'good':state==='failed'?'bad':state==='voided'||state==='canceled'?'warn':'neutral'
 const billDownloadable=(job:Obj)=>job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0
 const billMainFile=(artifact:Obj)=>artifact.kind==='archive'||artifact.kind==='excel'
-const billFileURL=(job:Obj,artifact:Obj)=>'/api/analytics/v1/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)
+const billArtifactPath=(job:Obj,artifact:Obj)=>'/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)
+const billFileURL=(job:Obj,artifact:Obj)=>'/api/analytics/v1'+billArtifactPath(job,artifact)
 const billTime=(epoch?:number)=>epoch?new Date(epoch*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 function billAmount(job:Obj){
  const currency=job.scope?.currency
  return currency?.QuotaPerUnit>0&&currency?.Rate>0?quotaCny(job.quota,currency):'—'
 }
 
-export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
+export default function BillExportPanel({api,post,embedded=false,downloadFile,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
  const [start,setStart]=useState(()=>previousMonthStart(latest))
@@ -73,6 +76,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  const [historyDetail,setHistoryDetail]=useState<Obj|null>(null)
  const [items,setItems]=useState<Obj[]>([])
  const [busy,setBusy]=useState(false)
+ const [downloadingID,setDownloadingID]=useState<string|null>(null)
  const [confirm,setConfirm]=useState(false)
  const [previewJob,setPreviewJob]=useState<Obj|null>(null)
  const previewRef=useRef<Obj|null>(null)
@@ -155,7 +159,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
   }catch(error:any){if(alive.current&&generation.current===ticket){setBusy(false);reportError(error.message||'账单预览失败')}}
  }
  async function createBill(){
-  if(!preflight||!previewJob||!pinnedRequest||!confirm||busy)return
+  if(embedded||!preflight||!previewJob||!pinnedRequest||!confirm||busy)return
   setBusy(true)
   try{
    // 勾选框同时代表已核对预览；后端缺少 preview_confirmed 会拒绝创建。
@@ -168,14 +172,14 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  }
 
  async function voidBill(id:string){
-  if(!window.confirm('确认作废这张账单？作废后文件不可下载，但原始日志不会改变。'))return
+  if(embedded||!window.confirm('确认作废这张账单？作废后文件不可下载，但原始日志不会改变。'))return
   setBusy(true)
   try{const next=await post('/bills/'+encodeURIComponent(id)+'/void',{});setJob(current=>current?.id===id?next:current);setHistoryDetail(current=>current?.id===id?next:current);await load();toast('账单已作废')}
   catch(error:any){reportError(error.message||'账单作废失败')}
   finally{setBusy(false)}
  }
  async function deleteBill(id:string){
-  if(!window.confirm('确认删除这张账单记录及其导出文件？'))return
+  if(embedded||!window.confirm('确认删除这张账单记录及其导出文件？'))return
   setBusy(true)
   try{await api('/bills/'+encodeURIComponent(id),{method:'DELETE'});if(job?.id===id)setJob(null);if(historyDetail?.id===id)setHistoryDetail(null);await load();toast('账单已删除')}
   catch(error:any){reportError(error.message||'账单删除失败')}
@@ -183,7 +187,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  }
 
  async function cancel(){
-  if(!job?.id)return
+  if(embedded||!job?.id)return
   setBusy(true)
   try{
    const next=await post('/bills/'+encodeURIComponent(job.id)+'/cancel',{})
@@ -193,10 +197,20 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
   finally{setBusy(false)}
  }
 
+ async function downloadArtifact(targetJob:Obj,artifact:Obj){
+  if(!downloadFile||downloadingID)return
+  setDownloadingID(artifact.id)
+  try{
+   await downloadFile(billArtifactPath(targetJob,artifact),artifact.name||artifact.id)
+   toast('已开始下载 '+(artifact.name||artifact.id))
+  }catch(error:any){reportError(error.message||'账单文件下载失败')}
+  finally{setDownloadingID(current=>current===artifact.id?null:current)}
+ }
+
  const history=items.filter(item=>!billActive(item))
  const visibleJob=historyDetail&&!billActive(historyDetail)?historyDetail:null
  return <div className='space-y-4'>
-  <Panel title='账单范围'>
+  <Panel title='账单范围' extra={embedded?<Badge tone='neutral'>嵌入只读（可预览 / 下载）</Badge>:undefined}>
    <div data-testid='bill-scope-filters' className='grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-[minmax(240px,1.1fr)_repeat(3,minmax(0,1fr))]'>
     <div className='min-w-0 space-y-1.5'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
     <FilterCombobox field='user_id' label='用户' value={userID} onChange={v=>{setUserID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
@@ -225,16 +239,16 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
    <div className='space-y-4 border-t border-line p-5'>
     <p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>。这里展示分组、模型、令牌和归属关系的汇总，生成文件前不会展示原始详单。</p>
     <BillPreviewTables preview={preflight}/>
-    <div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
+    {embedded?<div className='rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900'>嵌入模式仅支持在线预览与结果核对；如需确认并生成账单文件，请前往独立分析站「账单中心」操作。</div>:<div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
      <label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、账单对象和金额，确认生成账单'}</label>
      <Btn primary disabled={busy||!confirm} onClick={createBill}>确认并生成账单</Btn>
-    </div>
+    </div>}
    </div>
   </Panel>}
   {job&&<Panel title='当前账单任务' extra={<Badge tone={billTone(job.state)}>{billStates[job.state]||job.state}</Badge>}>
    <div className='flex flex-wrap items-center justify-between gap-3 p-5'>
     <div><div className='text-sm font-semibold'>{billSubject(job.scope)}</div><p className='mt-1 text-xs text-muted'>任务 <code>{job.id}</code> · {job.phase||'—'} · {displayQuota(job.rows)} 行</p></div>
-    {billActive(job)?<Btn danger onClick={cancel} disabled={busy}>取消任务</Btn>:<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
+    {billActive(job)?(embedded?<Badge tone='neutral'>后台生成中（只读）</Badge>:<Btn danger onClick={cancel} disabled={busy}>取消任务</Btn>):<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
    </div>
    {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</p>}
   </Panel>}
@@ -260,13 +274,13 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
      <h4 className='text-sm font-semibold'>账单成品</h4>
      <div className='grid gap-3 sm:grid-cols-2'>{visibleJob.artifacts.filter(billMainFile).map((artifact:Obj)=><div key={artifact.id} className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-slate-50 px-4 py-3'>
       <div><div className='text-sm font-semibold'>{artifact.kind==='excel'?'Excel 工作簿':'ZIP 完整归档'}</div><p className='mt-1 text-xs text-muted'>{formatBytes(artifact.bytes)}</p></div>
-      <a href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline'>{artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</a>
+      {embedded?<button type='button' disabled={!!downloadingID} aria-label={'下载 '+(artifact.name||artifact.id)} onClick={()=>void downloadArtifact(visibleJob,artifact)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline disabled:opacity-50'>{downloadingID===artifact.id?'下载中…':artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</button>:<a href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline'>{artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</a>}
      </div>)}</div>
      {visibleJob.artifacts.some((artifact:Obj)=>!billMainFile(artifact))&&<details className='rounded-lg border border-line text-sm'><summary className='cursor-pointer px-4 py-3 font-medium text-muted'>过程数据（CSV、清单等）</summary><ul className='divide-y divide-line border-t border-line'>
-      {visibleJob.artifacts.filter((artifact:Obj)=>!billMainFile(artifact)).map((artifact:Obj)=><li key={artifact.id} className='flex flex-wrap items-center justify-between gap-2 px-4 py-2'><div className='min-w-0 break-all'>{artifact.name||artifact.id} <span className='text-xs text-muted'>{formatBytes(artifact.bytes)}</span></div><a className='shrink-0 text-accent hover:underline' href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)}>下载</a></li>)}
+      {visibleJob.artifacts.filter((artifact:Obj)=>!billMainFile(artifact)).map((artifact:Obj)=><li key={artifact.id} className='flex flex-wrap items-center justify-between gap-2 px-4 py-2'><div className='min-w-0 break-all'>{artifact.name||artifact.id} <span className='text-xs text-muted'>{formatBytes(artifact.bytes)}</span></div>{embedded?<button type='button' disabled={!!downloadingID} className='shrink-0 text-accent hover:underline disabled:opacity-50' aria-label={'下载 '+(artifact.name||artifact.id)} onClick={()=>void downloadArtifact(visibleJob,artifact)}>{downloadingID===artifact.id?'下载中…':'下载'}</button>:<a className='shrink-0 text-accent hover:underline' href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)}>下载</a>}</li>)}
      </ul></details>}
     </section>}
-    <div className='flex flex-wrap justify-between gap-2 border-t border-line pt-3'><div className='flex flex-wrap gap-2'>{visibleJob.state==='succeeded'&&<Btn danger onClick={()=>voidBill(visibleJob.id)} disabled={busy}>作废账单</Btn>}<Btn onClick={()=>deleteBill(visibleJob.id)} disabled={busy}>删除账单</Btn></div><Btn onClick={()=>setHistoryDetail(null)}>关闭</Btn></div>
+    <div className='flex flex-wrap justify-between gap-2 border-t border-line pt-3'>{embedded?<span className='self-center text-xs text-muted'>嵌入模式仅支持查看与下载；作废或删除请前往独立分析站操作</span>:<div className='flex flex-wrap gap-2'>{visibleJob.state==='succeeded'&&<Btn danger onClick={()=>voidBill(visibleJob.id)} disabled={busy}>作废账单</Btn>}<Btn onClick={()=>deleteBill(visibleJob.id)} disabled={busy}>删除账单</Btn></div>}<Btn onClick={()=>setHistoryDetail(null)}>关闭</Btn></div>
    </div>
   </Modal>}
  </div>
