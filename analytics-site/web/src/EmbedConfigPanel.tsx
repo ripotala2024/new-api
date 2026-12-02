@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react'
 
 const secretKey='ANALYTICS_EMBED_SKEY_SECRET',originKey='ANALYTICS_EMBED_PARENT_ORIGIN'
 export const embedKeys=[secretKey,originKey]
-export type EmbedStatus={active_enabled:boolean;saved_enabled:boolean;active_origin:string;saved_origin:string;locked:boolean;encrypted:boolean;secure_cookies:boolean;pending:boolean;last_accepted_at?:number}
+export type EmbedStatus={active_enabled:boolean;saved_enabled:boolean;active_origin:string;saved_origin:string;locked:boolean;shadowed_override?:boolean;encrypted:boolean;secure_cookies:boolean;pending:boolean;last_accepted_at?:number}
 type Draft=Record<string,string|null>
 const owns=(o:Draft,k:string)=>Object.prototype.hasOwnProperty.call(o,k)
 const stamp=(n?:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'本次启动尚无成功换票记录'
@@ -53,7 +53,8 @@ export default function EmbedConfigPanel({view,draft,disabled,updateDraft,onTest
   {locked&&<div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-6 text-amber-900"><b>部署层已锁定嵌入配置。</b> 首次授权在线管理时，在 Kuboard 的本实例 ConfigMap 中编辑 <code className="break-all">ANALYTICS_CONFIG_LOCKED</code>，只移除以下两项（保留其他锁定项），保存并重启分析站：
    <code className="block break-all">{secretKey}</code><code className="block break-all">{originKey}</code>
    {view.k3s?.name&&<p>配置位置：{view.k3s.namespace} / {view.k3s.name}</p>}
-   <p>解除锁定不等于开启嵌入；仍需要加密主密钥及下方显式保存。可由部署管理员重新锁定，重启后以部署值为准。</p>
+   <p>默认空配置解除锁定后仍关闭；已有部署配置或本地保存的覆盖值可能在重启后生效。可由部署管理员重新锁定，重启后以部署值为准。</p>
+   {s?.shadowed_override&&<p className="font-semibold">检测到被锁定遮蔽的历史 Portal 配置。请先由部署管理员核实覆盖值和启停状态，勿直接解除锁定；否则可能恢复旧值或导致配对校验失败。</p>}
   </div>}
   {!view.encrypted&&<p className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">在线管理要求部署注入 ANALYTICS_CONFIG_MASTER_KEY。请保留已有主密钥；不要随意重新生成或替换。</p>}
   {!secure&&<p className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">请确认两站均经 HTTPS 访问，并将部署项 ANALYTICS_INSECURE_HTTP 设为 0 后重启。</p>}

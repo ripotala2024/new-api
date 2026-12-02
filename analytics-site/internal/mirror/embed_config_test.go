@@ -62,3 +62,19 @@ func TestEmbedLocalReplayProbe(t *testing.T){
  if e:=checkEmbedReplay(context.Background(),func(context.Context,string)(bool,error){return true,nil});e==nil{t.Fatal("replay accepted")}
  if e:=checkEmbedReplay(context.Background(),func(context.Context,string)(bool,error){return false,errors.New("redis unavailable")});e==nil{t.Fatal("Redis failure accepted")}
 }
+
+func TestEmbedStatusReportsShadowedOverrideWithoutSecret(t *testing.T){
+ master:=base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{13},32))
+ env:=runtimeTestEnv(master)
+ dir:=t.TempDir()
+ c,e:=readRuntimeConfig(dir,runtimeTestLookup(env));if e!=nil{t.Fatal(e)}
+ secret,origin:="fixture-shadowed-signing-secret-1234567890","https://ops.example.test"
+ v,e:=c.candidate(0,map[string]*string{embedSecretKey:&secret,embedOriginKey:&origin},nil);if e!=nil{t.Fatal(e)}
+ if e=c.persist(c.next(v));e!=nil{t.Fatal(e)}
+ env["ANALYTICS_CONFIG_LOCKED"]=embedSecretKey+","+embedOriginKey
+ c,e=readRuntimeConfig(dir,runtimeTestLookup(env));if e!=nil{t.Fatal(e)}
+ s:=&Server{}
+ status:=s.embedConfigurationStatus(c)
+ if !status.Locked||!status.ShadowedOverride||status.ActiveEnabled||status.SavedEnabled{t.Fatal("masked settings reported as enabled or not detected")}
+ raw,e:=json.Marshal(status);if e!=nil||bytes.Contains(raw,[]byte(secret)){t.Fatal("diagnostic leaked secret")}
+}

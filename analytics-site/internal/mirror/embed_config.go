@@ -32,6 +32,7 @@ type embedConfigStatus struct{
  ActiveOrigin string `json:"active_origin"`
  SavedOrigin string `json:"saved_origin"`
  Locked bool `json:"locked"`
+ ShadowedOverride bool `json:"shadowed_override"`
  Encrypted bool `json:"encrypted"`
  SecureCookies bool `json:"secure_cookies"`
  Pending bool `json:"pending"`
@@ -40,11 +41,14 @@ type embedConfigStatus struct{
 func(s *Server) embedConfigurationStatus(c *runtimeConfig)embedConfigStatus{
  desired:=c.effective(c.state.Current.Values)
  saved,e:=readEmbedConfigFrom(valueGetter(desired),desired["ANALYTICS_INSECURE_HTTP"]=="1")
+ _,secretOverride:=c.state.Current.Values[embedSecretKey]
+ _,originOverride:=c.state.Current.Values[embedOriginKey]
  return embedConfigStatus{
   ActiveEnabled:s.opt.Embed.Secret!=""&&s.opt.Embed.ParentOrigin!="",
   SavedEnabled:e==nil&&saved.Secret!="",
   ActiveOrigin:s.opt.Embed.ParentOrigin,SavedOrigin:saved.ParentOrigin,
   Locked:c.locked[embedSecretKey]||c.locked[embedOriginKey],
+  ShadowedOverride:(secretOverride&&c.locked[embedSecretKey])||(originOverride&&c.locked[embedOriginKey]),
   Encrypted:len(c.key)==32,SecureCookies:!s.opt.InsecureHTTP,
   Pending:embedPairChanged(c.active,desired),
   LastAcceptedAt:s.embedLastAccepted.Load(),
