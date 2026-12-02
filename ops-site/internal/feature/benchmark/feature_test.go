@@ -9,8 +9,22 @@ import (
 
 	_ "github.com/glebarez/go-sqlite"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 )
+
+// muxRouter 复刻外壳 server.muxRouter 的前缀拼接（method+" "+prefix+pattern），
+// 用真实 ServeMux 验证重定向与 API 路由行为。
+type muxRouter struct {
+	mux    *http.ServeMux
+	prefix string
+}
+
+func (r muxRouter) Handle(method, pattern string, h http.HandlerFunc) {
+	r.mux.HandleFunc(method+" "+r.prefix+pattern, h)
+}
 
 func newTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -65,6 +79,7 @@ func TestFeatureMountRegistersRoutes(t *testing.T) {
 	f.Mount(rr, shell.Deps{LocalDB: func(string) *sql.DB { return db }})
 
 	want := []string{
+		"GET /",
 		"GET /api/config",
 		"GET /api/groups",
 		"POST /api/groups/start",
@@ -74,16 +89,62 @@ func TestFeatureMountRegistersRoutes(t *testing.T) {
 		"GET /api/metrics",
 		"GET /api/timeseries",
 		"GET /api/recent",
-		"GET /ui/",
-		"GET /",
 	}
-	if len(rr.routes) != len(want) {
-		t.Fatalf("routes = %v, want %v", rr.routes, want)
+	require.Equal(t, want, rr.routes)
+}
+
+// 页面已迁移为 SPA 原生页（web/src/features/benchmark）：旧地址重定向到 /app/#%2Ff%2Fbenchmark%2F。
+func TestMountRedirectsPageToApp(t *testing.T) {
+	db := newTestDB(t)
+	defer db.Close()
+	t.Setenv("OPS_BENCH_SK", "")
+
+	mux := http.NewServeMux()
+	NewFeature().Mount(muxRouter{mux: mux, prefix: "/f/benchmark"}, shell.Deps{
+		LocalDB: func(string) *sql.DB { return db },
+	})
+
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"/f/benchmark/", "/app/#%2Ff%2Fbenchmark%2F"},
+		{"/f/benchmark/?model=claude-opus-4-8", "/app/#%2Ff%2Fbenchmark%2F%3Fmodel=claude-opus-4-8"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			require.Equal(t, http.StatusFound, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get("Location"))
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		})
 	}
-	for i, w := range want {
-		if rr.routes[i] != w {
-			t.Errorf("route[%d] = %q, want %q", i, rr.routes[i], w)
-		}
+}
+
+// 本地库不可用时：旧地址照常重定向到 SPA 外壳，/api/* 回 503 JSON 错误而不落进重定向。
+func TestMountDegradesWithoutLocalDB(t *testing.T) {
+	t.Setenv("OPS_BENCH_SK", "")
+	mux := http.NewServeMux()
+	NewFeature().Mount(muxRouter{mux: mux, prefix: "/f/benchmark"}, shell.Deps{
+		LocalDB: func(string) *sql.DB { return nil },
+	})
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/benchmark/", nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Equal(t, "/app/#%2Ff%2Fbenchmark%2F", rec.Header().Get("Location"))
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/f/benchmark/api/config"},
+		{http.MethodPost, "/f/benchmark/api/groups/start"},
+	} {
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Contains(t, rec.Body.String(), "benchmark local db unavailable")
 	}
 }
 

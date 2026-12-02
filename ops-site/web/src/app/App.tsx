@@ -13,10 +13,32 @@ import { decodeRoute, parseRoute, routeHash, type Route } from './route'
 const keepaliveIntervalMs = 5 * 60 * 1000
 
 function matchNavItem(items: NavItem[], route: Route) {
-  if (route.raw === '/f/datasource/#linked' || route.raw.startsWith(`${linkedViewPath}?`)) {
-    return items.find((item) => item.id === 'linked-sites')
+  if (route.path === linkedViewPath) {
+    const existing = items.find((item) => item.id === 'linked-sites')
+    if (existing) return existing
+    const ds = items.find((item) => item.id === 'datasource')
+    if (ds) return { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: ds.level }
   }
-  const nativeId = route.path === '/f/mhome/monitor' && route.query.get('kind') === 'availability' ? 'probe-availability' : undefined
+  if (route.path === '/f/datasource/ops-view') {
+    const existing = items.find((item) => item.id === 'ops-sites')
+    if (existing) return existing
+    const ds = items.find((item) => item.id === 'datasource')
+    if (ds) return { id: 'ops-sites', title: '运维系统', path: '/f/datasource/ops-view', level: ds.level }
+  }
+  let nativeId: string | undefined
+  if (route.path === '/f/mhome/monitor') {
+    nativeId = route.query.get('kind') === 'availability' ? 'probe-availability' : 'probe-intelligence'
+  } else if (route.path === '/analytics/embed') {
+    const page = route.query.get('page')
+    nativeId =
+      page === 'rank'
+        ? 'analytics-rank'
+        : page === 'bills'
+          ? 'analytics-bills'
+          : page === 'logs'
+            ? 'analytics-logs'
+            : 'analytics-overview'
+  }
   const native = findNativePage(route.path, nativeId)
   if (native) return items.find((item) => item.id === native.navId)
   return items.find((item) => item.path === route.raw)

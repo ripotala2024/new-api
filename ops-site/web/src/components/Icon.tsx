@@ -132,6 +132,14 @@ export function Icon({ name, size = 18, className }: { name: IconName; size?: nu
 
 // 导航项 id → 图标。未登记的功能使用圆点，新增功能不需要改这里也能显示。
 const navIcons: Record<string, IconName> = {
+  'analytics-overview': 'overview',
+  'analytics-rank': 'rank',
+  'analytics-bills': 'receipt',
+  'analytics-logs': 'logs',
+  'error-monitor': 'alert',
+  'balance-monitor': 'wallet',
+  'probe-intelligence': 'activity',
+  'probe-availability': 'gauge',
   dashboard: 'activity',
   channel: 'plug',
   logaggr: 'inbox',

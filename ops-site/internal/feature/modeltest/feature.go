@@ -1,6 +1,7 @@
 package modeltest
 
 import (
+	"database/sql"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -21,11 +22,15 @@ func NewFeature() *Feature { return &Feature{} }
 func (f *Feature) ID() string    { return "modeltest" }
 func (f *Feature) Title() string { return "模型测试" }
 
-// Mount 挂载 API + 内嵌 UI。
-// Run handler 仍零持久化（只拿 Logger）；模板 CRUD 单独持 store。
+// Mount 挂载 API，并将旧页面入口重定向到 SPA 外壳。
+// 页面已迁移为 SPA 原生页（web/src/features/modeltest）；Run handler 仍零持久化。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
+	var db *sql.DB
+	if deps.LocalDB != nil {
+		db = deps.LocalDB(NS)
+	}
 	f.h = New(deps.Logger) // Run/Catalog/Prompts 仍零持久化
-	f.t = newTemplateHandler(deps.LocalDB(NS))
+	f.t = newTemplateHandler(db)
 
 	r.Handle(http.MethodGet, "/api/catalog", f.h.Catalog)
 	r.Handle(http.MethodGet, "/api/prompts", f.h.Prompts)
@@ -34,10 +39,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/templates", f.t.Create)
 	r.Handle(http.MethodPut, "/api/templates", f.t.Update)
 	r.Handle(http.MethodDelete, "/api/templates", f.t.Delete)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 }
 
 // 无后台任务。Migrations 仅建模板表（无凭证列）。

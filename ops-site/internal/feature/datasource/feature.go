@@ -173,29 +173,23 @@ func (f *Feature) MountRoot(r shell.Router, _ shell.Deps) {
 	}
 }
 
-// mountUI 挂壳页 + 三 Tab 子页 + 关联系统 iframe 承载页；与 API 是否可用无关，始终挂载。
+// mountUI 挂载关联/运维/代登录容器页；已迁移为 React 原生页的数据源设置主/子路由统一转到 SPA 外壳。
 func (f *Feature) mountUI(r shell.Router) {
-	r.Handle(http.MethodGet, "/", f.serveUI)
-	r.Handle(http.MethodGet, "/operate", servePage("ui/operate.html"))
-	r.Handle(http.MethodGet, "/upstream", servePage("ui/upstream.html"))
-	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
+	// 数据源设置 5 个 Tab 及渠道余额监控均已迁移为 SPA 原生页（web/src/features/datasource、channel-balance）。
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/operate", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/upstream", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/linked", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/ops-linked", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/monitor-sites", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/monitor", shell.RedirectToApp)
+	// 关联系统 / 运维系统 iframe 容器与代登录页仍保留为独立页面。
 	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
 	r.Handle(http.MethodGet, "/login", servePage("ui/login.html"))
-	r.Handle(http.MethodGet, "/ops-linked", servePage("ui/ops-linked.html"))
-	r.Handle(http.MethodGet, "/monitor-sites", servePage("ui/monitor-sites.html"))
 	r.Handle(http.MethodGet, "/ops-view", servePage("ui/ops-view.html"))
-	// 渠道余额监控已迁移为 SPA 原生页（web/src/features/channel-balance），旧地址转到外壳。
-	r.Handle(http.MethodGet, "/monitor", shell.RedirectToApp)
 }
 
-// serveUI 返回壳页（顶部三 Tab + iframe），承载 operate/upstream/linked 三个子页片段。
-func (f *Feature) serveUI(w http.ResponseWriter, _ *http.Request) {
-	b, _ := uiFS.ReadFile("ui/index.html")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(b)
-}
-
-// servePage 返回一个从 uiFS 读取指定文件并原样输出的 handler，供三 Tab 子页与 view 页复用。
+// servePage 返回一个从 uiFS 读取指定文件并原样输出的 handler，供容器承载与代登录页复用。
 func servePage(path string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		b, err := uiFS.ReadFile(path)

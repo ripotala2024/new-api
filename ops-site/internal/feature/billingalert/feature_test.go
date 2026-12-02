@@ -253,3 +253,45 @@ func TestPollAndManualAdjustIncludesCacheCreationTokens(t *testing.T) {
 	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":88`)
 	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":50`)
 }
+
+func TestMountRedirectsPageToApp(t *testing.T) {
+	_, mux := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"/f/billingalert/", "/app/#%2Ff%2Fbillingalert%2F"},
+		{"/f/billingalert/?station=branch", "/app/#%2Ff%2Fbillingalert%2F%3Fstation=branch"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			require.Equal(t, http.StatusFound, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get("Location"))
+		})
+	}
+}
+
+func TestMountDegradesWithoutLocalDB(t *testing.T) {
+	mux := http.NewServeMux()
+	f := NewFeature()
+	f.Mount(testRouter{mux}, shell.Deps{LocalDB: func(string) *sql.DB { return nil }})
+	assert.Empty(t, f.Jobs())
+
+	page := httptest.NewRecorder()
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/f/billingalert/", nil))
+	require.Equal(t, http.StatusFound, page.Code)
+	assert.Equal(t, "/app/#%2Ff%2Fbillingalert%2F", page.Header().Get("Location"))
+
+	apiGet := httptest.NewRecorder()
+	mux.ServeHTTP(apiGet, httptest.NewRequest(http.MethodGet, "/f/billingalert/api/stations", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, apiGet.Code)
+	assert.Contains(t, apiGet.Body.String(), "预警数据库不可用")
+
+	apiPost := httptest.NewRecorder()
+	mux.ServeHTTP(apiPost, httptest.NewRequest(http.MethodPost, "/f/billingalert/api/records/1/resolve", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, apiPost.Code)
+	assert.Contains(t, apiPost.Body.String(), "预警数据库不可用")
+}

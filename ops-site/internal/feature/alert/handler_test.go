@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
 
@@ -209,4 +213,47 @@ func TestHandler_SendWithoutNotifierReturnsUnavailable(t *testing.T) {
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("want 503, got %d", rr.Code)
 	}
+}
+
+type alertTestRouter struct{ *http.ServeMux }
+
+func (r alertTestRouter) Handle(method, path string, h http.HandlerFunc) {
+	r.HandleFunc(method+" /f/alert"+path, h)
+}
+
+func TestFeatureMountRedirectsPageToAppAndServesAPI(t *testing.T) {
+	t.Setenv("OPS_DINGTALK_WEBHOOK", "https://oapi.dingtalk.com/robot/send?access_token=secret-token-9999")
+	spy := &spyNotify{}
+	mux := http.NewServeMux()
+	f := NewFeature()
+	f.Mount(alertTestRouter{mux}, shell.Deps{Notify: spy})
+
+	page := httptest.NewRecorder()
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/f/alert/", nil))
+	require.Equal(t, http.StatusFound, page.Code)
+	assert.Equal(t, "/app/#%2Ff%2Falert%2F", page.Header().Get("Location"))
+
+	statusResp := httptest.NewRecorder()
+	mux.ServeHTTP(statusResp, httptest.NewRequest(http.MethodGet, "/f/alert/api/status", nil))
+	require.Equal(t, http.StatusOK, statusResp.Code)
+	assert.Contains(t, statusResp.Body.String(), "9999")
+	assert.NotContains(t, statusResp.Body.String(), "secret-token-")
+
+	hintResp := httptest.NewRecorder()
+	mux.ServeHTTP(hintResp, httptest.NewRequest(http.MethodGet, "/f/alert/api/webhook-hint", nil))
+	require.Equal(t, http.StatusOK, hintResp.Code)
+	assert.Contains(t, hintResp.Body.String(), "9999")
+
+	previewResp := httptest.NewRecorder()
+	mux.ServeHTTP(previewResp, httptest.NewRequest(http.MethodPost, "/f/alert/api/preview",
+		strings.NewReader(`{"kind":"custom","markdown":"### hello"}`)))
+	require.Equal(t, http.StatusOK, previewResp.Code)
+	assert.Contains(t, previewResp.Body.String(), "### hello")
+
+	sendResp := httptest.NewRecorder()
+	mux.ServeHTTP(sendResp, httptest.NewRequest(http.MethodPost, "/f/alert/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### hello"}`)))
+	require.Equal(t, http.StatusOK, sendResp.Code)
+	require.Len(t, spy.sent, 1)
+	assert.Equal(t, "### hello", spy.sent[0])
 }

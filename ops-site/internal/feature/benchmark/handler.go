@@ -48,32 +48,6 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-// benchShellHTML 是套壳首页：注入统一外壳侧栏/顶栏，主显示区用 iframe 内嵌
-// 原压测控制台（/f/benchmark/ui/index.html），避免其整页样式覆盖外壳、像"跳出去"。
-const benchShellHTML = `<!DOCTYPE html>
-<html lang="zh">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>性能压测 · ops-site</title>
-<link rel="stylesheet" href="/static/shell.css">
-<link rel="stylesheet" href="/static/tailwind.css">
-</head>
-<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="benchmark-shell">
-<main class="ops-main bench-main">
-<iframe class="bench-frame" src="/f/benchmark/ui/index.html" title="Token 压测控制台"></iframe>
-</main>
-<script src="/static/shell-nav.js"></script>
-<script>window.OPS_ACTIVE = 'benchmark';</script>
-</body>
-</html>`
-
-// ServeIndex 输出套壳首页：外壳侧栏 + iframe 内嵌原压测控制台。
-func (h *Handler) ServeIndex(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(benchShellHTML))
-}
-
 // GetConfig 返回模型配置 + 运行态。ready=false 时附带 init 错误，前端可提示。
 func (h *Handler) GetConfig(w http.ResponseWriter, _ *http.Request) {
 	type modelView struct {

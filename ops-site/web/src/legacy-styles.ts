@@ -2,4 +2,3 @@
 // 导入顺序与迁移前 main.tsx 相同，保证旧页面的层叠顺序不变。
 import './styles.css'
 import './legacy.css'
-import './benchmark.css'

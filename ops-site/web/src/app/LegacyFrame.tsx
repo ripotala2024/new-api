@@ -12,10 +12,7 @@ export type LinkedFrame = Window & {
 function isViewportFrame(item: NavItem) {
   return (
     item.id === 'linked-sites' ||
-    item.id === 'datasource' ||
     item.id === 'ops-sites' ||
-    item.id === 'benchmark' ||
-    item.id.startsWith('analytics-') ||
     item.path === '/f/mhome/monitor'
   )
 }

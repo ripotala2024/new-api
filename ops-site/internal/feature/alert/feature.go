@@ -19,7 +19,8 @@ func NewFeature() *Feature { return &Feature{} }
 func (f *Feature) ID() string    { return "alert" }
 func (f *Feature) Title() string { return "通知中心" }
 
-// Mount 挂载预览/发送/webhook-hint API + 内嵌 UI。
+// Mount 挂载通知中心 API；页面已迁移为 SPA 原生页（web/src/features/alert），
+// 旧地址重定向到外壳。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = NewHandler(deps.Notify).
 		WithEnvWebhook(os.Getenv("OPS_DINGTALK_WEBHOOK")).
@@ -29,10 +30,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/send", f.h.Send)
 	r.Handle(http.MethodGet, "/api/webhook-hint", f.h.WebhookHint)
 	r.Handle(http.MethodGet, "/api/status", f.h.Status)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 }
 
 // 薄客户端：无后台任务、无本地表。

@@ -1,18 +1,15 @@
 package server
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 )
-
-//go:embed admin_ui.html
-var adminHTML string
 
 // isSuperAdmin 判断是否为环境变量超管（与 authz gate 逻辑保持一致）。
 func (s *Server) isSuperAdmin(user string) bool {
@@ -60,14 +57,13 @@ func decodeAdminJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// ── HTML 页面 ──────────────────────────────────────────────────────────────────
+// ── 页面入口 ──────────────────────────────────────────────────────────────────
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if !s.guardAdmin(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(adminHTML))
+	shell.RedirectToApp(w, r)
 }
 
 // ── 用户 API ───────────────────────────────────────────────────────────────────

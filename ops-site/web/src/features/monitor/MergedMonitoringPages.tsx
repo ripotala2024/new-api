@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { useApp, useCanWrite } from '../../app/context'
 import type { Route } from '../../app/route'
-import { Panel, PageHeader, Segmented } from '../../components/ui'
+import { PageHeader, Segmented } from '../../components/ui'
+import { BillingAlertPage } from '../billingalert/BillingAlertPage'
 import { ChannelBalancePage } from '../channel-balance/ChannelBalancePage'
 import { ErrmonPage } from '../errmon/ErrmonPage'
 import { LatmonPage } from '../latmon/LatmonPage'
@@ -9,14 +10,6 @@ import { UserBalancePage } from '../userbalance/UserBalancePage'
 
 type ErrorTab = 'errors' | 'latency' | 'billing'
 type BalanceTab = 'channel' | 'user'
-
-function EmbeddedLegacyPage({ src, title }: { src: string; title: string }) {
-  return (
-    <Panel className="min-h-[calc(100vh-15rem)] overflow-hidden" bodyClassName="h-[calc(100vh-15rem)] min-h-[560px]">
-      <iframe title={title} src={src} className="h-full min-h-[560px] w-full border-0 bg-[#f3f6fa]" />
-    </Panel>
-  )
-}
 
 export function ErrorMonitoringPage({ route }: { route: Route }) {
   const { navigate } = useApp()
@@ -48,7 +41,7 @@ export function ErrorMonitoringPage({ route }: { route: Route }) {
       />
       {tab === 'errors' && <ErrmonPage route={route} embedded canWriteOverride={canWrite} />}
       {tab === 'latency' && <LatmonPage route={route} embedded canWriteOverride={canWrite} />}
-      {tab === 'billing' && <EmbeddedLegacyPage src="/f/billingalert/" title="扣费异常" />}
+      {tab === 'billing' && <BillingAlertPage embedded canWriteOverride={canWrite} />}
     </>
   )
 }

@@ -18,8 +18,8 @@ import (
 
 func TestFeaturePagesDoNotDisplayLiteralNewlines(t *testing.T) {
 	handler, mgr := newFeaturePageServer(t)
-	// 渠道健康、报错监控、延迟预警已迁移为 SPA 原生页，见 TestMigratedFeaturePagesRedirectToApp。
-	paths := []string{"/f/channel/", "/f/datasource/", "/f/datasource/operate"}
+	// 全部主业务页面已迁移为 SPA 原生页，见 TestMigratedFeaturePagesRedirectToApp；此处保留外站承载页与代登录页校验。
+	paths := []string{"/f/datasource/view", "/f/datasource/login"}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -59,12 +59,27 @@ func newFeaturePageServer(t *testing.T) (http.Handler, *auth.Manager) {
 func TestMigratedFeaturePagesRedirectToApp(t *testing.T) {
 	handler, mgr := newFeaturePageServer(t)
 	cases := map[string]string{
-		"/f/errmon/":                "/app/#%2Ff%2Ferrmon%2F",
-		"/f/errmon/detail?event=42": "/app/#%2Ff%2Ferrmon%2Fdetail%3Fevent=42",
-		"/f/latmon/":                "/app/#%2Ff%2Flatmon%2F",
-		"/f/latmon/?event=7":        "/app/#%2Ff%2Flatmon%2F%3Fevent=7",
-		"/f/userbalance/":           "/app/#%2Ff%2Fuserbalance%2F",
-		"/f/datasource/monitor":     "/app/#%2Ff%2Fdatasource%2Fmonitor",
+		"/f/errmon/":                  "/app/#%2Ff%2Ferrmon%2F",
+		"/f/errmon/detail?event=42":   "/app/#%2Ff%2Ferrmon%2Fdetail%3Fevent=42",
+		"/f/latmon/":                  "/app/#%2Ff%2Flatmon%2F",
+		"/f/latmon/?event=7":          "/app/#%2Ff%2Flatmon%2F%3Fevent=7",
+		"/f/userbalance/":             "/app/#%2Ff%2Fuserbalance%2F",
+		"/f/datasource/":              "/app/#%2Ff%2Fdatasource%2F",
+		"/f/datasource/operate":       "/app/#%2Ff%2Fdatasource%2Foperate",
+		"/f/datasource/upstream":      "/app/#%2Ff%2Fdatasource%2Fupstream",
+		"/f/datasource/linked":        "/app/#%2Ff%2Fdatasource%2Flinked",
+		"/f/datasource/ops-linked":    "/app/#%2Ff%2Fdatasource%2Fops-linked",
+		"/f/datasource/monitor-sites": "/app/#%2Ff%2Fdatasource%2Fmonitor-sites",
+		"/f/datasource/monitor":       "/app/#%2Ff%2Fdatasource%2Fmonitor",
+		"/f/channel/":                 "/app/#%2Ff%2Fchannel%2F",
+		"/f/billingalert/":            "/app/#%2Ff%2Fbillingalert%2F",
+		"/f/billingalert/?station=cn": "/app/#%2Ff%2Fbillingalert%2F%3Fstation=cn",
+		"/f/modeltest/":               "/app/#%2Ff%2Fmodeltest%2F",
+		"/f/benchmark/":               "/app/#%2Ff%2Fbenchmark%2F",
+		"/f/benchmark/?model=gpt-4o":  "/app/#%2Ff%2Fbenchmark%2F%3Fmodel=gpt-4o",
+		"/f/logsync/":                 "/app/#%2Ff%2Flogsync%2F",
+		"/f/sqltpl/":                  "/app/#%2Ff%2Fsqltpl%2F",
+		"/f/alert/":                   "/app/#%2Ff%2Falert%2F",
 	}
 	for target, want := range cases {
 		t.Run(target, func(t *testing.T) {

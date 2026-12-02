@@ -6,7 +6,7 @@
 package benchmark
 
 import (
-	"io/fs"
+	"database/sql"
 	"net/http"
 	"os"
 
@@ -26,17 +26,28 @@ func NewFeature() *Feature { return &Feature{} }
 func (f *Feature) ID() string    { return "benchmark" }
 func (f *Feature) Title() string { return "性能压测" }
 
-// Mount 拿本地库 + OPS_BENCH_SK 构造 handler/runner/jobs，挂 API + UI。
+// Mount 拿本地库 + OPS_BENCH_SK 构造 handler/runner/jobs，挂 API，并将旧首页重定向到 SPA 外壳。
+//
+// 页面已迁移为 SPA 原生页（web/src/features/benchmark）：旧地址重定向到外壳，
+// 与本地库是否可用无关，接口错误由页面自行展示。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+
 	sk := os.Getenv("OPS_BENCH_SK") // relay 例外 SK
-	db := deps.LocalDB(NS)
+	var db *sql.DB
+	if deps.LocalDB != nil {
+		db = deps.LocalDB(NS)
+	}
 	if db == nil {
 		if deps.Logger != nil {
 			deps.Logger.Error("benchmark: local db unavailable, feature degraded")
 		}
-		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "benchmark local db unavailable", http.StatusServiceUnavailable)
-		})
+		// 单独给 /api/ 回 503，避免接口请求落进上面的页面重定向拿到外壳 HTML。
+		unavailable := func(w http.ResponseWriter, _ *http.Request) {
+			writeErr(w, http.StatusServiceUnavailable, "benchmark local db unavailable")
+		}
+		r.Handle(http.MethodGet, "/api/", unavailable)
+		r.Handle(http.MethodPost, "/api/", unavailable)
 		return
 	}
 
@@ -52,17 +63,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/metrics", f.h.Metrics)
 	r.Handle(http.MethodGet, "/api/timeseries", f.h.Timeseries)
 	r.Handle(http.MethodGet, "/api/recent", f.h.Recent)
-
-	// 静态 UI 资源（console.css / console.js）
-	uiSub, err := fs.Sub(uiFS, "ui")
-	if err == nil {
-		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
-			http.StripPrefix("/f/benchmark/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
-		})
-	}
-
-	// 功能页首页
-	r.Handle(http.MethodGet, "/", f.h.ServeIndex)
 
 	// Jobs: 周期清理旧数据（interval-only, 铁律3）
 	f.jobList = f.h.Jobs()
