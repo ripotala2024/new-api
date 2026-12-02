@@ -57,7 +57,7 @@ func(i *overviewRequestIndex)valid()bool{
 func(s *Store) overviewRequestDelta(ctx context.Context,m Manifest,prefix,edge Query)(out Record,err error){
  // The gate protects a single process-local stable-prefix index.
  // Redis only holds small final metrics; membership keys stay on disk.
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   key:=(&ResultCache{prefix:"overview-request-index:"}).key(adminCacheQuery(m,prefix,overviewPrefixShape),"membership-v1")
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   available:=int64(totalMB)*1000000

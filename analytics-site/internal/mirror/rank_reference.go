@@ -28,7 +28,7 @@ func referenceRankFromWindow(ctx context.Context,db *sql.DB,dim string,limit,off
 
 func(s *Store) referenceRankBundle(ctx context.Context,m Manifest,q Query,limit int)(out map[string]RankPage,err error){
  out=map[string]RankPage{}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   if e:=s.referenceRankingWindow(ctx,db,m,q);e!=nil{return e}
   for _,dim:=range dimensions{r,e:=referenceRankFromWindow(ctx,db,dim,limit,0,0);if e!=nil{return e};out[dim]=r}
   return nil

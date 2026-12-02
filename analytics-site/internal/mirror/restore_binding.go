@@ -46,7 +46,7 @@ func(s *Store) restoreWindowAnchors(ctx context.Context,m Manifest,ranges map[st
   k,d,ok:=pathKindDay(f.Path);if !ok||!kindValid(k)||f.Rows==0||d<day(m.CoverageStart)||d>day(m.DataAsOf-1){continue}
   if days[k]==nil{days[k]=map[string]int64{}};days[k][d]+=f.Rows
  }
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   reportQueryPhase(ctx,"restore_anchor",0,0)
   for _,kind:=range kinds{
    dates:=[]string{};for d:=range days[kind]{dates=append(dates,d)};sort.Strings(dates)

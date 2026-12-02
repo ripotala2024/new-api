@@ -45,6 +45,7 @@ func runtimeFields()[]runtimeField{
   f("START_PAUSED","sync","首次初始化暂停普通同步","1","restart","choice",false,0,0,[]string{"0","1"},"仅空仓库且无持久启停记录时生效；正常重启恢复管理员最后确认的启停意图，维护/恢复安全门禁优先。"),
   n("CATCHUP_BATCH_SIZE","sync","快速追平默认批次","5000","restart",1,10000),
   n("CATCHUP_IO_BYTES_PER_SEC","sync","快速追平默认字节/秒","4000000","restart",1000000,16000000),
+  f("RESOURCE_STRATEGY","resources","资源运行策略","stable","restart","choice",false,0,0,[]string{"stable","balanced","performance"},"稳定优先：共享单计算槽、主动回收、普通 DuckDB ≤256 MB；均衡：动态预算；性能：在已有资源约束下允许双通道并行。保存后重启生效。"),
   n("DUCKDB_MEMORY_MB","resources","管理端 DuckDB 内存 MB","400","hot",128,512),
   n("DUCKDB_THREADS","resources","管理端 DuckDB 线程","1","hot",1,4),
   n("DUCKDB_SPILL_MB","resources","管理端 DuckDB Spill MB","256","hot",256,65536),

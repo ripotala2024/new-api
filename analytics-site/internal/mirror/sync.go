@@ -18,6 +18,7 @@ type SyncStatus struct{
 	Paused bool `json:"paused"`
  PGMaintenanceHold bool `json:"pg_maintenance_hold,omitempty"`
  Intent SyncIntentStatus `json:"intent"`
+ CatchupTuning *CatchupTuning `json:"catchup_tuning,omitempty"`
 	LastStarted int64 `json:"last_started"`
 	LastFinished int64 `json:"last_finished"`
 	LastError string `json:"last_error"`
@@ -64,6 +65,9 @@ func (s *Syncer) Status() SyncStatus {
  defer s.mu.Unlock()
  m:=s.Store.Current()
  out:=s.status
+ if out.CatchupTuning!=nil{
+  if out.CatchupTuning.Scope=="quick"&&(!out.Running||!out.Bulk.Catchup)||out.CatchupTuning.Scope=="ordinary"&&(out.Paused||!out.Running&&catchupLag(m,time.Now().Unix())<3600){out.CatchupTuning=nil}
+ }
  out.Checkpoint=cloneBulkCheckpoint(m.Bulk)
  out.ObservedAt=time.Now().Unix()
  out.SnapshotID=m.ID
@@ -109,7 +113,9 @@ func(s *Syncer) requestPause()error{
  s.mu.Lock();defer s.mu.Unlock()
  if s.bulkCancel!=nil&&s.status.Bulk.Catchup&&s.status.Bulk.AutoResume{return errCatchupAutoResume}
  if s.status.PGMaintenanceHold{s.pgMaintenanceKeepPaused=true}
- return s.setSyncIntentLocked(false,"operator_pause")
+ e:=s.setSyncIntentLocked(false,"operator_pause")
+ if s.Store!=nil&&s.Store.stableResources(){s.Store.recovery.catchup.reset();s.status.CatchupTuning=nil}
+ return e
 }
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {return s.requestResume()==nil}
@@ -177,11 +183,11 @@ func(s *Syncer) Once(ctx context.Context)(Manifest,error){
 // tests. Only the real source and clock are selected by the public entry.
 func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused||s.status.PGMaintenanceHold{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
-	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;before:=s.beforeSync;s.mu.Unlock()
+	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;before:=s.beforeSync;s.status.CatchupTuning=nil;s.mu.Unlock()
  if before!=nil{before()}
 	defer func(){
   s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix()
-  result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error())}else{s.status.LastError=""}
+  result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error());if s.Store.stableResources(){s.Store.recovery.catchup.reset()}}else{s.status.LastError=""}
   rows:=s.status.Rows;if err!=nil{rows=0}
   s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:rows,SnapshotID:m.ID,Result:result,Error:s.status.LastError})
   if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
@@ -196,9 +202,40 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
 	batches:=map[string][]Row{};cutoff:=now().Unix()-2;asOf:=cutoff;total:=0
  level:=0
- if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,warmResourceError("RESOURCE_MEMORY_PRESSURE")}}
-	batchSize:=adaptiveSyncBatch(catchupBatch(old.DataAsOf,cutoff),level)
-	for _,kind:=range kinds{
+ batchSize:=catchupBatch(old.DataAsOf,cutoff)
+ var tuning CatchupTuning
+ if s.Store.stableResources(){
+  if err=s.Store.acquire(ctx);err!=nil{return old,err};defer s.Store.release()
+  sample,e:=s.Store.awaitResourceAdmission(ctx);level=memoryPressureLevel(sample)
+  var observed memoryObservation
+  tuning,observed=s.planCatchup("ordinary","ordinary","scan",catchupLag(old,cutoff),batchSize,s.Store.Budget(),sample)
+  if e!=nil{return old,e}
+  defer func(){s.finishCatchup(tuning,observed,err)}()
+  batchSize=tuning.BatchRows
+  // Bound raw bytes as well as rows; a round can buffer several kinds.
+  ctx=context.WithValue(ctx,sourceBatchMBKey{},defaultSourceBatchMB)
+ }else{
+  if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,errResourcePressure}}
+  batchSize=adaptiveSyncBatch(batchSize,level)
+ }
+ // Do not collect further pages while existing anonymous memory is already
+ // high; the uncommitted batch/cursor is discarded and retried next round.
+ checkPressure:=func()error{
+  if e:=ctx.Err();e!=nil{return e}
+  if s.Store.stableResources(){
+   sample:=resourceSample()
+   rows,e:=s.Store.recovery.catchup.restrictRows(time.Now(),tuning,batchSize,sample)
+   if e!=nil{return e}
+   if rows<batchSize{
+    batchSize=rows;tuning.BatchRows=rows;tuning.Tier=0;tuning.Reason="pressure_downshift"
+    tuning.MemoryMB=min(tuning.MemoryMB,256);if memoryPressureLevel(sample)>=1{tuning.MemoryMB=min(tuning.MemoryMB,192)}
+    tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+   }
+  }
+  return nil
+ }
+ for _,kind:=range kinds{
+  if e:=checkPressure();e!=nil{return old,e}
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
 		page,e:=source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
@@ -221,7 +258,10 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
 			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
-			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,adaptiveSyncBatch(repairBatch,level));if e!=nil{return old,e}
+			if e:=checkPressure();e!=nil{return old,e}
+   repairLimit:=adaptiveSyncBatch(repairBatch,level)
+   if s.Store.stableResources(){repairLimit=min(repairLimit,batchSize)}
+   repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairLimit);if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
   }
@@ -233,7 +273,8 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.History=Cursor{Stamp:start*spec.Scale};p.HistoryEnd=(cutoff-int64(cfg.CorrectionSeconds))*spec.Scale
 			}
 			if p.HistoryEnd>p.History.Stamp{
-				h,e:=source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
+				if e:=checkPressure();e!=nil{return old,e}
+    h,e:=source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
 				batches[kind]=append(batches[kind],h.Rows...);total+=len(h.Rows);p.History=h.Next
 				if h.Exhausted{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
 			}else{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
@@ -241,7 +282,9 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 		progress[kind]=p;if p.AsOf<asOf{asOf=p.AsOf}
 	}
 	pacer,e:=limits.New(int64(cfg.IOBytesPerSecond),int64(cfg.IOOpsPerSecond));if e!=nil{return old,e}
-	m,e=s.Store.Apply(ctx,batches,progress,asOf,pacer);if e!=nil{return old,e}
+ if e:=checkPressure();e!=nil{return old,e}
+ if s.Store.stableResources(){m,e=s.Store.applyWithCoverageHeld(ctx,batches,progress,asOf,pacer,nil,s.tuneApply(applyOptions{Budget:s.Store.Budget()},tuning))}else{m,e=s.Store.Apply(ctx,batches,progress,asOf,pacer)}
+ if e!=nil{return old,e}
 	s.mu.Lock();s.status.Rows=total;s.mu.Unlock();return m,nil
 }
 
@@ -444,7 +487,10 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
   if !requirePaused||!validCatchupRate(opt.IOBytesPerSecond)||current.ID==""||current.DataAsOf<=0||fromUnix>current.DataAsOf||toUnix>time.Now().Unix()-2{return nil,BulkImportStatus{},errBulkRange}
   if current.Bulk!=nil&&opt.ResumeID==""{return nil,BulkImportStatus{},errBulkCheckpoint}
  }
-	budget:=s.Store.maintenanceBudget();if opt.Budget!=nil{budget=*opt.Budget}
+	budget:=s.Store.maintenanceBudget()
+ // The checkpoint records an authorized ceiling, not a transient boost.
+ if opt.Catchup&&s.Store.stableResources(){budget.MemoryMB=min(s.Store.Budget().MemoryMB,320);budget.Threads=1}
+ if opt.Budget!=nil{budget=*opt.Budget}
 	if e:=s.Store.validateBudget(budget,resourceSample());e!=nil{return nil,BulkImportStatus{},e}
 	if _,e:=effectiveSpillWithReserve(s.Store.Root,budget.SpillMB,s.Store.reservedSpillMB);e!=nil{return nil,BulkImportStatus{},e}
 	now := time.Now()
@@ -480,6 +526,8 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	s.status.Rows = cp.Rows
 	s.bulkBudget=budget;s.bulkCheckpoint=cp
 	s.status.Bulk=checkpointStatus(cp,"running")
+ s.status.CatchupTuning=nil
+ if s.Store.stableResources(){s.Store.recovery.catchup.reset();s.status.Bulk.EffectiveBatch=min(batchSize,1000)}
 	s.status.Bulk.Started=now.Unix()
 	s.bulkCancel = cancel
 	s.bulkDone = make(chan struct{})
@@ -532,6 +580,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   // Such a job is successful as data work, but must not restart ordinary sync.
   stopRequested:=bulk.State=="stopping"||ctx.Err()!=nil
   finishBulkState(&s.status,cp,result,stopRequested)
+  if s.Store.stableResources(){s.Store.recovery.catchup.reset();s.status.CatchupTuning=nil}
   if result=="success"&&cp.Catchup&&bulk.AutoResume{
    if e:=s.setSyncIntentLocked(true,"catchup_completed");e!=nil{bulk.AutoResume=false;s.status.LastError=e.Error()}
   }
@@ -547,7 +596,8 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  s.mu.Lock();s.status.Inventory=inv;s.mu.Unlock()
  for _,kind:=range append(append([]string{},kinds...),"channels","users"){if !inv[kind]{return total,errors.New("single PG source missing required relation or SELECT grant: "+kind)}}
  old:=s.Store.Current()
- effective:=batchSize
+ lag:=catchupLag(old,cp.CertifiedEnd)
+ effective,retryLimit:=batchSize,batchSize
  pullCtx:=context.WithValue(ctx,sourceTimeoutKey{},bulkSourceTimeout(cp.SourceTimeoutSeconds))
  pullCtx=context.WithValue(pullCtx,sourceBatchMBKey{},defaultSourceBatchMB)
  if !cp.Catchup{pullCtx=context.WithValue(pullCtx,sourceBatchMBKey{},bulkSourceBatchMB(cp.SourceBatchMB))}
@@ -569,24 +619,55 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   if err=checkFree(s.Store.Root);err!=nil{return total,err}
   retries,sourceRetries:=0,0
    for{
-    started:=time.Now()
-    s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.mu.Unlock()
+    retry,attemptErr:=func()(retry bool,attemptErr error){
+     // Stable mode covers source decoding and DuckDB publication with
+     // the same slot, but yields between pages and during retry backoff.
+     release:=func(){}
+     gateStarted:=time.Now()
+     var tuning CatchupTuning
+     adaptive:=cp.Catchup&&s.Store.stableResources()
+     if s.Store.stableResources(){
+      if e:=s.Store.acquire(ctx);e!=nil{return false,e}
+      release=s.Store.release
+      defer func(){release()}()
+      sample,e:=s.Store.awaitResourceAdmission(ctx)
+      if adaptive{
+       var observed memoryObservation
+       tuning,observed=s.planCatchup("quick:"+cp.ID,"quick",phase,lag,retryLimit,budget,sample)
+       if e!=nil{return false,e}
+       defer func(){if !retry{s.finishCatchup(tuning,observed,attemptErr)}}()
+       effective=tuning.BatchRows
+      }else{
+       if e!=nil{return false,e}
+       effective=min(effective,1000)
+       if memoryPressureLevel(sample)>=1{effective=min(effective,500)}
+      }
+     }
+     gateWait:=time.Since(gateStarted)
+     releaseAttempt:=func(){release();release=func(){}}
+     started:=time.Now()
+    s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.status.Bulk.EffectiveBatch=effective;s.mu.Unlock()
     page,e:=source.Pull(pullCtx,kind,mode,cursor,upper,effective)
     timing:=&bulkPageTiming{PGReadMS:time.Since(started).Milliseconds()}
     if e!=nil{
      // No failed read page has committed anything. Retry the same cursor
      // and cutoff, independently of DuckDB resource retry counters.
-     if ctx.Err()!=nil{return total,ctx.Err()}
-     if !retryableSourceRead(e)||sourceRetries>=4{return total,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
+     if ctx.Err()!=nil{return false,ctx.Err()}
+     if !retryableSourceRead(e)||sourceRetries>=4{return false,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
      sourceRetries++;if effective>1{effective=(effective+1)/2}
+     if adaptive{
+      retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()
+      tuning.Tier=0;tuning.BatchRows=effective;tuning.MemoryMB=min(tuning.MemoryMB,256);tuning.Admitted=false;tuning.Reason="batch_failed";tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+     }
      s.mu.Lock();st:=&s.status.Bulk;st.SourceRetries++;st.EffectiveBatch=effective;st.Phase="source_retry";st.SourceRetryReason=e.Error();st.Rate=0;s.mu.Unlock()
+     releaseAttempt()
      timer:=time.NewTimer(time.Duration(1<<(sourceRetries-1))*time.Second)
-     select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
-     continue
+     select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
+     return true,nil
     }
-   if pacer!=nil{paceStarted:=time.Now();if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e};recordBulkDuration(timing,"source_pace",paceStarted)}
-   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
-   if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("source page did not exhaust its frozen cutoff")}
+   if pacer!=nil{paceStarted:=time.Now();if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return false,e};recordBulkDuration(timing,"source_pace",paceStarted)}
+   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return false,errors.New("bulk source cursor did not advance")}
+   if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return false,errors.New("source page did not exhaust its frozen cutoff")}
    next:=cloneBulkCheckpoint(cp)
    if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
    if repairing{
@@ -599,17 +680,31 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
     }
    }
-   if !validBulkCheckpoint(next){return total,errors.New("invalid next bulk checkpoint")}
+   if !validBulkCheckpoint(next){return false,errors.New("invalid next bulk checkpoint")}
    // Even an empty exhausted page commits its category cursor. Never advance
    // the normal watermarks until the final rank-state publication succeeds.
-   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true,Timing:timing})
+   options:=applyOptions{Budget:budget,Checkpoint:next,DeferRank:true,Timing:timing}
+   if adaptive{options=s.tuneApply(options,tuning)}
+   batches:=map[string][]Row{kind:page.Rows}
+   if s.Store.stableResources(){
+    recordBulkDuration(timing,"gate",time.Now().Add(-gateWait))
+    _,e=s.Store.applyWithCoverageHeld(ctx,batches,old.Progress,old.DataAsOf,pacer,nil,options)
+   }else{
+    _,e=s.Store.applyWithCoverage(ctx,batches,old.Progress,old.DataAsOf,pacer,nil,options)
+   }
    if e!=nil{
-    if !resourceRetryable(e)||effective<=1||retries>=5||ctx.Err()!=nil{return total,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
+    if (!resourceRetryable(e)&&!errors.Is(e,errResourcePressure))||effective<=1||retries>=5||ctx.Err()!=nil{return false,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
     effective=(effective+1)/2;retries++
+    if adaptive{
+      retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()
+      tuning.Tier=0;tuning.BatchRows=effective;tuning.MemoryMB=min(tuning.MemoryMB,256);tuning.Admitted=false;tuning.Reason="batch_failed";tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+     }
     s.mu.Lock();s.status.Bulk.Retries++;s.status.Bulk.EffectiveBatch=effective;s.status.Bulk.Phase="retry";s.mu.Unlock()
+    page.Rows=nil;page.Positions=nil;batches=nil
+    releaseAttempt()
     timer:=time.NewTimer(time.Duration(retries)*200*time.Millisecond)
-    select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
-    continue
+    select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
+    return true,nil
    }
    cp=next;total=cp.Rows
    elapsed:=time.Since(started)
@@ -627,8 +722,11 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      st.RecentBatchTiming=summarizeBulkTimings(recentTimings)
     }
    s.mu.Unlock()
-   break
-  }
+     return false,nil
+    }()
+    if attemptErr!=nil{return total,attemptErr}
+    if !retry{break}
+   }
  }
  // Rebuild each missing day ONCE after source scanning. While a day is dirty,
  // exact rank queries fall back to facts; no stale preaggregation is exposed.
@@ -641,7 +739,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   s.mu.Unlock()
   if len(days)==0{break}
   dayStarted:=time.Now()
-  _,err=s.Store.applyWithCoverage(ctx,nil,old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:cp,DeferRank:true,RebuildDay:days[0]})
+  _,err=s.applyCatchupStage(ctx,cp,lag,"rank",nil,old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:cp,DeferRank:true,RebuildDay:days[0]})
   dayMS:=time.Since(dayStarted).Milliseconds()
   s.mu.Lock();s.status.Bulk.RankRebuildMS+=dayMS;s.status.Bulk.RankLastDayMS=dayMS;s.status.Bulk.RankDayStartedAt=0;if err==nil{s.status.Bulk.RankRebuiltDays++};s.mu.Unlock()
   if err!=nil{return total,fmt.Errorf("finalize derived day %s: %w",days[0],err)}
@@ -669,7 +767,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   p:=progress["task"];p.Repair=cp.TaskRepairCursor;p.RepairEnd=0;p.HandoffFrom=0;progress["task"]=p
  }
  publishStarted:=time.Now()
- _,err=s.Store.applyWithCoverage(ctx,nil,progress,asOf,nil,&coverage,applyOptions{Budget:budget})
+ _,err=s.applyCatchupStage(ctx,cp,lag,"publish",nil,progress,asOf,nil,&coverage,applyOptions{Budget:budget})
  s.mu.Lock();s.status.Bulk.FinalPublishMS=time.Since(publishStarted).Milliseconds();s.mu.Unlock()
  return total,err
 }

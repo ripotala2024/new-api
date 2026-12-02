@@ -224,7 +224,12 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
   // Prevent concurrent active-root DuckDB work during staged validation.
   if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
-  if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
+  if s.selfStore!=nil&&s.selfStore.gate!=s.store.gate{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
+  if s.store.stableResources(){if _,e:=s.store.awaitResourceAdmission(ctx);e!=nil{return nil,e}}
+  if s.store.recovery!=nil{
+   began,before:=time.Now(),observeMemory()
+   defer func(){s.store.recovery.finish("admin","restore",began,before,observeMemory(),nil)}()
+  }
   reportQueryPhase(ctx,"restore_bind",0,0)
   if e=s.store.validateBudget(budget,resourceSample());e!=nil{return nil,e}
   result,e:=prepareRestoreWindow(ctx,root,s.opt.Source,body.ExpectedSource,3600,restoreWindowSelection{FromDate:body.TrustedFromDate,UntilDate:body.TrustedUntilDate,SnapshotID:body.ExpectedSnapshot,TargetIdentity:body.ExpectedTarget,RetentionToken:body.RetentionToken},budget);if e!=nil{return nil,e}

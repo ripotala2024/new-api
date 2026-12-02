@@ -178,7 +178,7 @@ func(s *Store) listLogDays(ctx context.Context,db *sql.DB,m Manifest,q Query,lim
 func(s *Store) listLogs(ctx context.Context,m Manifest,q Query,limit int,after string,includeTotal bool)(out LogPage,err error){
  if limit<1||limit>200{return out,errors.New("invalid page size")}
  cur,e:=parseCursor(after);if e!=nil{return out,e}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   out,err=s.listLogDays(ctx,db,m,q,limit,cur);if err!=nil{return err}
   if includeTotal{out.Total,err=s.countLogDays(ctx,db,m,q);out.TotalKnown=err==nil}
   return err

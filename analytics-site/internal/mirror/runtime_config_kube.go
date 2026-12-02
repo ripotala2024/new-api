@@ -150,7 +150,7 @@ func(s *Server) applyKubeRuntime(ctx context.Context,p kubeRuntimePlan)(kubeConf
  if !p.restart{
   acquire,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
   if e:=s.store.acquire(acquire);e!=nil{return kubeConfigMap{},errBulkBusy};defer s.store.release()
-  if s.selfStore!=nil{if e:=s.selfStore.acquire(acquire);e!=nil{return kubeConfigMap{},errBulkBusy};defer s.selfStore.release()}
+  if s.selfStore!=nil&&s.selfStore.gate!=s.store.gate{if e:=s.selfStore.acquire(acquire);e!=nil{return kubeConfigMap{},errBulkBusy};defer s.selfStore.release()}
  }
  s.syncer.mu.Lock();defer s.syncer.mu.Unlock()
  if s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().Bulk!=nil||s.activationBlocked(){return kubeConfigMap{},errBulkBusy}

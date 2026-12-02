@@ -28,7 +28,7 @@ func csvRow(r Record,c Currency)[]string{
 func(s *Store) exportRows(ctx context.Context,m Manifest,q Query,c Currency,emit func([]string)error)error{
  if q.Category!="common"||c.QuotaPerUnit<=0||c.Rate<=0{return errors.New("invalid CSV configuration")}
  p,e:=plan(q);if e!=nil{return e}
- return s.Read(ctx,func(db *sql.DB)error{
+ return s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   base:=s.relation(m,"common",q.Start,q.End,false)
   rows,e:=db.QueryContext(ctx,"SELECT "+listColumns+",detail FROM "+base+" WHERE "+p.Predicate+" ORDER BY id DESC,site,source_id",p.Args...);if e!=nil{return e};defer rows.Close()
   cols,e:=rows.Columns();if e!=nil{return e}

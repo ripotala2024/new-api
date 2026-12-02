@@ -189,7 +189,7 @@ func overviewSumQuery(cond string)string{
 }
 func(s *Store) statisticsWithMerged(ctx context.Context,m Manifest,q Query,includeRecent bool,merged Record)(out Record,err error){
  if q.Category!="common"{return nil,errors.New("common logs required")}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   reportQueryPhase(ctx,"prepare",0,0)
   if e:=s.prepareOverview(ctx,db,m,q);e!=nil{return fmt.Errorf("overview prepare: %w",e)}
   cond,e:=overviewCondition(q);if e!=nil{return e}
@@ -250,7 +250,7 @@ func(s *Store) recentRates(ctx context.Context,db *sql.DB,m Manifest,q Query)(Re
  return rows[0],nil
 }
 func(s *Store) RecentRates(ctx context.Context,m Manifest,q Query)(out Record,err error){
- err=s.Read(ctx,func(db *sql.DB)error{var e error;out,e=s.recentRates(ctx,db,m,q);return e});return
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{var e error;out,e=s.recentRates(ctx,db,m,q);return e});return
 }
 
 func overviewLatency(ctx context.Context,db *sql.DB,out Record,name,col,filter string,bounds []int)error{

@@ -28,7 +28,7 @@ type overviewMergeState struct{
 func overviewSumKeys()[]string{return strings.Split(overviewSums+",success_count,unknown_count,stream_error_count",",")}
 func(s *Store) readOverviewMergeState(ctx context.Context,m Manifest,q Query)(out overviewMergeState,err error){
  cond,e:=overviewCondition(q);if e!=nil{return out,e}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   if e:=s.prepareOverview(ctx,db,m,q);e!=nil{return e}
   rows,e:=selectRecords(ctx,db,overviewSumQuery(cond),1);if e!=nil{return e}
   out.Sums=map[string]int64{}
