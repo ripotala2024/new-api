@@ -48,6 +48,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		}
 		r.Handle(http.MethodGet, "/api/", unavailable)
 		r.Handle(http.MethodPost, "/api/", unavailable)
+		r.Handle(http.MethodPut, "/api/", unavailable)
+		r.Handle(http.MethodPatch, "/api/", unavailable)
+		r.Handle(http.MethodDelete, "/api/", unavailable)
 		return
 	}
 
@@ -55,6 +58,10 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 
 	// 路由对齐原 benchmark server（去掉独立 /api 前缀，挂到 feature 前缀下）。
 	r.Handle(http.MethodGet, "/api/config", f.h.GetConfig)
+	r.Handle(http.MethodPut, "/api/config", f.h.SaveConfig)
+	r.Handle(http.MethodPost, "/api/models", f.h.CreateModel)
+	r.Handle(http.MethodPatch, "/api/models/{name}", f.h.PatchModel)
+	r.Handle(http.MethodDelete, "/api/models/{name}", f.h.DeleteModel)
 	r.Handle(http.MethodGet, "/api/groups", f.h.Groups)
 	r.Handle(http.MethodPost, "/api/groups/start", f.h.StartGroup)
 	r.Handle(http.MethodPost, "/api/groups/stop", f.h.StopGroup)

@@ -81,6 +81,10 @@ func TestFeatureMountRegistersRoutes(t *testing.T) {
 	want := []string{
 		"GET /",
 		"GET /api/config",
+		"PUT /api/config",
+		"POST /api/models",
+		"PATCH /api/models/{name}",
+		"DELETE /api/models/{name}",
 		"GET /api/groups",
 		"POST /api/groups/start",
 		"POST /api/groups/stop",
