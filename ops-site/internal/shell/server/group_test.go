@@ -48,13 +48,13 @@ func TestFeatureGroupAssignsAll(t *testing.T) {
 	if groupOf("alert") != groupOps {
 		t.Errorf("alert 应属运维组，实际 %q", groupOf("alert"))
 	}
-	// 分组顺序：渠道 < 监控 < 运营 < 入口 < 运维 < 测试 < 其他
+	// 新菜单顺序：渠道与运营 < 日志与监控 < 测试与监测 < 系统与运维。
 	if !(groupOrder(groupChannel) < groupOrder(groupMonitor) &&
-		groupOrder(groupMonitor) < groupOrder(groupOperate) &&
+		groupOrder(groupMonitor) < groupOrder(groupTest) &&
+		groupOrder(groupTest) < groupOrder(groupOps) &&
+		groupOrder(groupOps) < groupOrder(groupOperate) &&
 		groupOrder(groupOperate) < groupOrder(groupEntry) &&
-		groupOrder(groupEntry) < groupOrder(groupOps) &&
-		groupOrder(groupOps) < groupOrder(groupTest) &&
-		groupOrder(groupTest) < groupOrder(groupOther)) {
-		t.Error("分组顺序不符合 渠道<监控<运营<入口<运维<测试<其他")
+		groupOrder(groupEntry) < groupOrder(groupOther)) {
+		t.Error("分组顺序不符合 渠道与运营<日志与监控<测试与监测<系统与运维")
 	}
 }
