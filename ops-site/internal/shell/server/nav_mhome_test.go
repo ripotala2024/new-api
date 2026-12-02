@@ -259,7 +259,7 @@ func TestNavFiltersByPermForMobileHome(t *testing.T) {
 			}
 		}
 		assert.Equal(t, authz.LevelRead, levels["channel"], "只读用户的 channel 项应为 read")
-		assert.Equal(t, authz.LevelRead, levels["logaggr"], "只读用户的 logaggr 项应为 read")
+		assert.NotContains(t, levels, "logaggr", "日志归集已并入分析站日志查询，不再作为独立菜单项")
 		assert.NotContains(t, levels, "mhome")
 	})
 

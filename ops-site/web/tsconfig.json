@@ -16,5 +16,5 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "files": ["src/main.tsx", "src/vite-env.d.ts", "vite.config.ts"]
+  "files": ["src/main.tsx", "src/legacy-styles.ts", "src/vite-env.d.ts", "vite.config.ts"]
 }

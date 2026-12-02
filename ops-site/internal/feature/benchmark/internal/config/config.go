@@ -42,7 +42,7 @@ type Model struct {
 	Temperature        float64       `yaml:"temperature"`
 	Categories         []string      `yaml:"categories"`
 
-	APIKey string `yaml:"-"`
+	APIKey string `yaml:"-" json:"-"`
 }
 
 type Storage struct {

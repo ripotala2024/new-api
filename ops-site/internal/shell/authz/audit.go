@@ -12,6 +12,7 @@ import (
 type AuditEntry struct {
 	TS         int64
 	Username   string
+	RealName   string
 	FeatureID  string
 	Method     string
 	Path       string
@@ -37,25 +38,26 @@ func (s *Store) WriteAudit(e AuditEntry) error {
 }
 
 func (s *Store) ListAudit(f AuditFilter) ([]AuditEntry, error) {
-	q := `SELECT ts, username, feature_id, method, path, station, status_code, detail FROM ops_audit`
+	q := `SELECT a.ts, a.username, COALESCE(u.real_name, ''), a.feature_id, a.method, a.path, a.station, a.status_code, a.detail
+	      FROM ops_audit a LEFT JOIN ops_user u ON u.username = a.username`
 	var conds []string
 	var args []any
 	if f.Username != "" {
-		conds = append(conds, "username = ?")
+		conds = append(conds, "a.username = ?")
 		args = append(args, f.Username)
 	}
 	if f.FeatureID != "" {
-		conds = append(conds, "feature_id = ?")
+		conds = append(conds, "a.feature_id = ?")
 		args = append(args, f.FeatureID)
 	}
 	if f.SinceTS > 0 {
-		conds = append(conds, "ts >= ?")
+		conds = append(conds, "a.ts >= ?")
 		args = append(args, f.SinceTS)
 	}
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}
-	q += " ORDER BY ts DESC, id DESC"
+	q += " ORDER BY a.ts DESC, a.id DESC"
 	if f.Limit > 0 {
 		q += " LIMIT ? OFFSET ?"
 		args = append(args, f.Limit, f.Offset)
@@ -70,7 +72,7 @@ func (s *Store) ListAudit(f AuditFilter) ([]AuditEntry, error) {
 		var e AuditEntry
 		var fid, station string
 		var detail sql.NullString
-		if err := rows.Scan(&e.TS, &e.Username, &fid, &e.Method, &e.Path, &station, &e.StatusCode, &detail); err != nil {
+		if err := rows.Scan(&e.TS, &e.Username, &e.RealName, &fid, &e.Method, &e.Path, &station, &e.StatusCode, &detail); err != nil {
 			return nil, err
 		}
 		e.FeatureID, e.Station = fid, station

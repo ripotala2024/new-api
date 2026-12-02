@@ -2,6 +2,7 @@ package datasource
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,24 +42,59 @@ func normalizeCategory(category string) (string, bool) {
 
 // linkedHandler 持有 store，提供关联站点 CRUD。所有读写直接落 SQLite（明文，无凭据）。
 type linkedHandler struct {
-	store *datasourcestore.Store
+	store   *datasourcestore.Store
+	hasPerm func(r *http.Request, permID, requiredLevel string) bool
 }
 
 func newLinkedHandler(store *datasourcestore.Store) *linkedHandler {
 	return &linkedHandler{store: store}
 }
 
-// List GET /api/linked/sites?category=linked|ops — 返回指定分类站点列表（缺省 linked，按 sort,id 排序）。
+func (h *linkedHandler) withPerm(fn func(r *http.Request, permID, requiredLevel string) bool) {
+	h.hasPerm = fn
+}
+
+func managePermForCategory(category string) string {
+	if category == "ops" {
+		return "datasource-ops"
+	}
+	return "datasource-linked"
+}
+
+func sitePermForCategory(category string, id int64) string {
+	if category == "ops" {
+		return fmt.Sprintf("ops-site:%d", id)
+	}
+	return fmt.Sprintf("linked-site:%d", id)
+}
+
+// List GET /api/linked/sites?category=linked|ops[&scope=manage] — 返回指定分类站点列表（缺省 linked，按 sort,id 排序）。
+// scope=manage 用于数据源管理页，校验分类管理权限并返回全量站点；
+// 默认门户访问视角会按当前用户的具体站点权限（linked-site:<id> / ops-site:<id>）过滤，防止越权泄露未授权站点。
 func (h *linkedHandler) List(w http.ResponseWriter, r *http.Request) {
 	category, ok := normalizeCategory(r.URL.Query().Get("category"))
 	if !ok {
 		http.Error(w, "category 非法：仅支持 linked 或 ops", http.StatusBadRequest)
 		return
 	}
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	if h.hasPerm != nil && scope == "manage" && !h.hasPerm(r, managePermForCategory(category), "read") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	out, err := h.store.ListLinked(category)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if h.hasPerm != nil && scope != "manage" {
+		filtered := make([]datasourcestore.LinkedSite, 0, len(out))
+		for _, site := range out {
+			if h.hasPerm(r, sitePermForCategory(category, site.ID), "read") {
+				filtered = append(filtered, site)
+			}
+		}
+		out = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sites": out})
 }
@@ -87,6 +123,10 @@ func (h *linkedHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Category = category
+	if h.hasPerm != nil && !h.hasPerm(r, managePermForCategory(category), "write") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)
@@ -123,6 +163,22 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Category = category
+	if h.hasPerm != nil {
+		orig, found, err := h.store.GetLinked(row.ID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !found {
+			http.Error(w, "站点不存在", http.StatusNotFound)
+			return
+		}
+		origCat, _ := normalizeCategory(orig.Category)
+		if !h.hasPerm(r, managePermForCategory(origCat), "write") || !h.hasPerm(r, managePermForCategory(category), "write") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)
@@ -142,6 +198,20 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 // Delete DELETE /api/linked/sites — 按 id 删除关联站点。
 func (h *linkedHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+	if h.hasPerm != nil {
+		orig, found, err := h.store.GetLinked(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if found {
+			origCat, _ := normalizeCategory(orig.Category)
+			if !h.hasPerm(r, managePermForCategory(origCat), "write") {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		}
+	}
 	if err := h.store.DeleteLinked(id); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

@@ -44,5 +44,7 @@ func Migrations() []string {
 		// 增量迁移：为 ops_audit 加 detail 列（用于存储额度调整等操作的详细信息 JSON）。
 		// localstore.DB 已容忍 "duplicate column name"，故直接 ALTER 即幂等。
 		`ALTER TABLE ops_audit ADD COLUMN detail TEXT`,
+		// 增量迁移：为 ops_user 加 real_name 列（用于标识员工真实姓名）。
+		`ALTER TABLE ops_user ADD COLUMN real_name TEXT NOT NULL DEFAULT ''`,
 	}
 }

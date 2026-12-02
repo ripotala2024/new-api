@@ -37,7 +37,12 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "logaggr"}, fakeFeature{id: "datasource"}},
+		AllFeatures: []shell.Feature{
+			fakeFeature{id: "channel"},
+			fakeFeature{id: "logaggr"},
+			fakeFeature{id: "errmon"},
+			fakeFeature{id: "datasource"},
+		},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -59,23 +64,40 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	// channel→渠道(1)、logaggr→监控(2)、datasource→运维(5)，按 order 升序：渠道/监控/运维。
-	if len(groups) != 3 {
-		t.Fatalf("groups len = %d, want 3", len(groups))
+	// 旧 logaggr 隐藏；入口按产品信息架构固定排序。
+	if len(groups) != 4 {
+		t.Fatalf("groups len = %d, want 4", len(groups))
 	}
-	if groups[0].Group != "渠道" || groups[0].Items[0].ID != "channel" {
-		t.Errorf("groups[0] = %+v, want 渠道/channel", groups[0])
+	if groups[0].Group != "渠道与运营" || groups[0].Items[0].ID != "analytics-overview" {
+		t.Errorf("groups[0] = %+v, want 渠道与运营/analytics-overview", groups[0])
 	}
-	if groups[1].Group != "监控" || groups[1].Items[0].ID != "logaggr" {
-		t.Errorf("groups[1] = %+v, want 监控/logaggr", groups[1])
+	if groups[1].Group != "日志与监控" || groups[1].Items[0].ID != "analytics-logs" {
+		t.Errorf("groups[1] = %+v, want 日志与监控/analytics-logs", groups[1])
 	}
-	if groups[2].Group != "运维" || groups[2].Items[0].ID != "datasource" {
-		t.Errorf("groups[2] = %+v, want 运维/datasource", groups[2])
+	if groups[2].Group != "测试与监测" || groups[2].Items[0].ID != "probe-intelligence" {
+		t.Errorf("groups[2] = %+v, want 测试与监测/probe-intelligence", groups[2])
 	}
+	if groups[3].Group != "系统与运维" || groups[3].Items[0].ID != "datasource" {
+		t.Errorf("groups[3] = %+v, want 系统与运维/datasource", groups[3])
+	}
+	assert.Equal(t, []string{"analytics-overview", "analytics-rank", "channel", "analytics-bills"}, navIDs(groups[0].Items))
+	assert.Equal(t, []string{"analytics-logs", "error-monitor", "balance-monitor"}, navIDs(groups[1].Items))
+	assert.Equal(t, []string{"probe-intelligence", "probe-availability"}, navIDs(groups[2].Items))
 }
 
-// TestNav_BalanceMonitorVirtualItemInMonitorGroup 验证 datasource 可见时，监控组含余额监控虚拟项且指向 monitor 子页；
-// logaggr 仍是监控组首项（append 顺序不破坏既有断言）。
+func navIDs(items []struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Path  string `json:"path"`
+}) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.ID)
+	}
+	return out
+}
+
+// TestNav_BalanceMonitorVirtualItemInMonitorGroup 验证 datasource 可见时，日志与监控组含余额监控入口。
 func TestNav_BalanceMonitorVirtualItemInMonitorGroup(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
@@ -106,17 +128,16 @@ func TestNav_BalanceMonitorVirtualItemInMonitorGroup(t *testing.T) {
 		} `json:"items"`
 	}
 	for i := range groups {
-		if groups[i].Group == "监控" {
+		if groups[i].Group == "日志与监控" {
 			monitor = &groups[i]
 		}
 	}
 	require.NotNil(t, monitor, "应有监控组")
 	require.NotEmpty(t, monitor.Items)
-	assert.Equal(t, "logaggr", monitor.Items[0].ID, "logaggr 仍为监控组首项")
 
 	var found bool
 	for _, it := range monitor.Items {
-		if it.ID == "datasource-monitor" {
+		if it.ID == "balance-monitor" {
 			found = true
 			assert.Equal(t, "/f/datasource/monitor", it.Path)
 		}
@@ -159,7 +180,7 @@ func TestNav_BalanceMonitorVirtualItemHiddenWithoutDatasourcePerm(t *testing.T) 
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	assert.NotContains(t, string(body), "datasource-monitor", "无 datasource 权限时不应出现余额监控虚拟项")
+	assert.NotContains(t, string(body), "balance-monitor", "无 datasource 权限时不应出现余额监控虚拟项")
 	assert.NotContains(t, string(body), `"id":"datasource"`, "无权用户不应看到 datasource 主项")
 }
 

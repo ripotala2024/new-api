@@ -27,7 +27,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/mhome"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/tokenaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/userbalance"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
@@ -44,20 +43,19 @@ import (
 )
 
 // allFeatures 返回所有可用功能模块。P1 起在此登记。
-// 注：导航分组见 internal/shell/server/group.go；组内按此处挂载序展示。
-// 「渠道」组按健康总览 → 渠道管理排列；已下线的质量/降级功能保留源码但不挂载。
+// 注：导航分组和展示顺序见 internal/shell/server/group.go 与 server.shellNav。
+// 已下线的旧页面保留源码/schema 供回滚，但不在此挂载；logaggr 仅保留内部 trace API。
 func allFeatures() []shell.Feature {
 	return []shell.Feature{
 		// 渠道
-		dashboard.NewFeature(),
 		channel.NewFeature(),
 		// 日志降级与渠道质量暂不挂载，源码和本地 schema 保留以便回滚。
 		// 监控
+		// 日志归集不作为菜单入口，但仍为错误监控详情提供链路追踪 API。
 		logaggr.NewFeature(),
 		errmon.NewFeature(),
 		billingalert.NewFeature(),
 		latmon.NewFeature(),
-		tokenaggr.NewFeature(),
 		userbalance.NewFeature(),
 		// 运维
 		datasource.NewFeature(),
@@ -150,6 +148,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		sts = append(sts, station.Station{
 			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
 			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+			AnalyticsURL: r.AnalyticsURL, AnalyticsSK: r.AnalyticsSK,
 		})
 		if r.IsDefault {
 			defaultID = r.ID
@@ -160,6 +159,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	deps := shell.Deps{
 		Stations: reg,
 		Upstream: upstreamFor,
+		TraceUpstream: upstream.NewTraceFactory(reg, upstreamFor, httpClient),
 		LocalDB: func(ns string) *sql.DB {
 			db, err := store.DB(ns, migrationsByNS[ns])
 			if err != nil {

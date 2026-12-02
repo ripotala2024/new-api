@@ -6,7 +6,7 @@
 
 ## Quick Start
 
-ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。迁移期间旧 vanilla Feature 页面通过 SPA iframe 兼容承载。
+ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。SPA 的外层框架与公共组件沿用分析站（analytics-site）的视觉与写法：Tailwind `@theme` token、手写组件、内联 SVG 图标，不引入 UI 组件库或路由库。已迁移的功能页在 SPA 内原生渲染（`web/src/features/`，注册在 `web/src/app/pages.tsx`），其旧地址 `/f/<id>/` 由 `shell.RedirectToApp` 重定向到 `/app/#<路径>`；未迁移的旧 vanilla Feature 页面继续通过 SPA iframe 兼容承载。
 
 本地开发依赖：
 
@@ -34,7 +34,7 @@ python ops-dev.py up ops
 
 ## Build
 
-生产构建会先生成 React/Tailwind SPA 和旧 Feature 页面共享的 Tailwind 样式层，再把 SPA 产物和共享样式复制到 Go embed 静态目录，最后编译单二进制：
+生产构建由 Vite 的两个入口同时产出 SPA（`web/dist/index.html` 与 `web/dist/assets/`）和旧 Feature 页面共享的样式层（`web/dist/tailwind.css`，入口 `web/src/legacy-styles.ts`）。两者分开，SPA 改版不改变旧页面外观；旧页样式层只从旧页面源码生成工具类，重复构建结果一致。随后把产物复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
@@ -70,7 +70,12 @@ backend/
 
 ```
 web/
-  src/              — React/Tailwind SPA 与共享 legacy 样式层
+  src/app/          — SPA 外层框架：侧栏、顶栏、hash 路由、原生页面注册表、旧页 iframe 承载
+  src/components/   — 公共组件（与分析站同款）：按钮、面板、表格、弹窗、确认框、toast、图标
+  src/lib/          — 请求层（401 跳登录）、页面数据加载 hook
+  src/features/     — 已迁移为原生 React 的功能页
+  src/styles/app.css — SPA 样式与分析站 token
+  src/styles.css、legacy.css、benchmark.css — 旧 Feature 页面共享样式层源码
   dist/             — Node 构建产物
 dingtalk-miniapp/
                     — 原生钉钉小程序与 ding CLI 配置
@@ -83,6 +88,14 @@ internal/feature/*/ui/
 ```
 
 ---
+
+## 运管监控与性能压测配置
+
+- 渠道余额监控：今日/近 7 个自然日/本月的消耗按日聚合，精确消耗（包括 0）优先，缺失日期以本地余额降幅补齐；RPA 直抓字段仍逐列最高优先。累计消耗不从短窗口反推。
+- 报错监控与延迟预警：在错误监控合并页各自的 TAB 配置 `retention_days`（默认 7 天，可设 1–365 天）。服务启动及每小时清理本地过期明细，清除没有有效明细的事件和告警收敛状态；保留跨期事件并重算统计。扣费异常与源站数据库不受影响。升级前如需保存旧历史，请先备份对应 SQLite。
+- 性能压测：`assets/config.yaml` 只用于首次初始化。后续全局默认值、模型与保留期在页面维护，持久化到 `data/benchmark.db`。单模型参数可继承或覆盖全局默认值；修改正在运行的模型会停止旧 worker 后热重启，不丢本进程聚合指标。未运行模型不会自动启动。HTTP 监听地址和数据库路径属于外壳，不作为压测运行参数在线修改。
+- SK 管理：独立压测凭证优先级为单模型加密 SK → 全局加密 SK → `OPS_BENCH_SK`。API 省略 `sk` 表示保留，显式空字符串表示清除并回落，GET 只返回配置状态。配置和密钥的数据库备份应与 `OPS_SECRET_KEY` 一并妥善管理；只有可信运维人员应持有 benchmark 写权限，因为该权限可以指定压测请求目的地。旧版本曾把 APIKey 写入运行快照，升级迁移会移除 SQLite 中已知快照字段；既有备份、历史磁盘页和旧错误日志并非自动擦除，建议轮换旧压测 SK 并按安全规范处理旧备份。
+- 错误详情请求链路：业务站与主站在 `HasAnalytics()` 为真时分别请求其分析站 `GET /api/log/`，沿用管理员 SK/UID，禁止重定向与失败回落。分析站必须已启用日志兼容接口、配置对应源站鉴权及覆盖范围，返回的是脱敏兼容详情。尚未配置分析站的站点仍走原站。errmon/latmon 后台时间窗轮询保持原样。
 
 ## DingTalk Miniapp
 

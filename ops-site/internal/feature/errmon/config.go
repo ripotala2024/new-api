@@ -6,16 +6,25 @@ import (
 	"errors"
 )
 
-// Config 是 errmon 的全局配置（errmon_config 单行表）。
+// Config 是 errmon 的全局配置（err_config 保留期 + errmon_config 再次告警）。
 //
 // 再次告警：事件首报后若一直未处置，新报错会持续合并进来但不再通知。
 // 开启后，上次推送之后在最近 RealertWindowMin 分钟内新合并的报错达到
 // RealertMinLogs 条，即再推一次。两者均为 0 表示关闭（只告警一次）。
 type Config struct {
+	RetentionDays    int    `json:"retention_days"`
 	RealertWindowMin int    `json:"realert_window_min"`
 	RealertMinLogs   int    `json:"realert_min_logs"`
 	UpdatedAt        int64  `json:"updated_at"`
 	UpdatedBy        string `json:"updated_by"`
+}
+
+// ValidateRetentionDays 校验本地报错日志保留天数（1..365）。
+func ValidateRetentionDays(days int) error {
+	if days < 1 || days > 365 {
+		return errors.New("保留天数需在 1..365 之间")
+	}
+	return nil
 }
 
 // RealertEnabled 报告再次告警是否开启。
@@ -38,21 +47,40 @@ func ValidateConfig(c Config) error {
 	return nil
 }
 
-// GetConfig 读全局配置；未保存过返回零值（即再次告警关闭）。
+// GetConfig 读全局配置；未保存过时保留期默认 7 天、再次告警默认关闭。
 func (s *Store) GetConfig(ctx context.Context) (Config, error) {
-	var c Config
-	err := s.db.QueryRowContext(ctx,
+	c := Config{RetentionDays: defaultRetentionDays}
+	err := s.db.QueryRowContext(ctx, `SELECT retention_days FROM err_config WHERE id=1`).Scan(&c.RetentionDays)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Config{}, err
+	}
+	err = s.db.QueryRowContext(ctx,
 		`SELECT realert_window_min, realert_min_logs, updated_at, updated_by
 		   FROM errmon_config WHERE id=1`).
 		Scan(&c.RealertWindowMin, &c.RealertMinLogs, &c.UpdatedAt, &c.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Config{}, nil
+		return c, nil
 	}
 	return c, err
 }
 
-// SaveConfig 写全局配置（upsert 到 id=1）。调用方须先过 ValidateConfig。
+// SaveRetention 保存报错日志保留天数（err_config id=1）。
+func (s *Store) SaveRetention(ctx context.Context, days int) error {
+	if err := ValidateRetentionDays(days); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO err_config(id, retention_days) VALUES(1,?)
+		ON CONFLICT(id) DO UPDATE SET retention_days=excluded.retention_days`, days)
+	return err
+}
+
+// SaveConfig 写全局再次告警配置（upsert 到 errmon_config id=1）；若同时提供合法保留天数也一并落库。
 func (s *Store) SaveConfig(ctx context.Context, c Config, operator string, now int64) error {
+	if c.RetentionDays > 0 {
+		if err := s.SaveRetention(ctx, c.RetentionDays); err != nil {
+			return err
+		}
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO errmon_config(id, realert_window_min, realert_min_logs, updated_at, updated_by)
 		 VALUES (1,?,?,?,?)

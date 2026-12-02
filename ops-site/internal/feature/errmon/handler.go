@@ -309,29 +309,59 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cfg)
 }
 
-// configReq 是保存配置的请求体。Operator 仅作展示用（审计同 handleReq 说明）。
+// configReq 是保存配置的请求体。支持保留天数或再次告警阈值的独立或联合更新；
+// Operator 仅作展示用（审计同 handleReq 说明）。
 type configReq struct {
-	RealertWindowMin int    `json:"realert_window_min"`
-	RealertMinLogs   int    `json:"realert_min_logs"`
+	RetentionDays    *int   `json:"retention_days"`
+	RealertWindowMin *int   `json:"realert_window_min"`
+	RealertMinLogs   *int   `json:"realert_min_logs"`
 	Operator         string `json:"operator"`
 }
 
-// SaveConfig PUT /f/errmon/api/config 保存全局告警配置。
-// 轮询任务每轮重读配置，改动对下一轮推送立即生效，无需重启。
+// SaveConfig PUT /f/errmon/api/config 保存全局保留期或告警配置。
+// 轮询与清理任务每轮重读配置，改动立即生效，无需重启。
 func (h *Handler) SaveConfig(w http.ResponseWriter, r *http.Request) {
 	var req configReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("请求体解析失败"))
 		return
 	}
-	cfg := Config{RealertWindowMin: req.RealertWindowMin, RealertMinLogs: req.RealertMinLogs}
-	if err := ValidateConfig(cfg); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	hasRetention := req.RetentionDays != nil
+	hasRealert := req.RealertWindowMin != nil || req.RealertMinLogs != nil
+	if !hasRetention && !hasRealert {
+		writeErr(w, http.StatusBadRequest, errors.New("缺少可保存的配置项"))
 		return
 	}
-	if err := h.store.SaveConfig(r.Context(), cfg, req.Operator, time.Now().Unix()); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	if hasRetention {
+		if err := ValidateRetentionDays(*req.RetentionDays); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	var cfg Config
+	if hasRealert {
+		if req.RealertWindowMin != nil {
+			cfg.RealertWindowMin = *req.RealertWindowMin
+		}
+		if req.RealertMinLogs != nil {
+			cfg.RealertMinLogs = *req.RealertMinLogs
+		}
+		if err := ValidateConfig(cfg); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if hasRetention {
+		if err := h.store.SaveRetention(r.Context(), *req.RetentionDays); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	if hasRealert {
+		if err := h.store.SaveConfig(r.Context(), cfg, req.Operator, time.Now().Unix()); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

@@ -29,9 +29,11 @@ rm -rf internal/shell/server/static/app
 mkdir -p internal/shell/server/static/app
 cp web/dist/index.html internal/shell/server/static/app/index.html
 cp -r web/dist/assets internal/shell/server/static/app/
-TAILWIND_CSS=$(find web/dist/assets -maxdepth 1 -type f -name '*.css' -print -quit)
-if [[ -z "${TAILWIND_CSS}" || ! -f "${TAILWIND_CSS}" ]]; then
-  echo "Tailwind CSS bundle not found" >&2
+# 旧 Feature 页面的共享样式层是独立产物（vite.config.ts 的 legacy-styles 入口），
+# 与 SPA 自身样式分开，SPA 改版不影响仍在 iframe 中的旧页面。
+TAILWIND_CSS=web/dist/tailwind.css
+if [[ ! -s "${TAILWIND_CSS}" ]]; then
+  echo "Legacy Tailwind stylesheet not found: ${TAILWIND_CSS}" >&2
   exit 1
 fi
 cp "${TAILWIND_CSS}" internal/shell/server/static/tailwind.css

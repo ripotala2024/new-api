@@ -145,3 +145,80 @@ func TestOperateUpsert_MonitorSwitchesReloadAndPreserve(t *testing.T) {
 	assert.False(t, body.Stations[0].LatmonEnabled)
 	assert.True(t, body.Stations[0].ErrmonEnabled)
 }
+
+func TestOperateAnalyticsConfig_ValidateMaskPreserveAndClear(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "ds.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	store, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	reg := station.New(nil, "")
+	oh := newOperateHandler(store, reg, nil)
+	validSecret := "analytics-secret-0123456789abcdef-9999"
+
+	// 1. 非法分析站 URL（非 https / 带路径）被拒
+	for _, badURL := range []string{"http://analytics.example.com", "https://analytics.example.com/path"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/operate/stations",
+			bytes.NewBufferString(`{"id":"s1","name":"站点1","base_url":"https://a.example.com","uid":1,"sk":"sk-1","analytics_url":"`+badURL+`"}`))
+		rec := httptest.NewRecorder()
+		oh.Upsert(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "url=%s", badURL)
+	}
+
+	// 2. 短分析站 SK（<32 字节）被拒
+	shortReq := httptest.NewRequest(http.MethodPost, "/api/operate/stations",
+		bytes.NewBufferString(`{"id":"s1","name":"站点1","base_url":"https://a.example.com","uid":1,"sk":"sk-1","analytics_sk":"too-short"}`))
+	shortRec := httptest.NewRecorder()
+	oh.Upsert(shortRec, shortReq)
+	assert.Equal(t, http.StatusBadRequest, shortRec.Code)
+
+	// 3. 合法配置保存并热重载到 registry（末尾斜杠自动规范化）
+	okReq := httptest.NewRequest(http.MethodPost, "/api/operate/stations",
+		bytes.NewBufferString(`{"id":"s1","name":"站点1","base_url":"https://a.example.com","uid":1,"sk":"sk-1","analytics_url":"https://an.example.com/","analytics_sk":"`+validSecret+`"}`))
+	okRec := httptest.NewRecorder()
+	oh.Upsert(okRec, okReq)
+	require.Equal(t, http.StatusOK, okRec.Code)
+
+	st, ok := reg.Get("s1")
+	require.True(t, ok)
+	assert.Equal(t, "https://an.example.com", st.AnalyticsURL)
+	assert.Equal(t, validSecret, st.AnalyticsSK)
+	assert.True(t, st.HasAnalytics())
+
+	// 4. List 返回脱敏结果，不泄露明文分析站 SK
+	listRec := httptest.NewRecorder()
+	oh.List(listRec, httptest.NewRequest(http.MethodGet, "/api/operate/stations", nil))
+	require.Equal(t, http.StatusOK, listRec.Code)
+	assert.NotContains(t, listRec.Body.String(), validSecret)
+	var listBody struct {
+		Stations []stationView `json:"stations"`
+	}
+	require.NoError(t, json.Unmarshal(listRec.Body.Bytes(), &listBody))
+	require.Len(t, listBody.Stations, 1)
+	assert.Equal(t, "https://an.example.com", listBody.Stations[0].AnalyticsURL)
+	assert.True(t, listBody.Stations[0].HasAnalyticsSK)
+	assert.Equal(t, "••••••9999", listBody.Stations[0].AnalyticsSKMasked)
+
+	// 5. 局部更新不传 analytics_url/analytics_sk 时，原有配置保持不变
+	patchReq := httptest.NewRequest(http.MethodPost, "/api/operate/stations",
+		bytes.NewBufferString(`{"id":"s1","name":"站点1-新","base_url":"https://a.example.com","uid":1,"errmon_enabled":false}`))
+	patchRec := httptest.NewRecorder()
+	oh.Upsert(patchRec, patchReq)
+	require.Equal(t, http.StatusOK, patchRec.Code)
+	st, _ = reg.Get("s1")
+	assert.Equal(t, "https://an.example.com", st.AnalyticsURL)
+	assert.Equal(t, validSecret, st.AnalyticsSK)
+
+	// 6. 显式清空分析站配置
+	clearReq := httptest.NewRequest(http.MethodPost, "/api/operate/stations",
+		bytes.NewBufferString(`{"id":"s1","name":"站点1-新","base_url":"https://a.example.com","uid":1,"analytics_url":"","clear_analytics_sk":true}`))
+	clearRec := httptest.NewRecorder()
+	oh.Upsert(clearRec, clearReq)
+	require.Equal(t, http.StatusOK, clearRec.Code)
+	st, _ = reg.Get("s1")
+	assert.Empty(t, st.AnalyticsURL)
+	assert.Empty(t, st.AnalyticsSK)
+	assert.False(t, st.HasAnalytics())
+}

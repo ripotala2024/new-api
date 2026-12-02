@@ -1,4 +1,6 @@
-@import "tailwindcss";
+/* 旧 Feature 页面样式层（经 legacy-styles.ts 输出为 static/tailwind.css）。
+   工具类只从旧页面源码生成（见 legacy.css 的 @source），不扫描 SPA 源码。 */
+@import "tailwindcss" source(none);
 
 @theme {
   --color-ops-bg: #f0f4f8;

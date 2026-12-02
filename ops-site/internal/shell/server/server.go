@@ -37,11 +37,12 @@ type Options struct {
 
 // Server 持有装配好的 mux 与注册的 jobs。
 type Server struct {
-	opts    Options
-	mux     *http.ServeMux
-	handler http.Handler
-	jobs    []jobs.Job
-	nav     []navItem // 已挂载 feature 的导航项（按挂载顺序）
+	opts            Options
+	mux             *http.ServeMux
+	handler         http.Handler
+	jobs            []jobs.Job
+	nav             []navItem // 已挂载 feature 的导航项（按挂载顺序）
+	analyticsClient *http.Client
 }
 
 // navItem 是侧栏/首页导航的一项（暴露给 /api/nav 与 /api/features）。
@@ -96,22 +97,25 @@ func New(opts Options) *Server {
 	s.mux.Handle("/app/", http.StripPrefix("/app/", http.FileServer(http.FS(mustAppSub()))))
 	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
 	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
-	// 受保护的共享端点：已启用功能导航。
-	// /api/features 返回 {features:[{id,title,path}]}；/api/nav 返回裸数组，供 shell-nav.js 渲染侧栏。
+	// 受保护的共享端点：已启用功能导航与当前账号身份/细粒度权限。
+	// /api/features 返回 {features:[{id,title,path}]}；/api/nav 返回裸数组，供侧栏渲染；
+	// /api/me 返回当前登录用户信息（含真实姓名）及完整细粒度权限映射。
 	s.mux.HandleFunc("GET /api/features", s.featuresHandler)
 	s.mux.HandleFunc("GET /api/nav", s.handleNav)
- s.mux.HandleFunc("GET /analytics/embed",s.analyticsEmbed)
- s.mux.HandleFunc("GET /analytics/embed/config",s.analyticsEmbedConfig)
- s.mux.HandleFunc("POST /analytics/embed/config",s.analyticsEmbedConfig)
+	s.mux.HandleFunc("GET /api/me", s.handleMe)
+	s.mux.HandleFunc("GET /analytics/embed", s.analyticsEmbed)
 	// 外壳会话保活：有效会话临近过期时滚动续期，失效时返回 401 供顶层处理。
 	s.mux.HandleFunc("GET /api/session/keepalive", s.handleSessionKeepalive)
 	// 退出登录：清会话 cookie 后跳登录页（带合法 cookie 才能到达，符合登录态退出语义）。
 	s.mux.HandleFunc("POST /logout", s.handleLogout)
+	if s.opts.Authz != nil && s.opts.Deps.HasPerm == nil {
+		s.opts.Deps.HasPerm = s.requestHasPerm
+	}
 	for _, f := range opts.AllFeatures {
-		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, opts.Deps)
+		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, s.opts.Deps)
 		// 可选扩展：需要根路径路由的功能（如 datasource 反代 Next.js 的 /_next/ 资源）。
 		if rm, ok := f.(shell.RootMounter); ok {
-			rm.MountRoot(muxRouter{mux: s.mux, prefix: ""}, opts.Deps)
+			rm.MountRoot(muxRouter{mux: s.mux, prefix: ""}, s.opts.Deps)
 		}
 		s.jobs = append(s.jobs, f.Jobs()...)
 		// navExcluded 的 feature 路由已挂、鉴权照走，只是不进导航列表（见 group.go）。
@@ -177,6 +181,12 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		// 超管：放行，但写请求需审计。
 		if isWrite && isFeature {
 			featureID, _ := authz.FeatureIDFromPath(r.URL.Path)
+			if featureID == "datasource" {
+				_, auditID := s.datasourcePermLevelForRequest(r, nil)
+				if auditID != "" {
+					featureID = auditID
+				}
+			}
 			s.serveWithAudit(w, r, user, featureID)
 			return
 		}
@@ -184,7 +194,22 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 非 /f/ 路径（如 /api/nav、/api/features 等）：放行。
+	// /_next/* 根静态资源反代：按 Referer / Cookie 校验关联或监测站点访问权限，防止越权旁路。
+	if strings.HasPrefix(strings.ToLower(r.URL.Path), "/_next/") {
+		perms, _, userOK := s.userPermMap(user)
+		if !userOK {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		if !s.allowRootNextRequest(r, perms) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	// 非 /f/ 路径（如 /api/nav、/api/me、/api/features、/analytics/embed 等）：放行给各 handler 自校。
 	if !isFeature {
 		s.mux.ServeHTTP(w, r)
 		return
@@ -203,11 +228,26 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		s.mux.ServeHTTP(w, r)
 		return
 	}
-	level, userOK := s.opts.Authz.PermLevel(user, featureID)
+	perms, _, userOK := s.userPermMap(user)
 	if !userOK {
 		// 用户不存在或已禁用：重定向登录。
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
+	}
+
+	var level string
+	auditFeatureID := featureID
+	switch featureID {
+	case "datasource":
+		level, auditFeatureID = s.datasourcePermLevelForRequest(r, perms)
+	case "logaggr":
+		level = resolvePermLevel(perms, "logaggr")
+		// 报错监控详情抽屉依赖 /f/logaggr/api/trace 查链路；有报错监控权限时自动放行只读。
+		if !isWrite && level == "" && resolvePermLevel(perms, "errmon") != "" {
+			level = authz.LevelRead
+		}
+	default:
+		level = resolvePermLevel(perms, featureID)
 	}
 	if !authz.Allow(level, r.Method) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -216,7 +256,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 
 	// 放行，写请求审计。
 	if isWrite {
-		s.serveWithAudit(w, r, user, featureID)
+		s.serveWithAudit(w, r, user, auditFeatureID)
 		return
 	}
 	s.mux.ServeHTTP(w, r)
@@ -301,24 +341,36 @@ func (r *statusRecorder) statusCode() int {
 // Handler 返回装配好的顶层 http.Handler。
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// stationsHandler 返回站点下拉列表 {stations:[{id,name}]}，绝不泄露 SK/base_url。
+// stationsHandler 返回站点下拉列表 {stations:[{id,name,is_default,analytics_configured}]}，绝不泄露 SK/base_url。
 func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
 	type stationView struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID                  string `json:"id"`
+		Name                string `json:"name"`
+		IsDefault           bool   `json:"is_default"`
+		AnalyticsConfigured bool   `json:"analytics_configured"`
 	}
 	out := []stationView{}
 	if s.opts.Deps.Stations != nil {
+		defaultID := s.opts.Deps.Stations.Default().ID
 		for _, st := range s.opts.Deps.Stations.All() {
-			out = append(out, stationView{ID: st.ID, Name: st.Name})
+			out = append(out, stationView{
+				ID:                  st.ID,
+				Name:                st.Name,
+				IsDefault:           st.ID == defaultID,
+				AnalyticsConfigured: st.HasAnalytics(),
+			})
 		}
 	}
-	writeJSON(w, map[string]any{"stations": out})
+	_, _, envConfigured := s.resolveEnvAnalyticsFallback()
+	writeJSON(w, map[string]any{
+		"stations":                 out,
+		"analytics_env_configured": envConfigured,
+	})
 }
 
 // featuresHandler 返回已启用功能导航 {features:[{id,title,path}]}。
 func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"features": s.visibleNav(r)})
+	writeJSON(w, map[string]any{"features": s.shellNav(r)})
 }
 
 // visibleNav 按当前用户权限过滤导航项：超管全见；非超管仅保留有 PermLevel 的项；Authz==nil 时全见。
@@ -364,46 +416,234 @@ type navGroup struct {
 
 // handleNav 把已启用 feature 按分组聚合后返回（分组按 order 升序，组内保挂载序）。
 func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
-	nav := s.visibleNav(r)
+	nav := s.shellNav(r)
 	byGroup := map[string]*navGroup{}
 	for _, it := range nav {
 		g := groupOf(it.ID)
 		grp, ok := byGroup[g]
 		if !ok {
-			grp = &navGroup{Group: g, Order: groupOrder(g)}
+			grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
 			byGroup[g] = grp
 		}
 		grp.Items = append(grp.Items, it)
-	}
-	// datasource 可见时，在「监控」组注入余额监控虚拟项（复用 datasource 权限，不单独建权限实体）。
-	for _, it := range nav {
-		if it.ID != "datasource" {
-			continue
-		}
-		// 虚拟项复用 datasource 的 level，避免前端对其取不到权限而误禁用写按钮。
-		mon := navItem{ID: "datasource-monitor", Title: "渠道余额监控", Path: "/f/datasource/monitor", Level: it.Level}
-		g := groupOf(mon.ID)
-		grp, ok := byGroup[g]
-		if !ok {
-			grp = &navGroup{Group: g, Order: groupOrder(g)}
-			byGroup[g] = grp
-		}
-		grp.Items = append(grp.Items, mon)
-		break
 	}
 	out := make([]navGroup, 0, len(byGroup))
 	for _, g := range byGroup {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
-	// 超管追加「系统管理」分组，指向 /admin/ 控制台。
-	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
-		out = append(out, navGroup{
-			Group: "系统管理", Order: 9999,
-			Items: []navItem{{ID: "admin", Title: "用户与角色", Path: "/admin/"}},
-		})
-	}
 	writeJSON(w, out)
+}
+
+// handleMe 返回当前登录账号信息（含员工真实姓名）及细粒度有效权限映射，供 SPA 外壳与子页使用。
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	user := s.currentUser(r)
+	perms, full, userOK := s.userPermMap(user)
+	if !userOK {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	isSuper := s.opts.Authz == nil || s.isSuperAdmin(user)
+	realName := ""
+	roleName := ""
+	if isSuper {
+		roleName = "超级管理员"
+	} else if s.opts.Authz != nil {
+		if u, ok := s.opts.Authz.UserByUsername(user); ok {
+			realName = u.RealName
+			roleName = u.RoleName
+		}
+	}
+	writeJSON(w, map[string]any{
+		"username":         user,
+		"real_name":        realName,
+		"role_name":        roleName,
+		"is_super_admin":   isSuper,
+		"perms":            s.buildEffectivePermsForMe(perms, full),
+		"has_linked_sites": s.hasMountedFeature("datasource") && s.userHasLinkedSiteAccess(perms, full),
+		"has_ops_sites":    s.hasVisibleOpsSites(perms, full),
+	})
+}
+
+// shellNav 返回新的菜单信息架构所需的导航项。旧 feature 仍挂载并保留权限，
+// 菜单可见性与权限级别均按细粒度权限目录判定（并兼容存量角色旧 datasource 权限）。
+func (s *Server) shellNav(r *http.Request) []navItem {
+	user := s.currentUser(r)
+	perms, full, userOK := s.userPermMap(user)
+	if !userOK {
+		return []navItem{}
+	}
+
+	levelFor := func(permID string) string {
+		if full {
+			return authz.LevelWrite
+		}
+		return resolvePermLevel(perms, permID)
+	}
+
+	nav := make([]navItem, 0, len(s.nav)+12)
+	for _, it := range s.nav {
+		if shellHiddenIDs[it.ID] {
+			continue
+		}
+		if it.ID == "datasource" {
+			dsLevel := maxLevel(
+				levelFor(permDatasourceOperate),
+				levelFor(permDatasourceUpstream),
+				levelFor(permDatasourceLinked),
+				levelFor(permDatasourceOps),
+				levelFor(permDatasourceMonitorSites),
+			)
+			if dsLevel != "" {
+				it.Level = dsLevel
+				nav = append(nav, it)
+			}
+			continue
+		}
+		if lvl := levelFor(it.ID); lvl != "" {
+			it.Level = lvl
+			nav = append(nav, it)
+		}
+	}
+
+	// 错误监控合并入口：有任一子模块权限即可见，默认落到第一个有权的子 Tab。
+	errLevel := ""
+	errPath := ""
+	for _, sub := range []struct {
+		id   string
+		path string
+	}{
+		{id: "errmon", path: "/f/errmon/"},
+		{id: "latmon", path: "/f/latmon/"},
+		{id: "billingalert", path: "/f/billingalert/"},
+	} {
+		if !s.hasMountedFeature(sub.id) {
+			continue
+		}
+		if lvl := levelFor(sub.id); lvl != "" {
+			errLevel = maxLevel(errLevel, lvl)
+			if errPath == "" {
+				errPath = sub.path
+			}
+		}
+	}
+	if errLevel != "" {
+		nav = append(nav, navItem{ID: "error-monitor", Title: "错误监控", Path: errPath, Level: errLevel})
+	}
+
+	// 余额监控合并入口：渠道余额（datasource-monitor）与用户余额（userbalance）独立授权。
+	balLevel := ""
+	balPath := ""
+	if s.hasMountedFeature("datasource") {
+		if lvl := levelFor(permDatasourceMonitor); lvl != "" {
+			balLevel = maxLevel(balLevel, lvl)
+			balPath = "/f/datasource/monitor"
+		}
+	}
+	if s.hasMountedFeature("userbalance") {
+		if lvl := levelFor("userbalance"); lvl != "" {
+			balLevel = maxLevel(balLevel, lvl)
+			if balPath == "" {
+				balPath = "/f/userbalance/"
+			}
+		}
+	}
+	if balLevel != "" {
+		nav = append(nav, navItem{ID: "balance-monitor", Title: "余额监控", Path: balPath, Level: balLevel})
+	}
+
+	// 分析站 4 个页面：超管默认全见；非超管按角色勾选的 analytics-* 细粒度权限开放。
+	for _, ap := range []struct {
+		id    string
+		title string
+		path  string
+	}{
+		{id: permAnalyticsOverview, title: "经营总览", path: "/analytics/embed?page=overview"},
+		{id: permAnalyticsRank, title: "分类排行", path: "/analytics/embed?page=rank"},
+		{id: permAnalyticsBills, title: "账单中心", path: "/analytics/embed?page=bills"},
+		{id: permAnalyticsLogs, title: "日志查询", path: "/analytics/embed?page=logs"},
+	} {
+		if lvl := levelFor(ap.id); lvl != "" {
+			nav = append(nav, navItem{ID: ap.id, Title: ap.title, Path: ap.path, Level: lvl})
+		}
+	}
+
+	// 监测站入口：与数据源设置解耦，按 probe-intelligence / probe-availability 独立授权（兼容旧 datasource）。
+	if s.hasMountedFeature("datasource") {
+		if lvl := levelFor(permProbeIntelligence); lvl != "" {
+			nav = append(nav, navItem{ID: permProbeIntelligence, Title: "智力监测", Path: "/f/mhome/monitor?kind=intelligence", Level: lvl})
+		}
+		if lvl := levelFor(permProbeAvailability); lvl != "" {
+			nav = append(nav, navItem{ID: permProbeAvailability, Title: "可用性监测", Path: "/f/mhome/monitor?kind=availability", Level: lvl})
+		}
+	}
+
+	// 运维系统入口：存在当前用户有权访问的已上线运维站点时暴露。
+	if s.hasVisibleOpsSites(perms, full) {
+		opsLevel := authz.LevelRead
+		if full {
+			opsLevel = authz.LevelWrite
+		}
+		nav = append(nav, navItem{ID: "ops-sites", Title: "运维系统", Path: "/f/datasource/ops-view", Level: opsLevel})
+	}
+
+	if s.opts.Authz != nil && s.isSuperAdmin(user) {
+		nav = append(nav, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
+	}
+	// 菜单顺序是产品信息架构的一部分，不能由 feature 挂载顺序间接决定。
+	// 未登记的内部入口排在最后；当前 shellNav 已过滤掉不应展示的旧页面。
+	order := map[string]int{
+		"analytics-overview": 10, "analytics-rank": 20, "channel": 30, "analytics-bills": 40,
+		"analytics-logs": 50, "error-monitor": 60, "balance-monitor": 70,
+		"probe-intelligence": 80, "probe-availability": 90, "modeltest": 100, "benchmark": 110,
+		"logsync": 120, "sqltpl": 130, "datasource": 140, "ops-sites": 145, "alert": 150, "admin": 160,
+	}
+	sort.SliceStable(nav, func(i, j int) bool {
+		left, ok := order[nav[i].ID]
+		if !ok {
+			left = 999
+		}
+		right, ok := order[nav[j].ID]
+		if !ok {
+			right = 999
+		}
+		return left < right
+	})
+	return nav
+}
+
+func appendNavItem(groups map[string]*navGroup, id, title, path, level string) {
+	g := groupOf(id)
+	grp, ok := groups[g]
+	if !ok {
+		grp = &navGroup{Group: groupTitle(g), Order: groupOrder(g)}
+		groups[g] = grp
+	}
+	for _, item := range grp.Items {
+		if item.ID == id {
+			return
+		}
+	}
+	grp.Items = append(grp.Items, navItem{ID: id, Title: title, Path: path, Level: level})
+}
+
+func maxNavLevel(items []navItem, ids ...string) string {
+	best := ""
+	for _, id := range ids {
+		for _, item := range items {
+			if item.ID != id {
+				continue
+			}
+			if item.Level == authz.LevelWrite {
+				return authz.LevelWrite
+			}
+			if item.Level == authz.LevelRead {
+				best = authz.LevelRead
+			}
+		}
+	}
+	return best
 }
 
 // handleDingTalkMiniAppLogin 使用一次性 authCode 换取本地 Bearer Session。

@@ -18,7 +18,7 @@ func NewFeature() *Feature { return &Feature{} }
 func (f *Feature) ID() string    { return "sqltpl" }
 func (f *Feature) Title() string { return "SQL 模板" }
 
-// Mount 挂载 API + 内嵌 UI。pattern 相对外壳注入的 /f/sqltpl 前缀。
+// Mount 挂载 API 与旧地址重定向。页面已迁移为 SPA 原生页（web/src/features/sqltpl）。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = New(deps.Stations, deps.Upstream)
 	r.Handle(http.MethodGet, "/api/list", f.h.List)
@@ -28,10 +28,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodDelete, "/api/delete", f.h.Delete)
 	r.Handle(http.MethodPatch, "/api/toggle", f.h.Toggle)
 	r.Handle(http.MethodPost, "/api/query", f.h.Query)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 }
 
 // 薄客户端：无后台任务、无本地表。

@@ -26,7 +26,7 @@ func ApplyMigrations(db *sql.DB) error {
 	return nil
 }
 
-// OperateRecord 是一条运营站点数据源配置（SK 为解密后的明文，仅内存态持有）。
+// OperateRecord 是一条运营站点数据源配置（SK/AnalyticsSK 为解密后的明文，仅内存态持有）。
 type OperateRecord struct {
 	ID        string
 	Name      string
@@ -41,7 +41,12 @@ type OperateRecord struct {
 	// 零值 false 表示默认开启，保证存量数据与既有构造调用向后兼容；落库对应 latmon_enabled / errmon_enabled。
 	LatmonDisabled bool
 	ErrmonDisabled bool
-	Sort           int
+	// AnalyticsURL / AnalyticsSK 为该运营站点对应分析站的嵌入地址（HTTPS origin）与共享签名密钥（≥32 字节）。
+	// 均可选；AnalyticsSK 为空且 ClearAnalyticsSK=false 时，更新操作保留原密文不变。
+	AnalyticsURL     string
+	AnalyticsSK      string
+	ClearAnalyticsSK bool
+	Sort             int
 }
 
 // Migrations 返回建表 DDL（幂等）。sk_cipher/sk_nonce 分列存放密文与 nonce。
@@ -65,6 +70,10 @@ func Migrations() []string {
 		// 延迟预警 / 报错监控站点级开关：增量补列，存量行默认 1=开启。
 		`ALTER TABLE ds_operate_stations ADD COLUMN latmon_enabled INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE ds_operate_stations ADD COLUMN errmon_enabled INTEGER NOT NULL DEFAULT 1`,
+		// 各运营站点对应分析站的嵌入地址与加密签名密钥：增量补列，存量行默认空（未配置）。
+		`ALTER TABLE ds_operate_stations ADD COLUMN analytics_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ds_operate_stations ADD COLUMN analytics_sk_cipher BLOB NOT NULL DEFAULT x''`,
+		`ALTER TABLE ds_operate_stations ADD COLUMN analytics_sk_nonce BLOB NOT NULL DEFAULT x''`,
 		`CREATE TABLE IF NOT EXISTS ds_linked_sites (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			name       TEXT NOT NULL,
@@ -205,9 +214,9 @@ func New(db *sql.DB, secret []byte) (*Store, error) {
 	return &Store{db: db, cipher: c}, nil
 }
 
-// ListOperate 返回全部运营站点（SK 解密），按 sort,id 升序。
+// ListOperate 返回全部运营站点（SK 与分析站 SK 解密），按 sort,id 升序。
 func (s *Store) ListOperate() ([]OperateRecord, error) {
-	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort
+	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,analytics_url,analytics_sk_cipher,analytics_sk_nonce,sort
 		FROM ds_operate_stations ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
@@ -216,14 +225,21 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 	out := []OperateRecord{}
 	for rows.Next() {
 		var r OperateRecord
-		var ct, nonce []byte
+		var ct, nonce, act, anonce []byte
 		var isDef, isMain, latmonEn, errmonEn int
-		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.Sort); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.AnalyticsURL, &act, &anonce, &r.Sort); err != nil {
 			return nil, err
 		}
 		sk, err := s.cipher.open(ct, nonce)
 		if err != nil {
 			return nil, fmt.Errorf("decrypt sk for %q: %w", r.ID, err)
+		}
+		if len(act) > 0 {
+			ask, err := s.cipher.open(act, anonce)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt analytics_sk for %q: %w", r.ID, err)
+			}
+			r.AnalyticsSK = ask
 		}
 		r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
 		r.LatmonDisabled, r.ErrmonDisabled = latmonEn == 0, errmonEn == 0
@@ -232,14 +248,14 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 	return out, rows.Err()
 }
 
-// GetOperate 按 id 取单个运营站点（SK 解密）。第二返回值表示是否存在。
+// GetOperate 按 id 取单个运营站点（SK 与分析站 SK 解密）。第二返回值表示是否存在。
 func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 	var r OperateRecord
-	var ct, nonce []byte
+	var ct, nonce, act, anonce []byte
 	var isDef, isMain, latmonEn, errmonEn int
-	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort
+	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,analytics_url,analytics_sk_cipher,analytics_sk_nonce,sort
 		FROM ds_operate_stations WHERE id=?`, id).
-		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.Sort)
+		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.AnalyticsURL, &act, &anonce, &r.Sort)
 	if err == sql.ErrNoRows {
 		return OperateRecord{}, false, nil
 	}
@@ -250,12 +266,21 @@ func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 	if err != nil {
 		return OperateRecord{}, false, fmt.Errorf("decrypt sk for %q: %w", id, err)
 	}
+	if len(act) > 0 {
+		ask, err := s.cipher.open(act, anonce)
+		if err != nil {
+			return OperateRecord{}, false, fmt.Errorf("decrypt analytics_sk for %q: %w", id, err)
+		}
+		r.AnalyticsSK = ask
+	}
 	r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
 	r.LatmonDisabled, r.ErrmonDisabled = latmonEn == 0, errmonEn == 0
 	return r, true, nil
 }
 
-// UpsertOperate 新增或更新运营站点。rec.SK 为空时保留原令牌（不覆盖）；IsDefault=true 时清其他站默认位。
+// UpsertOperate 新增或更新运营站点。rec.SK 为空时保留原令牌（不覆盖）；
+// rec.AnalyticsSK 为空且 ClearAnalyticsSK=false 时保留原分析站密钥（新增无原值则落空）；
+// IsDefault=true 时清其他站默认位。
 func (s *Store) UpsertOperate(rec OperateRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -277,22 +302,48 @@ func (s *Store) UpsertOperate(rec OperateRecord) error {
 		}
 	}
 
+	// 分析站 SK 落库：支持显式清空、更新加密、留空沿用原密文（新增默认空）。
+	act, anonce := []byte{}, []byte{}
+	if rec.ClearAnalyticsSK {
+		// 显式清空：保持空字节切片
+	} else if rec.AnalyticsSK != "" {
+		act, anonce, err = s.cipher.seal(rec.AnalyticsSK)
+		if err != nil {
+			return err
+		}
+	} else {
+		var prevCT, prevNonce []byte
+		if qerr := tx.QueryRow(`SELECT analytics_sk_cipher,analytics_sk_nonce FROM ds_operate_stations WHERE id=?`, rec.ID).Scan(&prevCT, &prevNonce); qerr == nil {
+			if prevCT != nil {
+				act = prevCT
+			}
+			if prevNonce != nil {
+				anonce = prevNonce
+			}
+		} else if qerr != sql.ErrNoRows {
+			return qerr
+		}
+	}
+
 	if rec.IsDefault {
 		if _, err = tx.Exec(`UPDATE ds_operate_stations SET is_default=0`); err != nil {
 			return err
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,analytics_url,analytics_sk_cipher,analytics_sk_nonce,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, base_url=excluded.base_url, uid=excluded.uid,
 			sk_cipher=excluded.sk_cipher, sk_nonce=excluded.sk_nonce,
 			is_default=excluded.is_default, is_main=excluded.is_main,
 			latmon_enabled=excluded.latmon_enabled, errmon_enabled=excluded.errmon_enabled,
+			analytics_url=excluded.analytics_url,
+			analytics_sk_cipher=excluded.analytics_sk_cipher, analytics_sk_nonce=excluded.analytics_sk_nonce,
 			sort=excluded.sort, updated_at=excluded.updated_at`,
 		rec.ID, rec.Name, rec.BaseURL, rec.UID, ct, nonce,
 		boolToInt(rec.IsDefault), boolToInt(rec.IsMain),
 		boolToInt(!rec.LatmonDisabled), boolToInt(!rec.ErrmonDisabled),
+		rec.AnalyticsURL, act, anonce,
 		rec.Sort, time.Now().Unix())
 	if err != nil {
 		return err

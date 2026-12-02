@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
@@ -17,6 +18,7 @@ const pruneInterval = 1 * time.Hour
 // Handler 提供 benchmark 的 HTTP 端点（移植自原 server.Server 的 handler 方法）。
 // 它把请求委托给 runner（持有 store/agg/sched/clients）。
 type Handler struct {
+	mu sync.Mutex
 	r      *runner
 	logger *slog.Logger
 }
@@ -33,6 +35,8 @@ func newHandler(db *sql.DB, sk string, logger *slog.Logger) *Handler {
 func (h *Handler) Jobs() []jobs.Job {
 	return []jobs.Job{
 		{Name: "benchmark.prune", Interval: pruneInterval, Run: func(_ context.Context) error {
+			h.mu.Lock()
+			defer h.mu.Unlock()
 			return h.r.pruneOnce()
 		}},
 	}
@@ -48,60 +52,10 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-// benchShellHTML 是套壳首页：注入统一外壳侧栏/顶栏，主显示区用 iframe 内嵌
-// 原压测控制台（/f/benchmark/ui/index.html），避免其整页样式覆盖外壳、像"跳出去"。
-const benchShellHTML = `<!DOCTYPE html>
-<html lang="zh">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>性能压测 · ops-site</title>
-<link rel="stylesheet" href="/static/shell.css">
-<link rel="stylesheet" href="/static/tailwind.css">
-</head>
-<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="benchmark-shell">
-<main class="ops-main bench-main">
-<iframe class="bench-frame" src="/f/benchmark/ui/index.html" title="Token 压测控制台"></iframe>
-</main>
-<script src="/static/shell-nav.js"></script>
-<script>window.OPS_ACTIVE = 'benchmark';</script>
-</body>
-</html>`
-
-// ServeIndex 输出套壳首页：外壳侧栏 + iframe 内嵌原压测控制台。
-func (h *Handler) ServeIndex(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(benchShellHTML))
-}
-
-// GetConfig 返回模型配置 + 运行态。ready=false 时附带 init 错误，前端可提示。
-func (h *Handler) GetConfig(w http.ResponseWriter, _ *http.Request) {
-	type modelView struct {
-		Name               string   `json:"name"`
-		Workers            int      `json:"workers"`
-		QPS                float64  `json:"qps"`
-		Stream             bool     `json:"stream"`
-		PromptTargetTokens int      `json:"prompt_target_tokens"`
-		MaxTokens          int      `json:"max_tokens"`
-		Temperature        float64  `json:"temperature"`
-		Categories         []string `json:"categories"`
-	}
-	mv := []modelView{}
-	if h.r.cfg != nil {
-		for _, m := range h.r.cfg.Models {
-			mv = append(mv, modelView{m.Name, m.Workers, m.QPS, m.Stream, m.PromptTargetTokens, m.MaxTokens, m.Temperature, m.Categories})
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"models":   mv,
-		"run_id":   h.r.runID,
-		"ready":    h.r.ready,
-		"init_err": h.r.initErr,
-	})
-}
-
 // Groups 返回当前运行中的 model groups。
 func (h *Handler) Groups(w http.ResponseWriter, _ *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.r.ready || h.r.sched == nil {
 		writeJSON(w, http.StatusOK, []any{})
 		return
@@ -115,6 +69,8 @@ type groupReq struct {
 
 // StartGroup 启动指定模型的压测 group。
 func (h *Handler) StartGroup(w http.ResponseWriter, req *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.r.ready {
 		writeErr(w, http.StatusServiceUnavailable, h.r.initErr)
 		return
@@ -131,7 +87,7 @@ func (h *Handler) StartGroup(w http.ResponseWriter, req *http.Request) {
 	}
 	c, ok := h.r.clients[m.Name]
 	if !ok {
-		writeErr(w, http.StatusInternalServerError, "client missing")
+		writeErr(w, http.StatusServiceUnavailable, "该模型未配置可用 SK")
 		return
 	}
 	// 调度生命周期独立于 HTTP 请求：用 background，避免 handler return 时 ctx 被 cancel。
@@ -141,6 +97,8 @@ func (h *Handler) StartGroup(w http.ResponseWriter, req *http.Request) {
 
 // StopGroup 停止指定模型的压测 group。
 func (h *Handler) StopGroup(w http.ResponseWriter, req *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.r.ready {
 		writeErr(w, http.StatusServiceUnavailable, h.r.initErr)
 		return
@@ -156,6 +114,8 @@ func (h *Handler) StopGroup(w http.ResponseWriter, req *http.Request) {
 
 // StartAll 启动全部模型的压测 group。
 func (h *Handler) StartAll(w http.ResponseWriter, _ *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.r.ready {
 		writeErr(w, http.StatusServiceUnavailable, h.r.initErr)
 		return
@@ -177,6 +137,8 @@ func (h *Handler) StartAll(w http.ResponseWriter, _ *http.Request) {
 
 // StopAll 停止全部压测 group。
 func (h *Handler) StopAll(w http.ResponseWriter, _ *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !h.r.ready || h.r.sched == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": []string{}})
 		return
@@ -187,7 +149,9 @@ func (h *Handler) StopAll(w http.ResponseWriter, _ *http.Request) {
 
 // Metrics 返回聚合指标快照 + recorder 队列水位。
 func (h *Handler) Metrics(w http.ResponseWriter, _ *http.Request) {
-	if !h.r.ready || h.r.agg == nil {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.r.agg == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"models": map[string]any{}, "recorder_queue": 0, "recorder_drops": 0})
 		return
 	}
@@ -200,6 +164,8 @@ func (h *Handler) Metrics(w http.ResponseWriter, _ *http.Request) {
 
 // Timeseries 返回某模型最近 5 分钟的吞吐时序。
 func (h *Handler) Timeseries(w http.ResponseWriter, req *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	model := req.URL.Query().Get("model")
 	if model == "" {
 		writeErr(w, http.StatusBadRequest, "model required")
@@ -211,7 +177,7 @@ func (h *Handler) Timeseries(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	if !h.r.ready || h.r.agg == nil {
+	if h.r.agg == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"model": model, "points": []any{}})
 		return
 	}
@@ -221,6 +187,8 @@ func (h *Handler) Timeseries(w http.ResponseWriter, req *http.Request) {
 
 // Recent 返回最近的请求明细（持久层读取，重启后历史仍可见）。
 func (h *Handler) Recent(w http.ResponseWriter, req *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	model := req.URL.Query().Get("model")
 	rs, err := h.r.st.Recent(50, model)
 	if err != nil {

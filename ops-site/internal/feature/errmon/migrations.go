@@ -8,6 +8,12 @@ const NS = "errmon"
 // Migrations 返回报错日志表 + 报错事件表 DDL（幂等）。
 func Migrations() []string {
 	return []string{
+		`CREATE TABLE IF NOT EXISTS err_config (
+			id INTEGER PRIMARY KEY CHECK(id=1),
+			retention_days INTEGER NOT NULL DEFAULT 7
+		)`,
+		`ALTER TABLE err_config ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 7`,
+		`INSERT OR IGNORE INTO err_config(id) VALUES(1)`,
 		// error_log：业务站错误日志本地副本。原始内容完整保留，event_id 标记归属事件。
 		// (station_id, src_log_id) 唯一，保证重复拉取幂等。
 		`CREATE TABLE IF NOT EXISTS error_log (

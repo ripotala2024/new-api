@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -12,6 +13,41 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 )
+
+func TestAdmin_PageRedirectsToAppForSuperAdmin(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	srv := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "fake"}})
+
+	rec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/admin/", "root")
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Equal(t, "/app/#%2Fadmin%2F", rec.Header().Get("Location"))
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+}
+
+func TestAdmin_PageForbiddenForNonSuperAdmin(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("plain", "secret123", roles[0].ID))
+
+	srv := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "fake"}})
+	rec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/admin/", "plain")
+	require.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+func TestAdmin_PageRedirectsToLoginWhenUnauthenticated(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	srv := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "fake"}})
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusFound, rec.Code)
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "/login", loc.Path)
+}
 
 func TestAdmin_NonSuperForbidden(t *testing.T) {
 	store, mgr := newGateFixture(t)

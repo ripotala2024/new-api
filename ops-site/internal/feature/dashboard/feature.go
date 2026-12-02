@@ -44,16 +44,20 @@ func (f *Feature) ID() string           { return "dashboard" }
 func (f *Feature) Title() string        { return "渠道健康" }
 func (f *Feature) Migrations() []string { return Migrations() }
 
-// Mount 拿本地库 + 默认站上游，挂 API + UI + 聚合任务。
+// Mount 拿本地库 + 默认站上游，挂 API + 聚合任务。
+// 页面已迁移为 SPA 原生页（web/src/features/dashboard），旧地址 /f/dashboard/ 重定向到外壳。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	db := deps.LocalDB(NS)
 	if db == nil {
 		if deps.Logger != nil {
 			deps.Logger.Error("dashboard: local db unavailable, feature degraded")
 		}
-		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
+		// 迁移前 "/" 兜底同时覆盖了 /api/*；页面改为重定向后，接口仍保持原来的 503 纯文本，
+		// 原生页据此显示错误，而不是被重定向拿到 SPA 的 HTML。
+		r.Handle(http.MethodGet, "/api/", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "dashboard local db unavailable", http.StatusServiceUnavailable)
 		})
+		r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 		return
 	}
 	store := NewStore(db)
@@ -75,10 +79,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/rank", h.RankHandler)
 	r.Handle(http.MethodGet, "/api/series", h.SeriesHandler)
 	r.Handle(http.MethodGet, "/api/users", h.UsersHandler)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 
 	// 聚合任务仅在有上游时注册。
 	if up != nil {

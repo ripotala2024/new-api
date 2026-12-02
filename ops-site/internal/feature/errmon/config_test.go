@@ -73,4 +73,15 @@ func TestConfigAPIRoundTrip(t *testing.T) {
 	cfg, err = s.GetConfig(context.Background())
 	require.NoError(t, err)
 	assert.False(t, cfg.RealertEnabled())
+
+	// 单独保存保留期与单独保存再次告警阈值互不覆盖。
+	code, _ = doJSON(t, mux, http.MethodPut, "/api/config", `{"retention_days":21}`)
+	require.Equal(t, http.StatusOK, code)
+	code, _ = doJSON(t, mux, http.MethodPut, "/api/config", `{"realert_window_min":15,"realert_min_logs":20}`)
+	require.Equal(t, http.StatusOK, code)
+	code, out = doJSON(t, mux, http.MethodGet, "/api/config", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.EqualValues(t, 21, out["retention_days"])
+	assert.EqualValues(t, 15, out["realert_window_min"])
+	assert.EqualValues(t, 20, out["realert_min_logs"])
 }

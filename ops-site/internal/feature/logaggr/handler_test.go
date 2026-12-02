@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
@@ -421,5 +422,126 @@ func TestTrace_MainQueryErrorRecorded(t *testing.T) {
 	// 本站骨架仍在，上游用占位兜底。
 	if len(resp.Nodes) != 2 || resp.Nodes[0].Kind != TraceKindLocal || resp.Nodes[1].Kind != TraceKindMissing {
 		t.Errorf("骨架/占位结构错误: %+v", resp.Nodes)
+	}
+}
+
+func TestTraceAnalyticsRoutingAndNoFallback(t *testing.T) {
+	var sourceCalls, analyticsCalls, redirectCalls int
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirect.Close()
+	analytics := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		analyticsCalls++
+		if r.URL.Path != "/api/log/" || r.Method != http.MethodGet ||
+			r.Header.Get("Authorization") != "Bearer admin-test" || r.Header.Get("New-Api-User") != "7" {
+			t.Error("unexpected analytics request or credentials")
+		}
+		switch r.URL.Query().Get("request_id") {
+		case "req":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":11,"request_id":"req","upstream_request_id":"up"}],"total":1}}`))
+		case "up":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":22,"request_id":"up"}],"total":1}}`))
+		default:
+			http.Redirect(w, r, redirect.URL, http.StatusTemporaryRedirect)
+		}
+	}))
+	defer analytics.Close()
+	reg := station.New([]station.Station{
+		{ID: "business", AnalyticsURL: analytics.URL, AnalyticsSK: strings.Repeat("s", 32), SK: "admin-test", UID: 7},
+		{ID: "main", AnalyticsURL: analytics.URL, AnalyticsSK: strings.Repeat("s", 32), SK: "admin-test", UID: 7, IsMain: true},
+		{ID: "legacy"},
+	}, "business")
+	source := func(id string) upstream.Upstream {
+		sourceCalls++
+		return &fakeUp{rows: []upstream.LogRow{{ID: 33, RequestID: "legacy"}}}
+	}
+	h := New(source).WithTraceUpstream(upstream.NewTraceFactory(reg, source, analytics.Client())).
+		WithMainStations(func() []StationInfo { return []StationInfo{{ID: "main", Name: "main"}} })
+	trace := func(stationID, requestID string) TraceResult {
+		rec := httptest.NewRecorder()
+		h.Trace(rec, httptest.NewRequest(http.MethodGet, "/api/trace?station="+stationID+"&request_id="+requestID, nil))
+		var res TraceResult
+		if rec.Code != http.StatusOK {
+			t.Fatalf("trace status %d", rec.Code)
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := trace("business", "req")
+	if len(res.Nodes) != 2 || len(res.Errors) != 0 || analyticsCalls != 2 || sourceCalls != 0 {
+		t.Fatalf("expected business and main analytics logs: %+v", res)
+	}
+	res = trace("business", "redirect")
+	if len(res.Errors) != 1 || sourceCalls != 0 || redirectCalls != 0 {
+		t.Fatalf("expected trace error without redirect/fallback: %+v", res)
+	}
+	res = trace("legacy", "legacy")
+	if len(res.Nodes) != 1 || sourceCalls != 1 {
+		t.Fatalf("legacy station did not use source: %+v", res)
+	}
+}
+
+func TestTraceNarrowsTimeWindow(t *testing.T) {
+	var localQuery, mainQuery string
+	analytics := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("request_id") {
+		case "req-1":
+			localQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":11,"created_at":1787000000,"request_id":"req-1","upstream_request_id":"up-1"}],"total":1}}`))
+		case "up-1":
+			mainQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":22,"created_at":1787000002,"request_id":"up-1"}],"total":1}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer analytics.Close()
+	reg := station.New([]station.Station{
+		{ID: "biz", AnalyticsURL: analytics.URL, SK: "admin-test", UID: 7},
+		{ID: "main", AnalyticsURL: analytics.URL, SK: "admin-test", UID: 7, IsMain: true},
+	}, "biz")
+	h := New(nil).WithTraceUpstream(upstream.NewTraceFactory(reg, nil, analytics.Client())).
+		WithMainStations(func() []StationInfo { return []StationInfo{{ID: "main", Name: "main"}} })
+
+	// 1. 传入 created_at：本站与主站均带 ±1800s 窄窗。
+	rec := httptest.NewRecorder()
+	h.Trace(rec, httptest.NewRequest(http.MethodGet, "/api/trace?station=biz&request_id=req-1&created_at=1787000000", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if !strings.Contains(localQuery, "start_timestamp=1786998200") || !strings.Contains(localQuery, "end_timestamp=1787001800") {
+		t.Fatalf("local query missing narrow window: %s", localQuery)
+	}
+	if !strings.Contains(mainQuery, "start_timestamp=1786998200") || !strings.Contains(mainQuery, "end_timestamp=1787001800") {
+		t.Fatalf("main query missing narrow window: %s", mainQuery)
+	}
+
+	// 2. 未传 created_at 时：本站先查，再依据本站命中日志的 created_at 自动收窄主站查询窗口。
+	localQuery, mainQuery = "", ""
+	rec = httptest.NewRecorder()
+	h.Trace(rec, httptest.NewRequest(http.MethodGet, "/api/trace?station=biz&request_id=req-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if strings.Contains(localQuery, "start_timestamp=") {
+		t.Fatalf("unexpected start_timestamp on local query without created_at: %s", localQuery)
+	}
+	if !strings.Contains(mainQuery, "start_timestamp=1786998200") || !strings.Contains(mainQuery, "end_timestamp=1787001800") {
+		t.Fatalf("main query did not derive narrow window from local rows: %s", mainQuery)
+	}
+
+	// 3. 显式传入 start_timestamp/end_timestamp 优先覆盖 created_at。
+	localQuery, mainQuery = "", ""
+	rec = httptest.NewRecorder()
+	h.Trace(rec, httptest.NewRequest(http.MethodGet, "/api/trace?station=biz&request_id=req-1&created_at=1787000000&start_timestamp=100&end_timestamp=200", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if !strings.Contains(localQuery, "start_timestamp=100") || !strings.Contains(localQuery, "end_timestamp=200") {
+		t.Fatalf("explicit window did not override: %s", localQuery)
 	}
 }

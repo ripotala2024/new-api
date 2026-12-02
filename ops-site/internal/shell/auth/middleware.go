@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // sessionTTL 是会话有效期。
@@ -74,9 +75,15 @@ func loginRedirect(r *http.Request) string {
 }
 
 // safeReturnPath 只允许站内绝对路径，避免登录回跳形成开放重定向。
+// 浏览器解析 URL 时会删掉制表符、换行等控制字符并把反斜杠当作斜杠，
+// 所以 "/\t/evil.example" 这类写法在浏览器里等同 "//evil.example"，一律退回首页。
 func safeReturnPath(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n") {
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
+		strings.ContainsRune(raw, '\\') || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "/"
+	}
+	if u, err := url.Parse(raw); err != nil || u.Scheme != "" || u.Host != "" {
 		return "/"
 	}
 	return raw
@@ -84,18 +91,15 @@ func safeReturnPath(raw string) string {
 
 func loginHTMLForReturn(returnTo string) string {
 	hidden := `<input type="hidden" name="return" value="` + html.EscapeString(returnTo) + `">`
-	page := strings.Replace(loginHTML,
+	return strings.Replace(loginHTML,
 		`<form id="ops-login-form" method="post" action="/login">`,
 		`<form id="ops-login-form" method="post" action="/login">`+hidden, 1)
-	return strings.Replace(page,
-		`if(res.ok){window.location.assign('/');return;}`,
-		`if(res.ok){window.location.assign(res.url || '/');return;}`, 1)
 }
 
 const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` +
 	`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 	`<title>运管平台 登录</title>` +
-	``+
+	`` +
 	`<link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head>` +
@@ -119,7 +123,13 @@ const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` 
 	`fetch('/login',{method:'POST',body:new URLSearchParams(new FormData(f)),` +
 	`headers:{'X-Requested-With':'fetch'},redirect:'follow'})` +
 	`.then(function(res){` +
-	`if(res.ok){window.location.assign('/');return;}` +
+	// 登录成功后回到 return（服务端已用 safeReturnPath 限定为站内路径，这里再按同源校验一次）。
+	// 不能用 res.url：fetch 跟随重定向后的地址不含 hash，SPA 的 #<页面> 会丢失。
+	// 会话过期时直接打开 /app/#<页面>，服务端只拿到 /app/，hash 留在登录页地址上，需要补回。
+	`if(res.ok){var ret=f.querySelector('input[name=return]');var to=(ret&&ret.value)||'/';` +
+	`if(location.hash&&to.indexOf('#')<0&&/^\/app\/?$/.test(to))to='/app/'+location.hash;` +
+	`try{if(new URL(to,location.origin).origin!==location.origin)to='/';}catch(_){to='/';}` +
+	`window.location.assign(to);return;}` +
 	`btn.disabled=false;` +
 	`showErr(res.status===401?'账号或密码错误':'登录失败（'+res.status+'）');})` +
 	`.catch(function(){btn.disabled=false;showErr('网络异常，请重试');});` +

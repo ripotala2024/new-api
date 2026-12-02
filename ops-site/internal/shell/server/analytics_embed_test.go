@@ -1,121 +1,250 @@
 package server
 
-import(
- "context"
- "database/sql"
- "io"
- "net/http"
- "net/http/httptest"
- "strings"
- "testing"
- "time"
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
 
- "github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
- "github.com/QuantumNous/new-api/ops-site/internal/shell/station"
- _ "modernc.org/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 )
-type analyticsRoundTrip func(*http.Request)(*http.Response,error)
-func(f analyticsRoundTrip)RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
 
-func TestAnalyticsEmbedReusesStationSKWithoutBrowserExposure(t *testing.T){
- st:=station.Station{ID:"a",Name:"fixture",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
- var called int
- client:=&http.Client{Transport:analyticsRoundTrip(func(r *http.Request)(*http.Response,error){
-  called++
-  if r.URL.String()!="https://analytics.example.test/api/analytics/v1/embed/ticket"||r.Method!="POST"||r.Header.Get("Authorization")!="Bearer "+st.SK||r.Header.Get("New-Api-User")!="42"{t.Fatal("wrong station request")}
-  b,_:=io.ReadAll(r.Body);if strings.Contains(string(b),st.SK)||!strings.Contains(string(b),"https://ops.example.test"){t.Fatal("unsafe exchange body")}
-  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"frame":"frameabcdefgh.signature","ticket":"ticketabcdefgh.signature"}`)),Header:make(http.Header)},nil
- })}
- ticket,e:=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","https://ops.example.test","rank",st)
- if e!=nil||ticket.Frame==""||called!=1{t.Fatal(e,called)}
- if _,e=requestAnalyticsTicket(context.Background(),client,"http://evil.example.test","https://ops.example.test","rank",st);e==nil||called!=1{t.Fatal("insecure destination contacted")}
-}
-func TestAnalyticsBindingRequiresSuperAdminAndExactOrigin(t *testing.T){
- db,e:=sql.Open("sqlite",":memory:");if e!=nil{t.Fatal(e)};defer db.Close();db.SetMaxOpenConns(1)
- st:=station.Station{ID:"a",Name:"fixture",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
- s:=newTestServer(nil);s.opts.Deps.Stations=station.New([]station.Station{st},"a");s.opts.Deps.LocalDB=func(string)*sql.DB{return db}
- run:=func(method,path,user,origin,form string)*httptest.ResponseRecorder{
-  r:=httptest.NewRequest(method,"https://ops.example.test"+path,strings.NewReader(form))
-  r.Header.Set("Origin",origin);r.Header.Set("Content-Type","application/x-www-form-urlencoded")
-  r.AddCookie(&http.Cookie{Name:auth.CookieName,Value:s.opts.Auth.Sign(user,time.Now().Add(time.Hour))})
-  w:=httptest.NewRecorder();s.Handler().ServeHTTP(w,r);return w
- }
- w:=run("GET","/analytics/embed?page=rank","ops","","")
- if w.Code!=303||!strings.Contains(w.Header().Get("Location"),"/analytics/embed/config"){t.Fatal(w.Code,w.Header().Get("Location"))}
- form:="station=a&page=rank&source=https%3A%2F%2Fnewapi.example.test&uid=42&analytics_url=https%3A%2F%2Fanalytics.example.test&confirm=1"
- for _,c:=range []struct{user,origin string}{{"other","https://ops.example.test"},{"ops","https://evil.example.test"}}{
-  w=run("POST","/analytics/embed/config",c.user,c.origin,form);if w.Code!=403{t.Fatal("unauthorized binding",w.Code)}
- }
- w=run("POST","/analytics/embed/config","ops","https://ops.example.test",form)
- if w.Code!=303{t.Fatal("binding failed",w.Code,w.Body.String())}
- target,e:=analyticsTarget(context.Background(),db,st);if e!=nil||target!="https://analytics.example.test"{t.Fatal(target,e)}
- st.UID++
- target,e=analyticsTarget(context.Background(),db,st);if e!=nil||target!=""{t.Fatal("stale station binding reused",target,e)}
- w=run("GET","/analytics/embed/config?station=a&page=rank","ops","","")
- if w.Code!=200||strings.Contains(w.Body.String(),st.SK){t.Fatal("credential exposed",w.Code)}
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newMockAnalyticsClient(fn func(*http.Request) (*http.Response, error)) *http.Client {
+	return &http.Client{Transport: roundTripFunc(fn)}
 }
 
-func TestAnalyticsEmbedNeverFollowsCredentialRedirect(t *testing.T){
- st:=station.Station{ID:"a",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
- calls:=0
- client:=&http.Client{Transport:analyticsRoundTrip(func(r *http.Request)(*http.Response,error){
-  calls++
-  if calls!=1{t.Fatal("redirect followed")}
-  return &http.Response{StatusCode:307,Header:http.Header{"Location":[]string{"https://evil.example.test/collect"}},Body:io.NopCloser(strings.NewReader(""))},nil
- })}
- if _,e:=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","https://ops.example.test","overview",st);e==nil||calls!=1{t.Fatal("redirect should fail closed",e,calls)}
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
 }
 
-func TestAnalyticsRequestOriginForWAFAndLocalDevelopment(t *testing.T){
- for _,tc:=range []struct{url,forwarded,want string}{
-  {"http://localhost:3002/analytics/embed","","http://localhost:3002"},
-  {"http://127.0.0.1:3002/analytics/embed","","http://127.0.0.1:3002"},
-  {"http://[::1]:3002/analytics/embed","","http://[::1]:3002"},
-  {"http://localhost:3002/analytics/embed","https","https://localhost:3002"},
-  {"https://localhost:3002/analytics/embed","","https://localhost:3002"},
-  {"http://ops.example.test/analytics/embed","https","https://ops.example.test"},
-  {"http://ops.example.test/analytics/embed","","https://ops.example.test"},
-  {"http://ops.example.test/analytics/embed","http","https://ops.example.test"},
- }{
-  r:=httptest.NewRequest("GET",tc.url,nil);r.Header.Set("X-Forwarded-Proto",tc.forwarded)
-  got,ok:=analyticsRequestOrigin(r);if !ok||got!=tc.want{t.Fatalf("origin for %q via %q: got %q want %q",tc.url,tc.forwarded,got,tc.want)}
- }
- for _,tc:=range []struct{target,parent string;want bool}{
-  {"https://analytics.example.test","http://localhost:3002",true},
-  {"https://analytics.example.test","https://ops.example.test",true},
-  {"http://localhost:3004","http://localhost:3002",true},
-  {"http://127.0.0.1:3004","http://localhost:3002",true},
-  {"http://localhost:3004","https://ops.example.test",false},
-  {"http://evil.example.test","http://localhost:3002",false},
-  {"http://192.168.1.2:3004","http://localhost:3002",false},
-  {"http://localhost.evil.example:3004","http://localhost:3002",false},
- }{
-  if got:=analyticsTargetAllowed(tc.target,tc.parent);got!=tc.want{t.Fatalf("target policy %q %q got %v",tc.target,tc.parent,got)}
- }
+func TestAnalyticsEmbed_V2PerStationAndEnvFallback(t *testing.T) {
+	reg := station.New([]station.Station{
+		{ID: "s1", Name: "业务站一", BaseURL: "https://api1.example.com", SK: "sk-admin-station-1", UID: 11, AnalyticsURL: "https://an1.example.com"},
+		{ID: "s2", Name: "业务站二", BaseURL: "https://api2.example.com", SK: "sk-admin-station-2", UID: 22},
+		{ID: "s3", Name: "主站三", BaseURL: "https://api3.example.com", SK: "sk-admin-station-3", UID: 33, AnalyticsURL: "https://an3.example.com"},
+	}, "s2") // 默认站 s2 未配置分析站
+
+	t.Setenv("OPS_ANALYTICS_EMBED_URL", "https://env-an.example.com")
+	t.Setenv("OPS_SITE_BASE_URL", "https://ops.example.com")
+
+	var captured []struct {
+		URL    string
+		Auth   string
+		UID    string
+		Action string
+		Page   string
+		Parent string
+	}
+	mockClient := newMockAnalyticsClient(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			Page         string `json:"page"`
+			ParentOrigin string `json:"parent_origin"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		captured = append(captured, struct {
+			URL    string
+			Auth   string
+			UID    string
+			Action string
+			Page   string
+			Parent string
+		}{
+			URL:    r.URL.String(),
+			Auth:   r.Header.Get("Authorization"),
+			UID:    r.Header.Get("New-Api-User"),
+			Action: r.Header.Get("X-Analytics-Action"),
+			Page:   body.Page,
+			Parent: body.ParentOrigin,
+		})
+		return jsonResponse(http.StatusOK, `{"frame":"framebody01234567.framesig890","ticket":"ticketbody0123456.ticketsig890"}`), nil
+	})
+
+	mgr := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: mgr, AdminUser: "ops", AdminPass: "pw",
+		Deps: shell.Deps{Stations: reg},
+	})
+	srv.analyticsClient = mockClient
+
+	// 1. 显式指定已配站 s1 -> 复用 s1 管理员 SK/UID 向 an1 换票，303 带 frame 与 fragment skey
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/analytics/embed?page=rank&station=s1"))
+	require.Equal(t, http.StatusSeeOther, rec.Code)
+	u, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "https://an1.example.com", u.Scheme+"://"+u.Host)
+	assert.Equal(t, "1", u.Query().Get("embed"))
+	assert.Equal(t, "rank", u.Query().Get("page"))
+	assert.Equal(t, "framebody01234567.framesig890", u.Query().Get("frame"))
+	assert.Equal(t, "skey=ticketbody0123456.ticketsig890", u.Fragment)
+
+	require.Len(t, captured, 1)
+	assert.Equal(t, "https://an1.example.com/api/analytics/v1/embed/ticket", captured[0].URL)
+	assert.Equal(t, "Bearer sk-admin-station-1", captured[0].Auth)
+	assert.Equal(t, "11", captured[0].UID)
+	assert.Equal(t, "1", captured[0].Action)
+	assert.Equal(t, "rank", captured[0].Page)
+	assert.Equal(t, "https://ops.example.com", captured[0].Parent)
+
+	// 2. 显式指定未配站 s2 -> 返回 503，绝不串用 s1 或 env
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, authedReq(t, srv, "/analytics/embed?page=overview&station=s2"))
+	assert.Equal(t, http.StatusServiceUnavailable, rec2.Code)
+
+	// 3. 指定不存在的站 -> 404
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, authedReq(t, srv, "/analytics/embed?page=overview&station=missing"))
+	assert.Equal(t, http.StatusNotFound, rec3.Code)
+
+	// 4. 未传 station -> 默认站 s2 未配，自动选首个已配站 s1
+	rec4 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec4, authedReq(t, srv, "/analytics/embed?page=overview"))
+	require.Equal(t, http.StatusSeeOther, rec4.Code)
+	assert.Equal(t, "https://an1.example.com/api/analytics/v1/embed/ticket", captured[len(captured)-1].URL)
+
+	// 5. 所有站都未配 -> 回退全局 OPS_ANALYTICS_EMBED_URL + 默认站管理员凭据
+	reg.Reload([]station.Station{{ID: "s2", Name: "业务站二", BaseURL: "https://api2.example.com", SK: "sk-admin-station-2", UID: 22}}, "s2")
+	rec5 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec5, authedReq(t, srv, "/analytics/embed?page=logs"))
+	require.Equal(t, http.StatusSeeOther, rec5.Code)
+	last := captured[len(captured)-1]
+	assert.Equal(t, "https://env-an.example.com/api/analytics/v1/embed/ticket", last.URL)
+	assert.Equal(t, "Bearer sk-admin-station-2", last.Auth)
+	assert.Equal(t, "22", last.UID)
+
+	// 6. /api/stations 返回摘要，不泄露 SK 或分析站 URL
+	reg.Reload([]station.Station{
+		{ID: "s1", Name: "业务站一", BaseURL: "https://api1.example.com", SK: "sk-admin-station-1", UID: 11, AnalyticsURL: "https://an1.example.com"},
+		{ID: "s2", Name: "业务站二", BaseURL: "https://api2.example.com", SK: "sk-admin-station-2", UID: 22},
+	}, "s1")
+	stRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(stRec, authedReq(t, srv, "/api/stations"))
+	require.Equal(t, http.StatusOK, stRec.Code)
+	assert.NotContains(t, stRec.Body.String(), "sk-admin-station-1")
+	assert.NotContains(t, stRec.Body.String(), "an1.example.com")
+	var stBody struct {
+		Stations []struct {
+			ID                  string `json:"id"`
+			Name                string `json:"name"`
+			IsDefault           bool   `json:"is_default"`
+			AnalyticsConfigured bool   `json:"analytics_configured"`
+		} `json:"stations"`
+		AnalyticsEnvConfigured bool `json:"analytics_env_configured"`
+	}
+	require.NoError(t, json.Unmarshal(stRec.Body.Bytes(), &stBody))
+	require.Len(t, stBody.Stations, 2)
+	assert.True(t, stBody.Stations[0].IsDefault)
+	assert.True(t, stBody.Stations[0].AnalyticsConfigured)
+	assert.False(t, stBody.Stations[1].IsDefault)
+	assert.False(t, stBody.Stations[1].AnalyticsConfigured)
+	assert.True(t, stBody.AnalyticsEnvConfigured)
 }
 
-func TestAnalyticsLocalHTTPBindingCSRFAndTicketParent(t *testing.T){
- db,e:=sql.Open("sqlite",":memory:");if e!=nil{t.Fatal(e)};defer db.Close();db.SetMaxOpenConns(1)
- st:=station.Station{ID:"a",Name:"fixture",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
- s:=newTestServer(nil);s.opts.Deps.Stations=station.New([]station.Station{st},"a");s.opts.Deps.LocalDB=func(string)*sql.DB{return db}
- form:="station=a&page=overview&source=https%3A%2F%2Fnewapi.example.test&uid=42&analytics_url=https%3A%2F%2Fanalytics.example.test&confirm=1"
- run:=func(origin string)*httptest.ResponseRecorder{
-  r:=httptest.NewRequest("POST","http://localhost:3002/analytics/embed/config",strings.NewReader(form))
-  r.Header.Set("Origin",origin);r.Header.Set("Content-Type","application/x-www-form-urlencoded")
-  r.AddCookie(&http.Cookie{Name:auth.CookieName,Value:s.opts.Auth.Sign("ops",time.Now().Add(time.Hour))})
-  w:=httptest.NewRecorder();s.Handler().ServeHTTP(w,r);return w
- }
- if w:=run("http://localhost:3003");w.Code!=403{t.Fatal("wrong port accepted",w.Code)}
- if w:=run("https://localhost:3002");w.Code!=403{t.Fatal("wrong scheme accepted",w.Code)}
- if w:=run("http://localhost:3002");w.Code!=303{t.Fatal("local binding failed",w.Code,w.Body.String())}
- calls:=0
- client:=&http.Client{Transport:analyticsRoundTrip(func(r *http.Request)(*http.Response,error){
-  calls++
-  b,_:=io.ReadAll(r.Body)
-  if !strings.Contains(string(b),"\"parent_origin\":\"http://localhost:3002\""){t.Fatal("incorrect local parent origin",string(b))}
-  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"frame":"frameabcdefgh.signature","ticket":"ticketabcdefgh.signature"}`)),Header:make(http.Header)},nil
- })}
- if _,e=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","http://localhost:3002","overview",st);e!=nil||calls!=1{t.Fatal("local to production ticket failed",e,calls)}
- if _,e=requestAnalyticsTicket(context.Background(),client,"http://localhost:3004","http://localhost:3002","overview",st);e!=nil||calls!=2{t.Fatal("local to local ticket failed",e,calls)}
- if _,e=requestAnalyticsTicket(context.Background(),client,"http://localhost:3004","https://ops.example.test","overview",st);e==nil||calls!=2{t.Fatal("remote parent reached loopback HTTP target",e,calls)}
+func TestAnalyticsEmbed_UpstreamErrorPageExplainsCause(t *testing.T) {
+	reg := station.New([]station.Station{
+		{ID: "s1", Name: "智源业务站", BaseURL: "https://api1.example.com", SK: "sk-secret-never-leak", UID: 1, AnalyticsURL: "https://an1.example.com"},
+	}, "s1")
+	mgr := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: mgr, AdminUser: "ops", AdminPass: "pw",
+		Deps: shell.Deps{Stations: reg},
+	})
+	srv.analyticsClient = newMockAnalyticsClient(func(r *http.Request) (*http.Response, error) {
+		return jsonResponse(http.StatusForbidden, `{"error":"EMBED_SECURE_MIRROR_REQUIRED"}`), nil
+	})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/analytics/embed?page=overview&station=s1"))
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Contains(t, rec.Header().Get("Content-Type"), "text/html")
+	assert.Equal(t, "SAMEORIGIN", rec.Header().Get("X-Frame-Options"))
+	assert.Contains(t, rec.Body.String(), "EMBED_SECURE_MIRROR_REQUIRED")
+	assert.Contains(t, rec.Body.String(), "ANALYTICS_INSECURE_HTTP")
+	assert.NotContains(t, rec.Body.String(), "sk-secret-never-leak")
+}
+
+func TestAnalyticsEmbed_NonSuperAdminForbidden(t *testing.T) {
+	st, mgr := newGateFixture(t)
+	roles, err := st.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, st.CreateUser("reader", "secret123", roles[0].ID))
+
+	reg := station.New([]station.Station{
+		{ID: "s1", Name: "站1", BaseURL: "https://a.example.com", SK: "sk-1", UID: 1, AnalyticsURL: "https://an.example.com"},
+	}, "s1")
+	srv := New(Options{
+		Auth: mgr, AdminUser: "root", AdminPass: "pw", Authz: st,
+		Deps: shell.Deps{Stations: reg},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/analytics/embed?page=overview&station=s1", nil)
+	req.AddCookie(cookieFor(mgr, "reader"))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+func TestAnalyticsEmbed_ParentOriginResolution(t *testing.T) {
+	t.Setenv("OPS_SITE_BASE_URL", "")
+	reg := station.New([]station.Station{
+		{ID: "s1", Name: "智源业务站", BaseURL: "https://api1.example.com", SK: "sk-admin-station-1", UID: 1, AnalyticsURL: "https://an1.example.com"},
+	}, "s1")
+
+	var gotParents []string
+	mgr := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: mgr, AdminUser: "ops", AdminPass: "pw",
+		Deps: shell.Deps{Stations: reg},
+	})
+	srv.analyticsClient = newMockAnalyticsClient(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			ParentOrigin string `json:"parent_origin"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotParents = append(gotParents, body.ParentOrigin)
+		return jsonResponse(http.StatusOK, `{"frame":"framebody01234567.framesig890","ticket":"ticketbody0123456.ticketsig890"}`), nil
+	})
+
+	// 1. 本地回环 HTTP（无 TLS/XFP）-> 保留 http://localhost:3002
+	reqLocal := authedReq(t, srv, "http://localhost:3002/analytics/embed?page=overview&station=s1")
+	reqLocal.Host = "localhost:3002"
+	rec1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec1, reqLocal)
+	require.Equal(t, http.StatusSeeOther, rec1.Code)
+
+	// 2. 本地回环 HTTPS 反代（X-Forwarded-Proto: https）-> https://localhost:3002
+	reqLocalHTTPS := authedReq(t, srv, "http://localhost:3002/analytics/embed?page=overview&station=s1")
+	reqLocalHTTPS.Host = "localhost:3002"
+	reqLocalHTTPS.Header.Set("X-Forwarded-Proto", "https")
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, reqLocalHTTPS)
+	require.Equal(t, http.StatusSeeOther, rec2.Code)
+
+	// 3. 公网域名无 XFP（WAF 终结 TLS）-> 默认 https://ops.example.com
+	reqPublic := authedReq(t, srv, "http://ops.example.com/analytics/embed?page=overview&station=s1")
+	reqPublic.Host = "ops.example.com"
+	rec3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec3, reqPublic)
+	require.Equal(t, http.StatusSeeOther, rec3.Code)
+
+	assert.Equal(t, []string{
+		"http://localhost:3002",
+		"https://localhost:3002",
+		"https://ops.example.com",
+	}, gotParents)
 }

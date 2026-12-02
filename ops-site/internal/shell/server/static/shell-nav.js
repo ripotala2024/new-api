@@ -255,14 +255,21 @@
   // 承载页站点列表：view / ops-view 页顶栏 TAB 渲染时按 category 拉取。
   // active 约定：linked → "linked-sites[:<id>]"（承载页 /view）；ops → "ops-sites[:<id>]"（承载页 /ops-view）。
   async function fetchPortalSites(category) {
-    const data = await fetchJSON("/f/datasource/api/linked/sites?category=" + encodeURIComponent(category));
-    return (data && Array.isArray(data.sites)) ? data.sites : [];
+    try {
+      const r = await fetch("/f/datasource/api/linked/sites?category=" + encodeURIComponent(category), {
+        credentials: "same-origin",
+      });
+      if (!r.ok) return null;
+      const data = await r.json();
+      return (data && Array.isArray(data.sites)) ? data.sites : [];
+    } catch (_) {
+      return null;
+    }
   }
 
-  // ---- OpsPortalSites：承载页站点列表的长效本地缓存 ----
-  // 动机：iframe 的 src 越早赋值越好（上游站点 TTFB 实测 1.6~2.4s），而原流程必须先
-  // await 一次 /api/linked/sites 才知道要建哪个 frame。缓存让首帧同步拿到列表。
-  // 无 TTL（长效）：站点列表是低频维护的书签数据，只由顶栏刷新按钮显式清除。
+  // ---- OpsPortalSites：承载页站点列表缓存 ----
+  // 为防止同浏览器切换不同角色账号时串用上一账号缓存，拉取成功时即使为空数组也同步覆写缓存，
+  // 并在退出登录时显式清理所有分类缓存。
   const PORTAL_SITES_KEY_PREFIX = "ops-portal-sites:";
   const OpsPortalSites = (function () {
     function keyOf(category) { return PORTAL_SITES_KEY_PREFIX + category; }
@@ -286,14 +293,24 @@
     }
 
     function clearCache(category) {
-      try { localStorage.removeItem(keyOf(category)); } catch (_) {}
+      try {
+        if (category) {
+          localStorage.removeItem(keyOf(category));
+        } else {
+          localStorage.removeItem(keyOf("linked"));
+          localStorage.removeItem(keyOf("ops"));
+        }
+      } catch (_) {}
     }
 
-    // fetch 拉取并回写缓存。失败返回 []（不清缓存——网络抖动不该毁掉可用的旧列表）。
+    // fetch 拉取并回写缓存。接口返回 200 时（含空数组）同步更新缓存；网络/非 2xx 失败返回 []。
     function fetchSites(category) {
       return fetchPortalSites(category).then(function (sites) {
-        if (sites.length) writeCache(category, sites);
-        return sites;
+        if (sites !== null) {
+          writeCache(category, sites);
+          return sites;
+        }
+        return [];
       });
     }
 
@@ -516,11 +533,12 @@
   }
 
   // ---- OpsPerm：当前用户对各 feature 的权限级别（read/write），供页面禁用写按钮 ----
-  // 数据源为 /api/nav（含每项 level）；render 与 embed 子页都经 loadPerms 填充，
-  // 用一次性 Promise 缓存避免重复请求。级别缺失（如未在 nav 中）按 read 保守处理。
+  // 数据源为 /api/nav + /api/me（合并所有细粒度权限与具体站点权限）；
+  // 用一次性 Promise 缓存避免重复请求。级别缺失按空（无权限/只读）保守处理。
   const OpsPerm = (function () {
-    const permMap = {};       // featureId -> "read" | "write"
+    const permMap = {};       // permId -> "read" | "write"
     let navGroups = null;     // 缓存 nav 分组，供 render 复用，省一次请求
+    let meInfo = null;        // 缓存 /api/me 返回的当前用户信息与细粒度权限
     let loaded = null;        // 一次性 Promise
 
     // 从 OPS_ACTIVE 解析 feature id：兼容 "datasource:operate" -> "datasource"。
@@ -530,18 +548,29 @@
       return i >= 0 ? a.slice(0, i) : a;
     }
 
-    function ingest(groups) {
+    function ingest(groups, me) {
       navGroups = groups || [];
       for (const g of navGroups) {
         for (const it of (g.items || [])) {
           if (it && it.id && it.level) permMap[it.id] = it.level;
         }
       }
+      if (me && typeof me === "object") {
+        meInfo = me;
+        if (me.perms && typeof me.perms === "object") {
+          for (const k of Object.keys(me.perms)) {
+            if (me.perms[k]) permMap[k] = me.perms[k];
+          }
+        }
+      }
     }
 
     function load() {
       if (!loaded) {
-        loaded = fetchJSON("/api/nav").then((g) => { ingest(g || []); return navGroups; });
+        loaded = Promise.all([fetchJSON("/api/nav"), fetchJSON("/api/me")]).then(([g, me]) => {
+          ingest(g || [], me || null);
+          return navGroups;
+        });
       }
       return loaded;
     }
@@ -552,6 +581,14 @@
     }
     // canWrite：仅 level==="write" 为真；未知（空串）按只读处理，保守禁用。
     function canWrite(featureId) { return level(featureId) === "write"; }
+    function hasLinkedSites() {
+      if (meInfo && typeof meInfo.has_linked_sites === "boolean") return meInfo.has_linked_sites;
+      return !!level("datasource");
+    }
+    function hasOpsSites() {
+      if (meInfo && typeof meInfo.has_ops_sites === "boolean") return meInfo.has_ops_sites;
+      return !!level("ops-sites") || !!level("datasource");
+    }
 
     // applyReadonly：等权限就绪后，若当前 feature 非写权限，
     // 对 root 内带 [data-ops-write] 的元素统一 disabled + 提示。可重复调用（重渲染后再调）。
@@ -573,7 +610,17 @@
       });
     }
 
-    return { ready: load, level, canWrite, applyReadonly, _ingest: ingest, _groups: () => navGroups };
+    return {
+      ready: load,
+      level,
+      canWrite,
+      hasLinkedSites,
+      hasOpsSites,
+      me: () => meInfo,
+      applyReadonly,
+      _ingest: ingest,
+      _groups: () => navGroups,
+    };
   })();
   window.OpsPerm = OpsPerm;
 
@@ -739,6 +786,7 @@
     const logoutBtn = document.getElementById("ops-logout-btn");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", () => {
+        OpsPortalSites.clearCache();
         fetch("/logout", { method: "POST", credentials: "same-origin", redirect: "manual" })
           .finally(() => window.location.assign("/login"));
       });
@@ -776,19 +824,15 @@
     }
 
     // ---- 非承载页的全局关联系统 TAB ----
-    // 有 datasource 权限即渲染：关联站点的访问权限就是 datasource feature 权限，
-    // /api/nav 已下发 level，不新建权限实体（与 datasource-monitor 虚拟项同法）。
-    // TAB 是辅助导航，晚一帧出现可接受，不阻塞页面主体。
-    // 只渲染 category=linked：ops 类承载页是卡片网格语义（renderTabs:false），混排会糊掉分类。
-    if (!isPortalPage && OpsPerm.level("datasource")) {
+    // 只要当前用户拥有任一关联系统站点权限（经 /api/me.has_linked_sites 返回）即渲染。
+    if (!isPortalPage && OpsPerm.hasLinkedSites()) {
       const mountGlobalTabs = (sites) => {
         const vis = OpsPortalSites.visible(sites);
-        if (!vis.length) return;
-        // 已渲染过则先移除旧的，避免后台校准重复插入。
         const oldTabs = topbar.querySelector(".ops-topbar-tabs");
         if (oldTabs) oldTabs.remove();
         const oldSep = topbar.querySelector(".ops-topbar-sep");
         if (oldSep) oldSep.remove();
+        if (!vis.length) return;
         const titleEl = topbar.querySelector(".ops-topbar-title");
         if (!titleEl || !titleEl.parentNode) return;
         // curId 空串 + defaultFirst=false：非承载页不高亮任何站点。
@@ -798,10 +842,8 @@
         sepEl.parentNode.insertBefore(tabs, sepEl.nextSibling);
       };
 
-      const cached = OpsPortalSites.readCache("linked");
-      if (cached) mountGlobalTabs(cached);
-      // 无论是否命中缓存都后台校准一次，保证站点增删在下次进页可见。
-      OpsPortalSites.fetch("linked").then((sites) => { if (sites.length) mountGlobalTabs(sites); });
+      // 直接拉取当前账号的授权关联站点，避免切换账号后读到上一账号遗留缓存。
+      OpsPortalSites.fetch("linked").then((sites) => mountGlobalTabs(sites));
 
       // 非承载页点 TAB 整页跳承载页。承载页一律不绑此委托——那里由 view.html 的
       // click 委托接管做池内显隐，两条路径靠 isPortalPage 互斥，无双重绑定。

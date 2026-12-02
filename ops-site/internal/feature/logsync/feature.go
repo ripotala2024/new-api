@@ -2,8 +2,8 @@ package logsync
 
 import (
 	"context"
-	"embed"
-	"io/fs"
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -12,15 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
-
-//go:embed ui/index.html
-var indexHTML []byte
-
-// uiFS 内嵌功能页静态资源（app.js）。
-// 页面 JS 与样式单独成文件，避免 index.html 过长。
-//
-//go:embed ui/*
-var uiFS embed.FS
 
 // syncIntervalFromEnv 读 OPS_LOGSYNC_INTERVAL_SEC（秒），默认 60s，非法或缺省回落默认。
 func syncIntervalFromEnv() time.Duration {
@@ -48,15 +39,25 @@ func (f *Feature) ID() string           { return "logsync" }
 func (f *Feature) Title() string        { return "日志同步" }
 func (f *Feature) Migrations() []string { return Migrations() }
 
-// Mount 拿本地库挂 API + UI，并在有站点注册表时启用同步任务。
+// Mount 拿本地库挂 API，并在有站点注册表时启用同步任务。
+//
+// 页面已迁移为 SPA 原生页（web/src/features/logsync），旧地址重定向到外壳，
+// 与本地库是否可用无关，接口错误由页面展示。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
-	db := deps.LocalDB(NS)
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+
+	var db *sql.DB
+	if deps.LocalDB != nil {
+		db = deps.LocalDB(NS)
+	}
 	if db == nil {
 		if deps.Logger != nil {
 			deps.Logger.Error("logsync: local db unavailable, feature degraded")
 		}
-		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "logsync local db unavailable", http.StatusServiceUnavailable)
+		// 接口不注册时请求会落进上面的页面重定向，页面拿到的是外壳 HTML；
+		// 单独给 /api/ 回 503 与原因，页面错误横幅才看得懂。
+		r.Handle(http.MethodGet, "/api/", func(w http.ResponseWriter, _ *http.Request) {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("logsync local db unavailable"))
 		})
 		return
 	}
@@ -82,16 +83,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/rules/{id}/toggle", h.ToggleRule)
 	r.Handle(http.MethodPost, "/api/rules/{id}/reset", h.ResetCursor)
 	r.Handle(http.MethodPost, "/api/rules/{id}/run", h.RunRule)
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
-	// index.html 里硬编码引用 /f/logsync/ui/app.js；共享样式经 /static/tailwind.css 提供。
-	if uiSub, err := fs.Sub(uiFS, "ui"); err == nil {
-		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
-			http.StripPrefix("/f/logsync/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
-		})
-	}
 }
 
 // Jobs 返回同步任务（Mount 后调用）。
