@@ -15,7 +15,7 @@ func retiredEmbedKey(key string)bool{return key==embedSecretKey||key==embedOrigi
 // Keep the obsolete field definitions only to load existing encrypted
 // revisions and old lock lists; both environment and Portal values are inert.
 func ignoreRetiredEmbed(values map[string]string){
- values[embedSecretKey]="";values[embedOriginKey]=""
+ delete(values,embedSecretKey);delete(values,embedOriginKey)
 }
 type embedConfigStatus struct{
  Available bool `json:"available"`

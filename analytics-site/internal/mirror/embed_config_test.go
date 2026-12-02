@@ -20,6 +20,7 @@ func TestRetiredEmbedConfigLoadsOldEncryptedHistoryAndLocks(t *testing.T){
  if e=c.persist(c.next(values));e!=nil{t.Fatal(e)}
  c,e=readRuntimeConfig(dir,runtimeTestLookup(env));if e!=nil{t.Fatal(e)}
  if c.active[embedSecretKey]!=""||c.active[embedOriginKey]!=""{t.Fatal("retired settings revived")}
+ if c.hasPending()||(&runtimeConfig{}).hasPending(){t.Fatal("retired keys triggered false pending restart")}
  raw,e:=json.Marshal(c.view());if e!=nil||strings.Contains(string(raw),"old-persisted-secret")||strings.Contains(string(raw),"old.example.test"){t.Fatal("retired configuration leaked")}
  origin:="https://new.example.test"
  if _,e=c.candidate(c.state.Current.Version,map[string]*string{embedOriginKey:&origin},nil);e==nil{t.Fatal("retired field editable")}
