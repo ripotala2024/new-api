@@ -56,3 +56,27 @@ func TestEmbedOriginAndCredentialValidation(t *testing.T){
  w:=httptest.NewRecorder();s.issueEmbed(w,httptest.NewRequest("POST",apiPrefix+"/embed/ticket",nil))
  if w.Code!=403{t.Fatal("insecure mode accepted")}
 }
+
+// newTestEmbedHeaders produces an already-exchanged session using the same
+// v2 signing contract as exchangeEmbed, without requiring PG or Redis in
+// management-handler unit tests. Always prove the credentials pass /me so
+// a 401 cannot masquerade as a successful authorization fence.
+func newTestEmbedHeaders(t *testing.T,s *Server)http.Header{
+ t.Helper()
+ now:=time.Now()
+ frame:=embedClaims{Page:"overview",Parent:"https://ops.example.test",Nonce:strings.Repeat("b",32),UserID:42,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
+ session:=frame;session.Expires=now.Add(embedSessionTTL).Unix()
+ f,e:=s.signEmbed("frame",frame);if e!=nil{t.Fatal(e)}
+ value,e:=s.signEmbed("session",session);if e!=nil{t.Fatal(e)}
+ h:=make(http.Header)
+ h.Set("X-Analytics-Embed","1")
+ h.Set(embedFrameHeader,f)
+ h.Set(embedSessionHeader,value)
+ r:=httptest.NewRequest("GET",apiPrefix+"/me",nil)
+ r.Header=h.Clone()
+ if !s.embeddedAuthenticated(r)||s.authenticated(r){t.Fatal("invalid test embed identity")}
+ w:=httptest.NewRecorder();s.ServeHTTP(w,r)
+ var me struct{Role string `json:"role"`}
+ if w.Code!=http.StatusOK||json.Unmarshal(w.Body.Bytes(),&me)!=nil||me.Role!="embed-readonly"{t.Fatalf("test embed session must be authenticated: %d %s",w.Code,w.Body.String())}
+ return h
+}

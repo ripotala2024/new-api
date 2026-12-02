@@ -122,10 +122,12 @@ func TestPGMaintenanceFinishReleasesFence(t *testing.T){
 }
 
 func TestPGMaintenanceHTTPFences(t *testing.T){
- s:=&Server{opt:Options{Mode:"mirror",Embed:EmbedConfig{Secret:strings.Repeat("a",40)}},mux:http.NewServeMux()}
+ s:=&Server{opt:Options{Mode:"mirror"},mux:http.NewServeMux()}
  s.routes(fstest.MapFS{})
- do:=func(method,path,body string,cookie *http.Cookie,action bool)*httptest.ResponseRecorder{
+ embedded:=newTestEmbedHeaders(t,s)
+ do:=func(method,path,body string,cookie *http.Cookie,action bool,headers ...http.Header)*httptest.ResponseRecorder{
   r:=httptest.NewRequest(method,apiPrefix+path,strings.NewReader(body))
+  if len(headers)>0{r.Header=headers[0].Clone()}
   if cookie!=nil{r.AddCookie(cookie)}
   if action{r.Header.Set("X-Analytics-Action","1")}
   w:=httptest.NewRecorder()
@@ -135,10 +137,18 @@ func TestPGMaintenanceHTTPFences(t *testing.T){
  const path="/admin/pg-maintenance"
  valid:=`{"action":"vacuum","source_identity":"`+strings.Repeat("a",64)+`","password":"test-secret","stopped":true,"backup_verified":true,"disk_wal_verified":true}`
  assert.Equal(t,http.StatusUnauthorized,do("GET",path,"",nil,false).Code)
- embed,err:=s.embedSession()
- require.NoError(t,err)
- assert.Equal(t,http.StatusForbidden,do("GET",path,"",&http.Cookie{Name:embedCookie,Value:embed},false).Code)
  admin:=&http.Cookie{Name:"analytics_session",Value:s.session()}
+ for _,cookie:=range []*http.Cookie{nil,admin}{
+  for _,tc:=range []struct{method,path,body string;action bool}{
+   {"GET",path,"",false},
+   {"POST",path+"/start",valid,true},
+   {"POST",path+"/cancel","{}",true},
+  }{
+   w:=do(tc.method,tc.path,tc.body,cookie,tc.action,embedded)
+   assert.Equal(t,http.StatusForbidden,w.Code)
+   assert.Contains(t,w.Body.String(),"EMBED_READ_ONLY")
+  }
+ }
  w:=do("POST",path+"/start",valid,admin,true)
  assert.Equal(t,http.StatusConflict,w.Code)
  assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_DISABLED")
