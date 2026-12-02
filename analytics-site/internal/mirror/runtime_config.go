@@ -182,6 +182,7 @@ func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,rest
    values[k]=*v
   }
  }
+ if e:=c.validateEmbedEdit(values);e!=nil{return nil,e}
  return values,nil
 }
 func valueGetter(v map[string]string)func(string)string{return func(k string)string{return v[k]}}

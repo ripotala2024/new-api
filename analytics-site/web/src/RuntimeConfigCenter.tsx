@@ -1,8 +1,9 @@
 import {useEffect,useRef,useState} from 'react'
 import {formatBytes,formatCPUQuota} from './ResourceDiagnostics'
+import EmbedConfigPanel,{embedKeys,type EmbedStatus} from './EmbedConfigPanel'
 
 type Field={key:string;group:string;label:string;apply:string;kind:string;secret:boolean;min?:number;max?:number;choices?:string[];hint?:string;value?:string;active_value?:string;configured:boolean;active_configured:boolean;source:string;locked:boolean;pending:boolean;editable:boolean;legacy?:boolean;storage?:string;configmap_value?:string;portal_override?:boolean}
-type View={version:number;active_version:number;restart_required:boolean;encrypted:boolean;broken:boolean;directory:string;fields:Field[];history:{version:number;at:number}[];k3s?:{enabled:boolean;error?:string;namespace?:string;name?:string;pod?:string;resource_version?:string;history?:{at:number;before:Record<string,string>;after:Record<string,string>}[]}}
+type View={embed?:EmbedStatus;version:number;active_version:number;restart_required:boolean;encrypted:boolean;broken:boolean;directory:string;fields:Field[];history:{version:number;at:number}[];k3s?:{enabled:boolean;error?:string;namespace?:string;name?:string;pod?:string;resource_version?:string;history?:{at:number;before:Record<string,string>;after:Record<string,string>}[]}}
 type Change={key:string;label:string;from:string;to:string;apply:string;secret:boolean}
 type Draft=Record<string,string|null>
 type Preview={version:number;storage?:string;restart_required:boolean;changes:Change[];active_changes:Change[];tests_required:string[]}
@@ -13,7 +14,7 @@ const modeText:Record<string,string>={hot:'保存后生效（无需重启）',re
 const locationText:Record<string,string>={default:'程序内置默认值',environment:'Deployment / Secret / Compose .env',portal:'本页保存的运行配置卷',deployment:'Deployment / ConfigMap / Secret / Compose .env',configmap:'本应用 ConfigMap'}
 // Only visibility changes; the backend remains the authority for edits.
 const commonKeys=new Set(['MIRROR_PG_DSN','SYNC_INTERVAL_SECONDS','IO_BYTES_PER_SEC','START_PAUSED','RESOURCE_STRATEGY','DUCKDB_MEMORY_MB','DUCKDB_THREADS','DUCKDB_SPILL_MB','REDIS_URL','REDIS_NAMESPACE','AUTO_WARM_ENABLED','HISTORY_WARM_DAYS','HISTORY_CACHE_TTL_SECONDS','ROLLING_CACHE_TTL_SECONDS','SELF_CACHE_TTL_SECONDS','BACKUP_TARGET','BACKUP_LOCAL_DIR','BACKUP_S3_ENDPOINT','BACKUP_S3_BUCKET','BACKUP_S3_PREFIX','BACKUP_S3_REGION','BACKUP_S3_ACCESS_KEY','BACKUP_S3_SECRET_KEY','BACKUP_S3_PATH_STYLE','CUSTOMER_API_ENABLED','CUSTOMER_API_AUTH_ORIGIN','CUSTOMER_API_SOURCE_FROM','CUSTOMER_API_MAX_LAG_SECONDS','ADMIN_PASSWORD','EMBED_SKEY_SECRET','EMBED_PARENT_ORIGIN','CURRENCY_RATE','QUOTA_PER_UNIT'].map(k=>'ANALYTICS_'+k))
-const scopeText:Record<string,string>={'syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
+const scopeText:Record<string,string>={'embed-local-replay':'HTTPS Origin / 密钥格式与 Redis 防重放检查通过；尚未证明运管站实际签名及浏览器嵌入成功','embed-disabled':'目标配置为关闭状态，无需测试 Redis 防重放','syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
 const stamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'初始版本'
 const customerSwitch='ANALYTICS_CUSTOMER_API_ENABLED'
 const switchText:Record<string,string>={'1':'启用','0':'关闭'}
@@ -57,10 +58,10 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
   catch(e:any){setError(e.message);reportError(e.message)}
   finally{setBusy(false)}
  }
- async function test(){
+ async function test(testGroup=group){
   if(!view||busy)return
   setBusy(true);setError('');setTestResult('')
-  try{const r=await post('/admin/config/test',{expected_version:view.version,changes:{...draft},kube_resource_version:view.k3s?.resource_version,test_group:group});setTestResult(scopeText[r.scope]||'检查通过')}
+  try{const r=await post('/admin/config/test',{expected_version:view.version,changes:{...draft},kube_resource_version:view.k3s?.resource_version,test_group:testGroup});setTestResult(scopeText[r.scope]||'检查通过')}
   catch(e:any){setError(e.message)}
   finally{setBusy(false)}
  }
@@ -85,7 +86,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
  const disabled=busy||!!preview||view.broken
  const effectiveBudget=status?.customer_api?.admin_effective_budget||status?.duckdb
  const groupFields=view.fields.filter(f=>f.group===group)
- const shownFields=groupFields.filter(f=>group==='deployment'||advanced||commonKeys.has(f.key)||f.legacy||f.pending||Object.prototype.hasOwnProperty.call(draft,f.key)||replacing[f.key])
+ const shownFields=groupFields.filter(f=>!embedKeys.includes(f.key)&& (group==='deployment'||advanced||commonKeys.has(f.key)||f.legacy||f.pending||Object.prototype.hasOwnProperty.call(draft,f.key)||replacing[f.key]))
  const pendingFields=view.fields.filter(f=>f.pending)
  const stores=new Set(Object.keys(draft).map(k=>view.fields.find(f=>f.key===k)?.storage==='configmap'?'configmap':'portal'))
  const mixed=stores.size>1
@@ -116,12 +117,13 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
    <nav aria-label="配置分类" className="flex flex-wrap gap-1.5 rounded-xl border border-line bg-white p-2 lg:flex-col">
     {groups.map(([key,label])=>{const count=view.fields.filter(f=>f.group===key&&Object.prototype.hasOwnProperty.call(draft,f.key)).length;return <button key={key} type="button" aria-current={group===key?'page':undefined} onClick={()=>{setGroup(key);setTestResult('')}} className={'flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm '+(group===key?'bg-teal-50 font-semibold text-accent':'text-muted hover:bg-slate-50')}>{label}{count>0&&<span className="rounded bg-teal-100 px-1.5 text-xs text-accent">{count}</span>}</button>})}
    </nav>
-   <Panel title={groups.find(x=>x[0]===group)?.[1]} extra={<div className="flex items-center gap-2">{group!=='deployment'&&<Btn disabled={disabled||mixed} onClick={test}>{['source','cache','backup'].includes(group)?'测试连接':'检查配置'}</Btn>}{dirty>0&&<Btn primary disabled={disabled||mixed} onClick={()=>inspect()}>预览并保存（{dirty}）</Btn>}</div>}>
+   <Panel title={groups.find(x=>x[0]===group)?.[1]} extra={<div className="flex items-center gap-2">{group!=='deployment'&&<Btn disabled={disabled||mixed} onClick={()=>test()}>{['source','cache','backup'].includes(group)?'测试连接':'检查配置'}</Btn>}{dirty>0&&<Btn primary disabled={disabled||mixed} onClick={()=>inspect()}>预览并保存（{dirty}）</Btn>}</div>}>
     {group==='resources'&&<div className="grid gap-3 border-b border-line bg-slate-50 px-5 py-3 text-xs sm:grid-cols-3"><div>实际 CPU 硬上限 <b>{formatCPUQuota(status?.resource?.sample?.cpu_max)}</b></div><div>实际内存硬上限 <b>{formatBytes(status?.resource?.sample?.memory_max,true)}</b></div><div>管理端普通任务预算 <b>{status?.memory_recovery?.admission_blocked?'资源压力 · 暂缓':(status?.memory_recovery?.next_admin_read_budget?.memory_mb??effectiveBudget?.memory_mb??effectiveBudget?.memory_limit_mb??'—')+' MB'}</b></div></div>}
     {group==='deployment'&&<div className="border-b border-line bg-slate-50 px-5 py-3 text-xs leading-6 text-muted">容器 CPU：{formatCPUQuota(status?.resource?.sample?.cpu_max)} · 容器内存：{formatBytes(status?.resource?.sample?.memory_max,true)} · 活动数据目录：<code className="break-all">{status?.storage?.path||'—'}</code><details className="mt-1"><summary className="cursor-pointer select-none font-medium text-accent">如何修改部署项</summary><div className="mt-1 space-y-1"><p>硬资源、宿主 I/O、数据卷、模式和切流安全确认由部署层管理，不在 Portal 赋权。</p><p>在 Deployment、ConfigMap、Secret 或 Compose 的 <code>.env</code> 中按页面显示的变量名修改，然后重新创建或重启 analytics-site。安全白名单参数可在本页修改，其他保护项仅展示。</p><p>PG 维护执行重点查看 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code>、<code>ANALYTICS_PG_MAINTENANCE_ORIGIN</code>、<code>ANALYTICS_PG_MAINTENANCE_TRANSPORT</code> 和 <code>ANALYTICS_INSECURE_HTTP</code>，四项必须与实际 HTTPS 入口一致。</p></div></details></div>}
     {error&&<p role="alert" className="mx-5 mt-4 rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {testResult&&<p role="status" className="mx-5 mt-4 rounded bg-teal-50 p-3 text-sm text-teal-800">{testResult}</p>}
     {group!=='deployment'&&<div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3 text-sm"><span className="text-muted">显示 {shownFields.length} / {groupFields.length} 项 · 草稿与待生效项始终可见</span><label className="flex items-center gap-2"><input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)}/>显示高级参数</label></div>}
+    {group==='auth'&&<EmbedConfigPanel view={view} draft={draft} disabled={disabled||mixed} updateDraft={(fn:any)=>{setTestResult('');setDraft(fn)}} onTest={()=>test('embed')} Btn={Btn} Badge={Badge}/>}
     <div className="divide-y divide-line px-5">
      {shownFields.map(f=>{
       const has=Object.prototype.hasOwnProperty.call(draft,f.key),value=has?draft[f.key]:f.value??'',isReset=has&&value===null

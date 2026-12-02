@@ -132,6 +132,8 @@ func(s *Server) testRuntimeConnection(ctx context.Context,o Options,group string
   case "s3":
    if _,e:=listCloudBackups(ctx,o.Backup,"");e!=nil{return errors.New("COS/S3 list test failed; verify endpoint, bucket, signature and ListBucket permission")}
   }
+ case "embed":
+  return testEmbedConfig(ctx,o)
  case "api","auth","resources","sync","display":
   // Existing parsers validate syntax/limits, not actual upstream user
   // authentication or iframe behavior. Never send credentials to probe auth.
@@ -179,6 +181,7 @@ func(s *Server) runtimeConfigPreview(w http.ResponseWriter,r *http.Request){
 }
 func runtimeRequiredTests(active,desired map[string]string)[]string{
  groups:=[]string{}
+ if embedPairChanged(active,desired)&&desired[embedSecretKey]!=""{groups=append(groups,"embed")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_MIRROR_PG_DSN"){groups=append(groups,"source")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_REDIS_URL","ANALYTICS_REDIS_NAMESPACE"){groups=append(groups,"cache")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_BACKUP_TARGET","ANALYTICS_BACKUP_LOCAL_DIR","ANALYTICS_BACKUP_S3_ENDPOINT","ANALYTICS_BACKUP_S3_BUCKET","ANALYTICS_BACKUP_S3_PREFIX","ANALYTICS_BACKUP_S3_REGION","ANALYTICS_BACKUP_S3_ACCESS_KEY","ANALYTICS_BACKUP_S3_SECRET_KEY","ANALYTICS_BACKUP_S3_SESSION_TOKEN","ANALYTICS_BACKUP_S3_PATH_STYLE"){groups=append(groups,"backup")}
@@ -192,7 +195,8 @@ func(s *Server) runtimeConfigTest(w http.ResponseWriter,r *http.Request){
   plan,e:=s.planKubeRuntime(r.Context(),req);if e!=nil{runtimeHTTPError(w,e);return}
   ctx,cancel:=context.WithTimeout(r.Context(),12*time.Second);defer cancel()
   if e=s.testRuntimeConnection(ctx,plan.options,req.TestGroup);e!=nil{runtimeHTTPError(w,e);return}
-  writeJSON(w,200,map[string]any{"ok":true,"scope":"syntax-and-budget"});return
+  scope:="syntax-and-budget";if req.TestGroup=="embed"{scope=embedTestScope(plan.options)}
+  writeJSON(w,200,map[string]any{"ok":true,"scope":scope});return
  }
  values:=cloneValues(c.state.Current.Values);var e error
  if req.ExpectedVersion!=c.state.Current.Version{runtimeHTTPError(w,errors.New("CONFIG_REVISION_CONFLICT"));return}
@@ -201,7 +205,7 @@ func(s *Server) runtimeConfigTest(w http.ResponseWriter,r *http.Request){
  ctx,cancel:=context.WithTimeout(r.Context(),12*time.Second);defer cancel()
  if e=s.testRuntimeConnection(ctx,o,req.TestGroup);e!=nil{runtimeHTTPError(w,e);return}
  scope:="syntax-and-budget"
- switch req.TestGroup{case "source":scope="readonly-inventory";case "cache":scope="redis-ping";case "backup":if o.Backup.Target=="s3"{scope="bucket-list"}else if o.Backup.Target=="local"{scope="directory-exists"}else{scope="disabled"}}
+ switch req.TestGroup{case "embed":scope=embedTestScope(o);case "source":scope="readonly-inventory";case "cache":scope="redis-ping";case "backup":if o.Backup.Target=="s3"{scope="bucket-list"}else if o.Backup.Target=="local"{scope="directory-exists"}else{scope="disabled"}}
  writeJSON(w,200,map[string]any{"ok":true,"scope":scope})
 }
 // Caller holds c.mu. A batch containing restart-only edits is persisted as
