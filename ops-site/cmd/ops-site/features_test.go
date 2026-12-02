@@ -28,11 +28,11 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 	require.True(t, found, "allFeatures() 缺少 channel feature")
 }
 
-// TestAllFeaturesKeepsActiveFeatures 验证下线两个功能时其他功能仍完整登记，且 id 唯一。
+// TestAllFeaturesKeepsActiveFeatures 验证下线旧页面后，当前菜单对应的功能仍完整登记，且 id 唯一。
 func TestAllFeaturesKeepsActiveFeatures(t *testing.T) {
 	want := map[string]bool{
-		"dashboard": false, "channel": false,
-		"logaggr": false, "errmon": false, "latmon": false, "tokenaggr": false,
+		"channel": false,
+		"logaggr": false, "errmon": false, "latmon": false,
 		"userbalance": false, "datasource": false, "logsync": false, "sqltpl": false,
 		"modeltest": false, "alert": false, "benchmark": false, "mhome": false,
 	}
