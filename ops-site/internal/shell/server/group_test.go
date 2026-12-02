@@ -44,6 +44,10 @@ func TestFeatureGroupAssignsAll(t *testing.T) {
 	if groupOf("datasource") != groupOps {
 		t.Errorf("datasource 应属运维组，实际 %q", groupOf("datasource"))
 	}
+	// alert 统一作为通知中心归入系统与运维组。
+	if groupOf("alert") != groupOps {
+		t.Errorf("alert 应属运维组，实际 %q", groupOf("alert"))
+	}
 	// 分组顺序：渠道 < 监控 < 运营 < 入口 < 运维 < 测试 < 其他
 	if !(groupOrder(groupChannel) < groupOrder(groupMonitor) &&
 		groupOrder(groupMonitor) < groupOrder(groupOperate) &&
