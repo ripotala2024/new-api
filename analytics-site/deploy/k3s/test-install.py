@@ -120,6 +120,19 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual(deletes[0][1:3],['statefulset','analytics-site'])
             self.assertTrue(all(v[1] not in ('secret','configmap','namespace','pvc') for v in deletes))
 
+    def test_retired_embed_configuration_compatibility(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        check=helpers['check_live_configmap']
+        local='data:\n  ANALYTICS_CONFIG_LOCKED: "ANALYTICS_MIRROR_PG_DSN,ANALYTICS_ADMIN_PASSWORD"\n  ANALYTICS_START_PAUSED: "1"\n'
+        live={'data':{'ANALYTICS_CONFIG_LOCKED':'ANALYTICS_MIRROR_PG_DSN,ANALYTICS_ADMIN_PASSWORD,ANALYTICS_EMBED_SKEY_SECRET,ANALYTICS_EMBED_PARENT_ORIGIN','ANALYTICS_EMBED_PARENT_ORIGIN':'https://old.example','ANALYTICS_START_PAUSED':'1'}}
+        check(local,live)
+        check(local+'  ANALYTICS_EMBED_PARENT_ORIGIN: "https://other.example"\n',live)
+        live['data']['ANALYTICS_CONFIG_LOCKED']='ANALYTICS_MIRROR_PG_DSN,ANALYTICS_EMBED_PARENT_ORIGIN'
+        with self.assertRaises(SystemExit):
+            check(local,live)
+        for name in ('configmap.yaml','statefulset.yaml','secret.example.yaml'):
+            self.assertNotIn('ANALYTICS_EMBED_', (BASE/name).read_text())
+
     def test_live_configmap_drift_fails_closed(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         check=helpers['check_live_configmap']
