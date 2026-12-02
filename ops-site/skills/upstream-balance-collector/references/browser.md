@@ -10,4 +10,4 @@
 - 证据使用宿主生成的脱敏引用、原始金额文本、字段语义及时间；不要截取或回传整页账号敏感信息。未经独立证据不得晋升成功。
 
 ## 固定脚本执行
-scripts/browser_query.py 由可信调度器调用 Octop CLI `eval-js --profile ... --json`，读取 `scripts/browser/manifest.json` 中批准的固定 JS。要求已预先打开准确余额页；刷新前后验证 origin/path/fragment；只返回数值与受限错误码，不返回 raw 数据。这里的固定 eval 属于受信任执行器，不向模型开放任意 eval。候选观察值不自动确认；Octop 实例的 JSON 返回形状与 Promise 执行需实测。
+scripts/browser_query.py 由可信调度器调用 Octop CLI `eval-js --profile ... --json`，读取 `scripts/browser/manifest.json` 中批准的固定 JS。要求已预先打开准确余额页；刷新前后验证 origin/path/fragment 且拒绝非空查询参数；运行前还会核对固定脚本中的跨域后端 origin（如 Cloubic、Krill、BigModel）。运营须显式加入允许列表并落实出口控制；同一 profile 必须串行调度。只返回数值与受限错误码，不返回 raw 数据。这里的固定 eval 属于受信任执行器，不向模型开放任意 eval。候选观察值不自动确认；显式 0 可保留为候选收据，但不能充当确认余额。提供私有 evidence-dir 时保留脱敏候选数值及脚本 SHA256；Octop 实例的 JSON 返回形状与 Promise 执行需实测。
