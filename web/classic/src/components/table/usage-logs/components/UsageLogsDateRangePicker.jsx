@@ -26,7 +26,7 @@ import {
   useFormApi,
   useFormState,
 } from '@douyinfe/semi-ui';
-import { IconCalendar } from '@douyinfe/semi-icons';
+import { IconCalendarClock } from '@douyinfe/semi-icons';
 
 import {
   USAGE_LOG_DATE_RANGE_PRESETS,
@@ -64,14 +64,9 @@ const UsageLogsDateRangePicker = ({ t }) => {
     formApi.setValue('dateRange', dates);
   };
 
-  let triggerText = '';
-  if (activePreset) {
-    triggerText = t(activePreset.text);
-  } else if (dateRange.length === 2) {
-    triggerText = dateRange
-      .map((date) => dayjs(date).format('YYYY-MM-DD HH:mm:ss'))
-      .join(' ~ ');
-  }
+  const [startTime = '', endTime = ''] = dateRange.map((date) =>
+    dayjs(date).format('YYYY-MM-DD HH:mm:ss'),
+  );
 
   return (
     <DatePicker
@@ -116,9 +111,28 @@ const UsageLogsDateRangePicker = ({ t }) => {
           readonly
           showClear
           size='small'
-          value={triggerText}
-          placeholder={`${t('开始时间')} ~ ${t('结束时间')}`}
-          suffix={<IconCalendar />}
+          className='[&>.semi-input-prefix]:w-1/2 [&>.semi-input-prefix]:min-w-0'
+          prefix={
+            <span className='flex w-full min-w-0 items-center gap-2'>
+              <span
+                className='min-w-0 flex-1 truncate'
+                style={{
+                  color: startTime
+                    ? 'var(--semi-color-text-0)'
+                    : 'var(--semi-color-text-2)',
+                }}
+                title={startTime || undefined}
+              >
+                {startTime || t('开始时间')}
+              </span>
+              <span aria-hidden='true'>~</span>
+            </span>
+          }
+          value={endTime}
+          title={endTime || undefined}
+          placeholder={t('结束时间')}
+          aria-label={`${t('开始时间')} ${startTime} ~ ${t('结束时间')}`}
+          suffix={<IconCalendarClock />}
           onClear={() => {
             formApi.setValue('dateRangePreset', null);
             formApi.setValue('dateRange', []);
