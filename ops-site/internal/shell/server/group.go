@@ -12,10 +12,8 @@ const (
 )
 
 // featureGroup 是 feature id → 分组键 的映射。
-// 「渠道」组聚合渠道健康总览 → 渠道管理；渠道质量迁入「运营」组。
-// 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
-// 日志同步（logsync）归「运维」组：与 datasource 同为站点级配置类功能，紧邻其后。
-// datasource（原 station/balance/portal 三合一）迁入「运维」组：运营/上游/关联三类数据源统一在此维护。
+// 外部分析站和监测站的运营页面由 shellNav 注入；本地仍挂载的监控模块只为合并页提供数据。
+// 日志降级、渠道质量等暂时下线，不在这里暴露入口。
 var featureGroup = map[string]string{
 	"dashboard":          groupChannel,
 	"channel":            groupChannel,
@@ -32,7 +30,7 @@ var featureGroup = map[string]string{
 	"logsync":            groupOps,
 	"sqltpl":             groupOps,
 	"modeltest":          groupTest,
-	"alert":              groupTest,
+	"alert":              groupOps,
 	"benchmark":          groupTest,
 	"analytics-overview": groupChannel,
 	"analytics-rank":     groupChannel,
@@ -52,8 +50,9 @@ var navExcludedIDs = map[string]bool{
 	"mhome": true,
 }
 
-// shellHiddenIDs 是已合并或已由外部站点接管的旧入口。路由和 RBAC 仍保留，
+// shellHiddenIDs 是已合并或已由外部站点接管的旧入口。合并页依赖的底层路由仍保留，
 // 但 /api/nav 与 /api/features 不再把它们作为独立菜单暴露。
+// dashboard/tokenaggr 等彻底下线的 feature 已从 allFeatures 移除；alert 是唯一的通知管理入口。
 var shellHiddenIDs = map[string]bool{
 	"dashboard":          true,
 	"chquality":          true,
@@ -65,7 +64,6 @@ var shellHiddenIDs = map[string]bool{
 	"userbalance":        true,
 	"datasource-monitor": true,
 	"logdegrade":         true,
-	"alert":              true,
 }
 
 // navExcluded 判断 feature 是否不进导航列表。
