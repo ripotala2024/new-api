@@ -90,6 +90,9 @@ type alertStateSummary struct {
 // sumConsumeWindows 用 date 字符串比较把升序按天消耗行分到今日/近7日/本月三窗累加。
 func sumConsumeWindows(rows []datasourcestore.DailyConsumeRow, today, monthStart, last7Start string) (todayC, last7C, monthC float64) {
 	for _, r := range rows {
+		if r.Date > today {
+			continue
+		}
 		if r.Date >= monthStart {
 			monthC += r.QuotaUSD
 		}
@@ -101,6 +104,23 @@ func sumConsumeWindows(rows []datasourcestore.DailyConsumeRow, today, monthStart
 		}
 	}
 	return
+}
+
+// mergeConsumeDays 按日期合并来源，精确消耗优先（零值也是有效记录）。
+func mergeConsumeDays(precise []datasourcestore.DailyConsumeRow, local []datasourcestore.UpstreamDailyRow) []datasourcestore.DailyConsumeRow {
+	byDate := make(map[string]float64, len(precise)+len(local))
+	for _, d := range local {
+		byDate[d.Date] = d.Consumed
+	}
+	for _, d := range precise {
+		byDate[d.Date] = d.QuotaUSD
+	}
+	rows := make([]datasourcestore.DailyConsumeRow, 0, len(byDate))
+	for date, quota := range byDate {
+		rows = append(rows, datasourcestore.DailyConsumeRow{Date: date, QuotaUSD: quota})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Date < rows[j].Date })
+	return rows
 }
 
 // maskBaseURL 保留 scheme 与顶级域名(TLD)，其余主机部分替换为 ***，避免暴露站点身份。
@@ -223,16 +243,22 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		v.LastChecked = last.CheckedAt
 		lastHist, haveLast = last, true
 	}
-	now := nowSecUpstream()
-	monthStart := time.Unix(now, 0).Format("2006-01") + "-01"
-	last7Start := dayStringUpstream(now - 6*86400)
+	day, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		day = time.Now()
+	}
+	monthStart := day.Format("2006-01") + "-01"
+	last7Start := day.AddDate(0, 0, -6).Format("2006-01-02")
 	fromDate := monthStart
 	if last7Start < fromDate {
 		fromDate = last7Start
 	}
-	if rows, err := h.store.ConsumeWindowSince(ctx, t.ID, fromDate); err == nil {
-		v.TodayConsumed, v.Last7Consumed, v.MonthConsumed = sumConsumeWindows(rows, today, monthStart, last7Start)
-	}
+	// 精确消耗按日期覆盖余额降幅推算（包括精确值为 0 的日期）。
+	// 两个来源独立读取，一方不可用时仍保留另一方的数据。
+	precise, _ := h.store.ConsumeWindowSince(ctx, t.ID, fromDate)
+	local, _ := h.store.UpstreamDailySince(ctx, t.ID, fromDate)
+	rows := mergeConsumeDays(precise, local)
+	v.TodayConsumed, v.Last7Consumed, v.MonthConsumed = sumConsumeWindows(rows, today, monthStart, last7Start)
 	if total, ok, _ := h.store.GetConsumeTotal(ctx, t.ID); ok {
 		v.TotalConsumed = total
 	}
