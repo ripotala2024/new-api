@@ -15,6 +15,7 @@ import (
 type Handler struct {
 	notify     notify.DingTalk                          // env 默认通知器
 	envWebhook string                                   // env webhook 原值，仅用于 hint 打码
+	destinations map[string]string                      // 兼容期的专用 webhook，仅保留脱敏状态
 	senderFor  func(url, secret string) notify.DingTalk // 按 url+secret 造临时 sender（override 用）
 }
 
@@ -22,10 +23,20 @@ type Handler struct {
 func NewHandler(n notify.DingTalk) *Handler {
 	return &Handler{
 		notify: n,
+		destinations: make(map[string]string),
 		senderFor: func(u, secret string) notify.DingTalk {
 			return notify.NewWebhookWithSecret(u, secret, &http.Client{Timeout: 10 * time.Second})
 		},
 	}
+}
+
+// WithDestination 注入一个兼容期的专用 webhook。这里只用于状态展示，绝不返回原值。
+func (h *Handler) WithDestination(name, raw string) *Handler {
+	if h.destinations == nil {
+		h.destinations = make(map[string]string)
+	}
+	h.destinations[name] = raw
+	return h
 }
 
 // WithEnvWebhook 注入 env webhook 原值（供 WebhookHint 打码展示）。
@@ -96,6 +107,10 @@ func (h *Handler) Send(w http.ResponseWriter, r *http.Request) {
 		}
 		sender = h.senderFor(wh, strings.TrimSpace(req.Secret))
 	}
+	if sender == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "未配置钉钉通知通道", "code": "notify_unconfigured"})
+		return
+	}
 	if err := sender.Send(r.Context(), md); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "send_failed"})
 		return
@@ -106,6 +121,33 @@ func (h *Handler) Send(w http.ResponseWriter, r *http.Request) {
 // WebhookHint GET /f/alert/api/webhook-hint → 返回 env webhook 打码串供 UI 提示。
 func (h *Handler) WebhookHint(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"hint": maskWebhook(h.envWebhook)})
+}
+
+// Status GET /f/alert/api/status → 返回统一通知中心的配置状态和通知来源。
+// 只返回是否配置及脱敏地址，不返回 webhook token 或 Secret。
+func (h *Handler) Status(w http.ResponseWriter, _ *http.Request) {
+	type destination struct {
+		Configured bool   `json:"configured"`
+		Hint       string `json:"hint,omitempty"`
+		Active     bool   `json:"active"`
+		Note       string `json:"note,omitempty"`
+	}
+	shared := destination{Configured: strings.TrimSpace(h.envWebhook) != "", Hint: maskWebhook(h.envWebhook), Active: true, Note: "余额、延迟、扣费异常及测试消息使用此通道"}
+	errmon := h.destinations["errmon"]
+	billing := h.destinations["billing"]
+	writeJSON(w, http.StatusOK, map[string]any{
+		"shared":  shared,
+		"errmon":  destination{Configured: strings.TrimSpace(errmon) != "", Hint: maskWebhook(errmon), Active: true, Note: "已配置时仅报错监控使用；未配置时回落统一通道"},
+		"billing": destination{Configured: strings.TrimSpace(billing) != "", Hint: maskWebhook(billing), Active: false, Note: "历史兼容变量；当前扣费任务使用统一通道"},
+		"sources": []map[string]any{
+			{"id": "channel-balance", "title": "渠道余额", "detail": "余额采集与 RPA 登录状态"},
+			{"id": "user-balance", "title": "用户与令牌余额", "detail": "额度不足、令牌临期与过期"},
+			{"id": "error", "title": "报错事件", "detail": "按事件收敛后通知"},
+			{"id": "latency", "title": "延迟预警", "detail": "按事件收敛后通知"},
+			{"id": "billing", "title": "扣费异常", "detail": "待核对记录通知"},
+			{"id": "degrade", "title": "渠道降级", "detail": "功能重新上线后接入统一通道"},
+		},
+	})
 }
 
 // validateDingTalkURL 仅放行 https://oapi.dingtalk.com 域，挡 SSRF。
