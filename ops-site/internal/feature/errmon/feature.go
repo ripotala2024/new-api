@@ -67,7 +67,13 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	// 拉取任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
 	var job *PollJob
 	if deps.Upstream != nil && deps.Stations != nil {
-		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.ErrmonNotify, baseURLFromEnv(), deps.Logger)
+		// 新部署统一使用 OPS_DINGTALK_WEBHOOK；保留 ErrmonNotify 作为兼容期的
+		// 专用通道，已配置时优先使用，未配置则回落到共享通知器。
+		notifier := deps.ErrmonNotify
+		if notifier == nil {
+			notifier = deps.Notify
+		}
+		job = NewPollJob(store, deps.Upstream, deps.Stations, notifier, baseURLFromEnv(), deps.Logger)
 		f.jobList = []jobs.Job{{
 			Name:     "errmon.poll",
 			Interval: pollIntervalFromEnv(),
