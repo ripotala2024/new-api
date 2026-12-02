@@ -165,6 +165,7 @@ function renderTable(){
       { key:"id", title:"操作", render:(v,row)=>
           `<button class="ops-btn ops-btn-sm" data-ops-write onclick="quickTest('${esc(v)}')">测试</button> `
           + `<button class="ops-btn ops-btn-sm" data-ops-write onclick="openEdit('${esc(v)}')">编辑</button> `
+           + `<a class="ops-btn ops-btn-sm" href="/analytics/embed/config?station=${encodeURIComponent(v)}&amp;page=overview">分析站接入</a> `
           + `<button class="ops-btn-danger ops-btn-sm" data-ops-write onclick="askDelete('${esc(v)}','${esc(row.name)}')">删除</button>` },
     ],
     rows,
