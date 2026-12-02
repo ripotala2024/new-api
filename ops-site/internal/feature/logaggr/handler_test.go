@@ -457,7 +457,7 @@ func TestTraceAnalyticsRoutingAndNoFallback(t *testing.T) {
 		sourceCalls++
 		return &fakeUp{rows: []upstream.LogRow{{ID: 33, RequestID: "legacy"}}}
 	}
-	h := New(source).WithTraceUpstream(newTraceUpstream(reg, source, analytics.Client())).
+	h := New(source).WithTraceUpstream(upstream.NewTraceFactory(reg, source, analytics.Client())).
 		WithMainStations(func() []StationInfo { return []StationInfo{{ID: "main", Name: "main"}} })
 	trace := func(stationID, requestID string) TraceResult {
 		rec := httptest.NewRecorder()

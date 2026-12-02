@@ -26,6 +26,9 @@ type Handler struct {
 
 // New 构造 logaggr handler。
 func New(up func(stationID string) upstream.Upstream) *Handler {
+	if up == nil {
+		up = func(string) upstream.Upstream { return nil }
+	}
 	return &Handler{upstream: up, traceUpstream: up}
 }
 

@@ -159,6 +159,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	deps := shell.Deps{
 		Stations: reg,
 		Upstream: upstreamFor,
+		TraceUpstream: upstream.NewTraceFactory(reg, upstreamFor, httpClient),
 		LocalDB: func(ns string) *sql.DB {
 			db, err := store.DB(ns, migrationsByNS[ns])
 			if err != nil {

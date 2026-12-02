@@ -24,7 +24,7 @@
 5. **功能页实现 `Feature` 接口**：每功能实现 `internal/shell/feature.go` 的 `Feature{ID/Title/Mount/Jobs/Migrations}`，路由前缀 `/f/<id>/`，UI 内嵌或经 `/static/`。新增功能 = 新增一个实现 `Feature` 的包并在外壳注册，不改外壳横切代码。
 6. **station 注册表是寻址单一来源**：目标主站唯一真源是本地 SQLite（datasource 库 `ds_operate_stations` 表，「数据源设置 → 运营站点」页面管理），SK 以 `OPS_SECRET_KEY` AES-GCM 加密落库；registry 空起步、运行期从 DB 热加载，经 `Deps.Stations.Get(id)` 取 `{base_url, sk, uid}`。**`stations.yaml` / `OPS_SK_*` 环境变量已废弃**。禁止在功能代码硬编码主站地址或 SK。页面顶部 station 下拉只切目标、不跨站合并（D3）。
 7. **SK 最小权限，禁 relay**：常规 station SK 只需「读日志(SQL query) + 管渠道(channel admin)」两种权限，**严禁请求或依赖 relay/真实调用权限**。降级判定走只读错误日志驱动，不做主动探活。
-   > 例外：benchmark feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能，使用独立 `OPS_BENCH_SK`（env 注入，绝不入站点注册表、不复用 station SK），仅用于压测。除此之外任何 feature 严禁依赖 relay 权限。
+   > 例外：benchmark feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能，使用独立压测 SK（单模型加密 SK > 全局加密 SK > 环境变量 `OPS_BENCH_SK`，绝不入站点注册表、不复用 station SK），仅用于压测。页面配置存 `benchmark.db`，由 `OPS_SECRET_KEY` 派生 AES-256-GCM 子密钥加密，读接口不得回显密文或明文。除此之外任何 feature 严禁依赖 relay 权限。
 
 ### 安全与边界
 
@@ -48,7 +48,7 @@
 | 维度 | 走 `.env` | 走自有命名空间 SQLite |
 |---|---|---|
 | 修改频次 | 极少（重启生效） | 频繁（运行时立即生效） |
-| 内容 | bootstrap 超管口令 / 会话与 SK 加密密钥 / 钉钉 webhook / RPA CDP 端点 / benchmark SK | station 注册表（含加密 SK）/ 运维账号与角色 / 业务规则 / 阈值 / 降级规则 / 告警收敛状态 / 预聚合 |
+| 内容 | bootstrap 超管口令 / 会话与 SK 加密密钥 / 钉钉 webhook / RPA CDP 端点 / benchmark 兜底 SK | station 注册表（含加密 SK）/ 运维账号与角色 / 业务规则 / 阈值 / 降级规则 / 告警收敛状态 / 预聚合 / benchmark 在线参数及加密 SK |
 | 进 git | `.env.example` 进；真实 `.env`、`data/` 不进 | `data/` 不进 git |
 
 ## 关键 env 变量

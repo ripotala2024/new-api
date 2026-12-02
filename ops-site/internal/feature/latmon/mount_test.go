@@ -116,7 +116,7 @@ func TestConfigRoundTripViaAPI(t *testing.T) {
 	mux := mountWithDB(t)
 
 	body := `{"threshold_ms":45000,"ratio_pct":35,"window_sec":600,` +
-		`"poll_sec":120,"min_samples":8,"operator":"bob"}`
+		`"poll_sec":120,"min_samples":8,"retention_days":14,"operator":"bob"}`
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/f/latmon/api/config", strings.NewReader(body))
 	mux.ServeHTTP(rec, req)
@@ -129,6 +129,12 @@ func TestConfigRoundTripViaAPI(t *testing.T) {
 	assert.Contains(t, got, `"threshold_ms":45000`)
 	assert.Contains(t, got, `"ratio_pct":35`)
 	assert.Contains(t, got, `"min_samples":8`)
+	assert.Contains(t, got, `"retention_days":14`)
+	// Explicit zero must not be interpreted as a missing field.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/f/latmon/api/config",
+		strings.NewReader(`{"threshold_ms":45000,"ratio_pct":35,"window_sec":600,"poll_sec":120,"min_samples":8,"retention_days":0}`)))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
 
 	// 非法占比必须被拒绝，不能落库。
 	rec = httptest.NewRecorder()
@@ -157,7 +163,7 @@ func TestMountDegradesWithoutLocalDB(t *testing.T) {
 
 // TestMountWithoutStationsHasNoJobs 无站点注册表时不注册判定任务，
 // 且站点接口返回空数组（不 panic）。
-func TestMountWithoutStationsHasNoJobs(t *testing.T) {
+func TestMountWithoutStationsHasRetentionJob(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })

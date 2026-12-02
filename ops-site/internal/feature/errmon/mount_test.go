@@ -85,7 +85,7 @@ func TestMountDegradesWithoutLocalDB(t *testing.T) {
 
 // TestMountWithoutStationsHasNoJobs 无站点注册表时不注册拉取任务，
 // 且站点接口返回空数组（不 panic）。
-func TestMountWithoutStationsHasNoJobs(t *testing.T) {
+func TestMountWithoutStationsHasRetentionJob(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })

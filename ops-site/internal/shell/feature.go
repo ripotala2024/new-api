@@ -33,6 +33,7 @@ type RootMounter interface {
 type Deps struct {
 	Stations           *station.Registry                        // 按 id 取 {base_url, sk, uid}
 	Upstream           func(stationID string) upstream.Upstream // 按 station 取上游客户端
+	TraceUpstream      func(stationID string) upstream.Upstream // 仅 trace：按站选择分析站或原站，已配置分析站禁止回退
 	LocalDB            func(ns string) *sql.DB                  // 按功能命名空间取本地 SQLite
 	Notify             notify.DingTalk                          // 钉钉 webhook 共享组件
 	BillingAlertNotify notify.DingTalk                          // 扣费异常预警专用，未配置时为 nil

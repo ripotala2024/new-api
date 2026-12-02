@@ -1,7 +1,7 @@
 // Package benchmark 是 ops-site 的 token 压测 Feature（移植自独立 benchmark 工具）。
 //
 // 铁律7例外：本 Feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能。
-// 它使用独立的 OPS_BENCH_SK（绝不入 stations.yaml，不复用 station SK），仅用于压测。
+// 压测 SK 独立于 station：在线加密配置优先，OPS_BENCH_SK 为环境变量兜底，仅用于压测。
 // 其余任何 Feature 严禁依赖 relay 权限。
 package benchmark
 
