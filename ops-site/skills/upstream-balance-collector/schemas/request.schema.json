@@ -1,0 +1,189 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "1"
+    },
+    "mode": {
+      "enum": [
+        "query",
+        "diagnose",
+        "learn",
+        "verify"
+      ]
+    },
+    "target_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "account_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "site_type": {
+      "enum": [
+        "new-api",
+        "sub2api",
+        "kimi",
+        "teamo",
+        "kiro",
+        "tinsura",
+        "rpa",
+        "unknown"
+      ]
+    },
+    "adapter": {
+      "enum": [
+        "cloubic",
+        "deepseek",
+        "kimi",
+        "onebool",
+        "claudecn",
+        "krill",
+        "opencrow",
+        "bigmodel",
+        "uniaix",
+        "neko",
+        "icodeeasy",
+        null
+      ]
+    },
+    "base_url": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 1000
+    },
+    "allowed_origins": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "maxLength": 500
+      }
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 120
+    },
+    "expected_currency": {
+      "enum": [
+        "USD",
+        "CNY",
+        "CREDIT",
+        null
+      ]
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "balance",
+          "today",
+          "week",
+          "month",
+          "total"
+        ]
+      },
+      "contains": {
+        "const": "balance"
+      }
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 180
+    },
+    "failure_code": {
+      "enum": [
+        "auth_expired",
+        "captcha",
+        "mfa",
+        "account_mismatch",
+        "network",
+        "rate_limited",
+        "timeout",
+        "adapter_failed",
+        "data_missing",
+        "currency_mismatch",
+        "window_mismatch",
+        "unverified",
+        "tool_unavailable",
+        "forbidden",
+        "internal",
+        null
+      ]
+    },
+    "expected_balance": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    }
+  },
+  "required": [
+    "version",
+    "mode",
+    "target_id",
+    "account_ref",
+    "site_type",
+    "base_url",
+    "allowed_origins",
+    "expected_currency",
+    "fields",
+    "timeout_seconds"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Balance collection request",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "site_type": {
+            "const": "rpa"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "adapter",
+          "profile"
+        ],
+        "properties": {
+          "adapter": {
+            "enum": [
+              "cloubic",
+              "deepseek",
+              "kimi",
+              "onebool",
+              "claudecn",
+              "krill",
+              "opencrow",
+              "bigmodel",
+              "uniaix",
+              "neko",
+              "icodeeasy"
+            ]
+          },
+          "profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  ]
+}
