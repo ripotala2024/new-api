@@ -30,6 +30,8 @@ def cli(profile, args, deadline):
         obj = json.loads(p.stdout)
         if obj.get("success") is not True:
             raise CollectError("adapter_failed")
+        if args[0] != "eval-js":
+            return None
         value = obj.get("content")
         # ToolResult content can be JSON text or a structured object.
         for _ in range(2):
@@ -82,7 +84,8 @@ def extract(config, timeout):
         "if(!r||r.ok!==true){let e=r&&r.err;return JSON.stringify({ok:false,err:"
         "e==='no-token'||e==='auth-expired'?'auth_expired':e==='no-balance'?'data_missing':'adapter_failed'});}"
         # Never return raw upstream payloads or legacy error strings.
-        "return JSON.stringify({ok:true,value:typeof r.value==='number'&&Number.isFinite(r.value)?r.value:null});"
+        "let out={ok:true};for(let k of ['value','today','week','month','total'])out[k]=typeof r[k]==='number'&&Number.isFinite(r[k])?r[k]:null;"
+        "return JSON.stringify(out);"
         "}catch(_){return JSON.stringify({ok:false,err:'adapter_failed'});}})()"
     )
     last = None
@@ -91,7 +94,14 @@ def extract(config, timeout):
             result = checked(cli(profile, ["eval-js", expression], deadline))
             value = number(result.get("value"))
             # Legacy scripts sometimes synthesize zero, so preserve uncertainty.
-            return float(value) if value != 0 else None
+            observations = {}
+            for field in ('today','week','month','total'):
+                if result.get(field) is not None:
+                    try:
+                        observations[field] = float(number(result[field]))
+                    except CollectError:
+                        pass
+            return (float(value) if value != 0 else None), observations
         except CollectError as error:
             last = error
             if error.code != "data_missing" or attempt == 2 or deadline-time.monotonic() < 0.75:
