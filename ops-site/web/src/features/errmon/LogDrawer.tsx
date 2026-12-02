@@ -278,6 +278,7 @@ function DrawerTrace({ row }: { row: ErrorLog }) {
   if (row.request_id) params.push(['request_id', row.request_id])
   if (row.upstream_request_id) params.push(['upstream_request_id', row.upstream_request_id])
   params.push(['id', String(row.src_log_id || row.id)])
+  if (row.created_at > 0) params.push(['created_at', String(row.created_at)])
   const url = traceURL(params)
   const trace = useRemote(url, (signal) => getJSON<TraceResult>(url, { signal }))
 

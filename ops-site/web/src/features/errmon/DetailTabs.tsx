@@ -90,14 +90,16 @@ function TraceLine({ node }: { node: TraceNode }) {
 export function TraceTab({ logs, version }: { logs: Remote<Paged<ErrorLog>>; version: number }) {
   const first = logs.data?.items?.[0]
   // 四个键始终带上（空值也带），与旧页一致。
-  const url = first
-    ? traceURL([
+  const traceParams: Array<[string, string]> = first
+    ? [
         ['station', first.station_id],
         ['request_id', first.request_id || ''],
         ['upstream_request_id', first.upstream_request_id || ''],
         ['id', first.src_log_id ? String(first.src_log_id) : ''],
-      ])
-    : ''
+      ]
+    : []
+  if (first && first.created_at > 0) traceParams.push(['created_at', String(first.created_at)])
+  const url = first ? traceURL(traceParams) : ''
   const trace = useRemote(`${url}#${version}`, (signal) => getJSON<TraceResult>(url, { signal }), { enabled: Boolean(first) })
 
   const intro = (
