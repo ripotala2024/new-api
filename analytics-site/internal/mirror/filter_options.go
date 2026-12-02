@@ -10,9 +10,32 @@ import (
  "strings"
  "time"
 )
+
 const filterOptionLimit=30
-func filterOptionField(field string)bool{return field=="group_name"||field=="model_name"||field=="token_name"||field=="user_id"||field=="token_id"||field=="channel_id"}
-func filterOptionCategory(category,field string)bool{return category=="common"||field=="channel_id"&&(category=="drawing"||category=="task")}
+
+func filterOptionField(field string)bool{
+ switch field{
+ case "group_name","model_name","token_name","user_id","token_id","channel_id",
+  "login_method","mj_id","task_id","platform","status","action":
+  return true
+ }
+ return false
+}
+
+func filterOptionCategory(category,field string)bool{
+ switch category{
+ case "common":
+  return field=="group_name"||field=="model_name"||field=="token_name"||field=="user_id"||field=="token_id"||field=="channel_id"
+ case "login":
+  return field=="user_id"||field=="login_method"
+ case "drawing":
+  return field=="user_id"||field=="channel_id"||field=="mj_id"||field=="status"||field=="action"
+ case "task":
+  return field=="user_id"||field=="channel_id"||field=="task_id"||field=="platform"||field=="status"||field=="action"
+ }
+ return false
+}
+
 type filterChoice struct{Value string `json:"value"`; Label string `json:"label"`}
 type filterOptionsResult struct{
  Choices []filterChoice `json:"choices,omitempty"`
@@ -20,6 +43,68 @@ type filterOptionsResult struct{
  Complete bool `json:"complete"`
  SnapshotID string `json:"snapshot_id"`
 }
+
+func escapeFilterOptionLike(value string)string{
+ return strings.NewReplacer("!","!!","%","!%","_","!_").Replace(value)
+}
+
+// pgFilterOptions reads small dimension tables directly from the read-only source.
+// It deliberately does not constrain by the analytics time window: the selected
+// ID/name is still applied to the pinned DuckDB snapshot by the main query.
+func(s Source) pgFilterOptions(ctx context.Context,field,term string)(out filterOptionsResult,err error){
+ out=filterOptionsResult{Items:[]string{},Complete:true}
+ term=strings.TrimSpace(term)
+ if !filterOptionField(field)||len(term)>256{return out,errors.New("invalid filter suggestion")}
+ pattern:="%"+escapeFilterOptionLike(term)+"%"
+ idPattern:=pattern
+ choice:=field=="user_id"||field=="token_id"||field=="channel_id"
+ var query string
+ var args []any
+ switch field{
+ case "user_id":
+  query=`SELECT id,coalesce(nullif(display_name,''),username) FROM public.users WHERE (username ILIKE $1 ESCAPE '!' OR display_name ILIKE $1 ESCAPE '!' OR CAST(id AS text) LIKE $2 ESCAPE '!') ORDER BY lower(username),id LIMIT 31`
+  args=[]any{pattern,idPattern}
+ case "token_id":
+  query=`SELECT id,name FROM public.tokens WHERE (name ILIKE $1 ESCAPE '!' OR CAST(id AS text) LIKE $2 ESCAPE '!') ORDER BY lower(name),id LIMIT 31`
+  args=[]any{pattern,idPattern}
+ case "channel_id":
+  query=`SELECT id,name FROM public.channels WHERE (name ILIKE $1 ESCAPE '!' OR CAST(id AS text) LIKE $2 ESCAPE '!') ORDER BY lower(name),id LIMIT 31`
+  args=[]any{pattern,idPattern}
+ case "token_name":
+  query=`SELECT DISTINCT name FROM public.tokens WHERE coalesce(name,'')<>'' AND name ILIKE $1 ESCAPE '!' ORDER BY name LIMIT 31`
+  args=[]any{pattern}
+ case "model_name":
+  query=`SELECT DISTINCT model_name FROM public.models WHERE coalesce(model_name,'')<>'' AND model_name ILIKE $1 ESCAPE '!' ORDER BY model_name LIMIT 31`
+  args=[]any{pattern}
+ case "group_name":
+  query=`SELECT value FROM (SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.users UNION SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.tokens UNION SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.channels) groups WHERE value<>'' AND value ILIKE $1 ESCAPE '!' ORDER BY value LIMIT 31`
+  args=[]any{pattern}
+ default:
+  tables:=map[string]string{"login_method":"login_logs","mj_id":"midjourneys","task_id":"tasks","platform":"tasks","status":"tasks","action":"tasks"}
+  table,ok:=tables[field];if !ok{return out,errors.New("unsupported PG filter field")}
+  query="SELECT DISTINCT "+field+" FROM public."+table+" WHERE coalesce("+field+",'')<>'' AND "+field+" ILIKE $1 ESCAPE '!' ORDER BY "+field+" LIMIT 31"
+  args=[]any{pattern}
+ }
+ conn,e:=s.connect(ctx);if e!=nil{return out,e};defer conn.Close(context.Background())
+ rows,e:=conn.Query(ctx,query,args...);if e!=nil{return out,e};defer rows.Close()
+ for rows.Next(){
+  if choice{
+   var id int64;var label string
+   if e=rows.Scan(&id,&label);e!=nil{return out,e}
+   value:=strconv.FormatInt(id,10);if label==""{label="ID "+value}else{label+=" · ID "+value}
+   out.Choices=append(out.Choices,filterChoice{Value:value,Label:label})
+  }else{
+   var value string;if e=rows.Scan(&value);e!=nil{return out,e}
+   if value!=""{out.Items=append(out.Items,value)}
+  }
+ }
+ if e=rows.Err();e!=nil{return out,e}
+ if len(out.Items)+len(out.Choices)>=filterOptionLimit{out.Complete=false}
+ if len(out.Items)>filterOptionLimit{out.Items=out.Items[:filterOptionLimit]}
+ if len(out.Choices)>filterOptionLimit{out.Choices=out.Choices[:filterOptionLimit]}
+ return out,nil
+}
+
 func(s *Store) filterOptions(ctx context.Context,m Manifest,q Query,field,term string)(out filterOptionsResult,err error){
  out=filterOptionsResult{Items:[]string{},SnapshotID:m.ID,Complete:true}
  if !filterOptionField(field)||len(term)>256||!filterOptionCategory(q.Category,field)||q.Start>=q.End{return out,errors.New("invalid filter suggestion")}
@@ -61,6 +146,7 @@ func(s *Store) filterOptions(ctx context.Context,m Manifest,q Query,field,term s
  if len(out.Choices)>filterOptionLimit{out.Choices=out.Choices[:filterOptionLimit]}
  return
 }
+
 func(s *Server) filterSuggestions(w http.ResponseWriter,r *http.Request){
  values:=r.URL.Query();field,term:=values.Get("field"),values.Get("keyword")
  category:=values.Get("category");if category==""{category="common"}
@@ -70,6 +156,19 @@ func(s *Server) filterSuggestions(w http.ResponseWriter,r *http.Request){
  if m.ID==""||customerMaintenance(s.syncer.Status()){fail(w,409,"SYNC_BUSY");return}
  if start<m.CoverageStart{start=m.CoverageStart};if end>m.DataAsOf{end=m.DataAsOf}
  if end<=start{writeJSON(w,200,filterOptionsResult{Items:[]string{},SnapshotID:m.ID});return}
+ // Dimension candidates are read from PG and cached separately from DuckDB
+ // query results. A failure falls through to the old snapshot-backed path.
+ if s.opt.Mode=="mirror"&&s.opt.Source.DSN!=""{
+  identity,ie:=s.opt.Source.Identity()
+  if ie==nil{
+   load:=func(ctx context.Context)(filterOptionsResult,error){return s.opt.Source.pgFilterOptions(ctx,field,term)}
+   var result filterOptionsResult
+   var pe error
+   ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+   if s.cache!=nil{result,pe=s.cache.FilterOptions(ctx,identity,field,term,load)}else{result,pe=load(ctx)}
+   if pe==nil{result.SnapshotID=m.ID;writeJSON(w,200,result);return}
+  }
+ }
  ctx,cancel:=context.WithTimeout(r.Context(),4*time.Second);defer cancel()
  defer s.jobs.beginForeground()()
  result,e:=s.store.filterOptions(ctx,m,Query{Category:category,Start:start,End:end},field,term)
