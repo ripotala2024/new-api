@@ -53,6 +53,7 @@ func kubeEffective(c *runtimeConfig,m kubeConfigMap)(base,desired map[string]str
  if v,ok:=m.Data[kubeLockKey];ok{base[kubeLockKey]=v}
  desired=cloneValues(base)
  for k,v:=range c.state.Current.Values{if !locks[k]{desired[k]=v}}
+ ignoreRetiredEmbed(desired)
  return
 }
 func kubeNeedsRestart(c *runtimeConfig,desired map[string]string)bool{
@@ -117,12 +118,12 @@ func(s *Server) planKubeRuntime(ctx context.Context,req runtimeEdit)(p kubeRunti
  // An external edit to protected fields or locks must be reviewed and
  // restarted separately. Never hot-apply or silently mask it.
  for k,v:=range p.current.Data{
-  f,ok:=c.fields[k];if !ok||f.Secret||kubeEditable(k)||k==kubeLockKey{continue}
+  f,ok:=c.fields[k];if !ok||f.Secret||kubeEditable(k)||k==kubeLockKey||retiredEmbedKey(k){continue}
   if normalizedKubeValue(f,v)!=c.base[k]{return p,errors.New("K3S_EXTERNAL_CONFIG_RESTART_REQUIRED")}
  }
  declared,known:=kubeLocks(p.current.Data[kubeLockKey]),kubeLocks(c.base[kubeLockKey])
- for k:=range declared{if _,ok:=c.fields[k];!ok{return p,errors.New("K3S_LOCK_INVALID")};if !kubeEditable(k)&&!known[k]{return p,errors.New("K3S_EXTERNAL_CONFIG_RESTART_REQUIRED")}}
- for k:=range known{if !kubeEditable(k)&&!declared[k]{return p,errors.New("K3S_EXTERNAL_CONFIG_RESTART_REQUIRED")}}
+ for k:=range declared{if _,ok:=c.fields[k];!ok{return p,errors.New("K3S_LOCK_INVALID")};if !retiredEmbedKey(k)&&!kubeEditable(k)&&!known[k]{return p,errors.New("K3S_EXTERNAL_CONFIG_RESTART_REQUIRED")}}
+ for k:=range known{if !retiredEmbedKey(k)&&!kubeEditable(k)&&!declared[k]{return p,errors.New("K3S_EXTERNAL_CONFIG_RESTART_REQUIRED")}}
  p.change,e=kubeCandidate(p.current,edit,c.fields);if e!=nil{return}
  candidate:=p.current;candidate.Data=cloneValues(p.current.Data)
  for k,v:=range p.change.After{candidate.Data[k]=v}
