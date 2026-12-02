@@ -93,5 +93,6 @@ func(s *Server) exchangeEmbed(w http.ResponseWriter,r *http.Request){
  if !ok{fail(w,401,"EMBED_TICKET_USED");return}
  value,e:=s.embedSession();if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  http.SetCookie(w,&http.Cookie{Name:embedCookie,Value:value,Path:"/",HttpOnly:true,Secure:true,SameSite:http.SameSiteNoneMode,MaxAge:7200})
+ s.embedLastAccepted.Store(time.Now().Unix())
  writeJSON(w,200,map[string]string{"role":"embed-readonly","page":claims.Page})
 }

@@ -148,6 +148,7 @@ type Server struct {
 	syncer       *Syncer
 	cache        *ResultCache
 	secret       [32]byte
+ embedLastAccepted atomic.Int64
 	queriesMu    sync.Mutex
 	queries      map[string]storedQuery
 	loginMu      sync.Mutex

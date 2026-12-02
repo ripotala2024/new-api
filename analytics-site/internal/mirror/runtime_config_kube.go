@@ -64,6 +64,7 @@ func kubeNeedsRestart(c *runtimeConfig,desired map[string]string)bool{
 }
 func(s *Server) unifiedConfigView(ctx context.Context)map[string]any{
  c:=s.opt.Runtime;v:=c.view()
+ v["embed"]=s.embedConfigurationStatus(c)
  if s.kube==nil{
   if s.kubeError!=""{fields:=v["fields"].([]runtimeFieldView);for i:=range fields{if kubeEditable(fields[i].Key){fields[i].Editable=false;fields[i].Storage="configmap"}};v["fields"]=fields;v["k3s"]=map[string]any{"enabled":false,"error":s.kubeError}}
   return v
