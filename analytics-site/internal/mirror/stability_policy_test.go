@@ -7,6 +7,8 @@ import (
  "fmt"
  "testing"
  "time"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/config"
 )
 
 func TestStableResourceStrategies(t *testing.T){
@@ -80,4 +82,26 @@ func TestMemoryRecoveryBoundedJournal(t *testing.T){
  if len(r.recent)!=memoryRecoveryHistory||r.recent[0].Finished!=17{t.Fatalf("unbounded or wrong ring: %d",len(r.recent))}
  reopened:=newMemoryRecovery(root,strategyStable)
  if len(reopened.previous)!=memoryRecoveryHistory||reopened.previous[23].Finished!=40{t.Fatal("durable history missing")}
+}
+
+func TestStableBulkHoldsGateDuringSourcePull(t *testing.T){
+ if memoryPressureLevel(resourceSample())>=2{t.Skip("ambient cgroup already above stable admission threshold")}
+ from:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+ store,e:=NewStore(t.TempDir(),400,from);if e!=nil{t.Fatal(e)}
+ syncer:=NewSyncer(store,Source{},config.Config{},30)
+ syncer.Pause(true)
+ configureResourceStores(store,nil,newMemoryRecovery(store.Root,strategyStable))
+ ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+ stop:=errors.New("fixture stops before writing")
+ calls:=0
+ fixture:=&bulkFixture{rows:map[string][]bulkTestRow{}}
+ fixture.onPull=func(kind,mode string,after Cursor,upper int64,limit int)error{
+  calls++
+  if len(store.gate)!=1{t.Error("bulk source read bypassed shared gate")}
+  if limit>1000{t.Errorf("stable batch exceeded 1000 rows: %d",limit)}
+  return stop
+ }
+ _,e=syncer.bulkImport(ctx,fixture,from,from+86400,5000)
+ if !errors.Is(e,stop)||calls!=1{t.Fatalf("unexpected bulk result: calls=%d err=%v",calls,e)}
+ if len(store.gate)!=0||store.waiterCount()!=0{t.Fatal("bulk source failure leaked shared gate")}
 }

@@ -322,6 +322,7 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
 		for _,r:=range latest{byDay[day(r.CreatedAt)]=append(byDay[day(r.CreatedAt)],r)}
 		days:=[]string{};for d:=range byDay{days=append(days,d)};sort.Strings(days)
 		for _,d:=range days{
+   if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
 			// Input is bounded by PG page caps. Reserve estimated staging work;
 			// native DuckDB reads/writes are measured separately, not hard capped here.
 			if pacer!=nil{
@@ -347,6 +348,7 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
 			stmt.Close();if e=tx.Commit();e!=nil{return prior,e}
    }
    recordBulkDuration(opt.Timing,"stage",phaseStarted)
+   if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
    phaseStarted=time.Now()
 			// Multiple correction/new pages can repeat an identity; last source id
 			// is a deterministic tie-break; conflicting source versions remain audit risk.
@@ -383,11 +385,13 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
 			if err=dropIncoming(ctx,db);err!=nil{return prior,err}
 			if !materialized{if err=db.QueryRowContext(ctx,"SELECT count(*) FROM candidate_rows").Scan(&n);err!=nil{return prior,err}}
    recordBulkDuration(opt.Timing,"compare",phaseStarted)
+   if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
    phaseStarted=time.Now()
 			rel:=filepath.Join("immutable",id,kind,d,"rows.parquet")
 			path:=filepath.Join(s.Root,rel);if err=os.MkdirAll(filepath.Dir(path),0700);err!=nil{return prior,err}
 			if _,err=db.ExecContext(ctx,"COPY (SELECT * FROM candidate_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 16384)");err!=nil{return prior,fmt.Errorf("%s %s Parquet write: %w",kind,d,err)}
    recordBulkDuration(opt.Timing,"parquet",phaseStarted)
+   if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
    phaseStarted=time.Now()
 			if err=verifyParquet(ctx,db,"candidate_rows",path,columns,"site,source_id",n);err!=nil{return prior,fmt.Errorf("%s %s Parquet readback: %w",kind,d,err)}
 			if _,err=db.ExecContext(ctx,"DROP TABLE candidate_rows");err!=nil{return prior,err}
@@ -395,14 +399,18 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
    recordBulkDuration(opt.Timing,"verify",phaseStarted)
 			if kind=="common"{
 				if opt.DeferRank{removeRankDay(&candidate,d);removeOverviewDay(&candidate,d)}else{
+     if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
      if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}
+     if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
      if err=s.buildOverviewDay(ctx,db,&candidate,d);err!=nil{return prior,err}
     }
 			}
 		}
 	}
 	if opt.RebuildDay!=""{
+  if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
   if !hasCurrentDerivedDay(candidate,"rank-state",opt.RebuildDay){if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+  if err=s.checkWritePressure(ctx);err!=nil{return prior,err}
   if !hasCurrentDerivedDay(candidate,"overview-state",opt.RebuildDay){if err=s.buildOverviewDay(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
  }
 	if err=ctx.Err();err!=nil{return prior,err}

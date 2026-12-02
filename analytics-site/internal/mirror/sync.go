@@ -581,24 +581,40 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   if err=checkFree(s.Store.Root);err!=nil{return total,err}
   retries,sourceRetries:=0,0
    for{
-    started:=time.Now()
+    retry,attemptErr:=func()(bool,error){
+     // Stable mode covers source decoding and DuckDB publication with
+     // the same slot, but yields between pages and during retry backoff.
+     release:=func(){}
+     gateStarted:=time.Now()
+     if s.Store.stableResources(){
+      if e:=s.Store.acquire(ctx);e!=nil{return false,e}
+      release=s.Store.release
+      defer func(){release()}()
+      sample,e:=s.Store.awaitResourceAdmission(ctx);if e!=nil{return false,e}
+      effective=min(effective,1000)
+      if memoryPressureLevel(sample)>=1{effective=min(effective,500)}
+     }
+     gateWait:=time.Since(gateStarted)
+     releaseAttempt:=func(){release();release=func(){}}
+     started:=time.Now()
     s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.mu.Unlock()
     page,e:=source.Pull(pullCtx,kind,mode,cursor,upper,effective)
     timing:=&bulkPageTiming{PGReadMS:time.Since(started).Milliseconds()}
     if e!=nil{
      // No failed read page has committed anything. Retry the same cursor
      // and cutoff, independently of DuckDB resource retry counters.
-     if ctx.Err()!=nil{return total,ctx.Err()}
-     if !retryableSourceRead(e)||sourceRetries>=4{return total,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
+     if ctx.Err()!=nil{return false,ctx.Err()}
+     if !retryableSourceRead(e)||sourceRetries>=4{return false,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
      sourceRetries++;if effective>1{effective=(effective+1)/2}
      s.mu.Lock();st:=&s.status.Bulk;st.SourceRetries++;st.EffectiveBatch=effective;st.Phase="source_retry";st.SourceRetryReason=e.Error();st.Rate=0;s.mu.Unlock()
+     releaseAttempt()
      timer:=time.NewTimer(time.Duration(1<<(sourceRetries-1))*time.Second)
-     select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
-     continue
+     select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
+     return true,nil
     }
-   if pacer!=nil{paceStarted:=time.Now();if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e};recordBulkDuration(timing,"source_pace",paceStarted)}
-   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
-   if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("source page did not exhaust its frozen cutoff")}
+   if pacer!=nil{paceStarted:=time.Now();if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return false,e};recordBulkDuration(timing,"source_pace",paceStarted)}
+   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return false,errors.New("bulk source cursor did not advance")}
+   if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return false,errors.New("source page did not exhaust its frozen cutoff")}
    next:=cloneBulkCheckpoint(cp)
    if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
    if repairing{
@@ -611,17 +627,26 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
     }
    }
-   if !validBulkCheckpoint(next){return total,errors.New("invalid next bulk checkpoint")}
+   if !validBulkCheckpoint(next){return false,errors.New("invalid next bulk checkpoint")}
    // Even an empty exhausted page commits its category cursor. Never advance
    // the normal watermarks until the final rank-state publication succeeds.
-   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true,Timing:timing})
+   options:=applyOptions{Budget:budget,Checkpoint:next,DeferRank:true,Timing:timing}
+   batches:=map[string][]Row{kind:page.Rows}
+   if s.Store.stableResources(){
+    recordBulkDuration(timing,"gate",time.Now().Add(-gateWait))
+    _,e=s.Store.applyWithCoverageHeld(ctx,batches,old.Progress,old.DataAsOf,pacer,nil,options)
+   }else{
+    _,e=s.Store.applyWithCoverage(ctx,batches,old.Progress,old.DataAsOf,pacer,nil,options)
+   }
    if e!=nil{
-    if !resourceRetryable(e)||effective<=1||retries>=5||ctx.Err()!=nil{return total,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
+    if (!resourceRetryable(e)&&!errors.Is(e,errResourcePressure))||effective<=1||retries>=5||ctx.Err()!=nil{return false,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
     effective=(effective+1)/2;retries++
     s.mu.Lock();s.status.Bulk.Retries++;s.status.Bulk.EffectiveBatch=effective;s.status.Bulk.Phase="retry";s.mu.Unlock()
+    page.Rows=nil;page.Positions=nil;batches=nil
+    releaseAttempt()
     timer:=time.NewTimer(time.Duration(retries)*200*time.Millisecond)
-    select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
-    continue
+    select{case <-ctx.Done():timer.Stop();return false,ctx.Err();case <-timer.C:}
+    return true,nil
    }
    cp=next;total=cp.Rows
    elapsed:=time.Since(started)
@@ -639,8 +664,11 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      st.RecentBatchTiming=summarizeBulkTimings(recentTimings)
     }
    s.mu.Unlock()
-   break
-  }
+     return false,nil
+    }()
+    if attemptErr!=nil{return total,attemptErr}
+    if !retry{break}
+   }
  }
  // Rebuild each missing day ONCE after source scanning. While a day is dirty,
  // exact rank queries fall back to facts; no stale preaggregation is exposed.

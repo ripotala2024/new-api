@@ -86,3 +86,12 @@ func(s *Store) cancelReadForPressure(){
  s.engineMu.Lock();cancel:=s.readCancel;s.engineMu.Unlock()
  if cancel!=nil{cancel(errResourcePressure)}
 }
+
+// Stop starting additional expensive write stages when the previous stage
+// has driven the working set into critical pressure. No asynchronous
+// cancellation of a writer: CURRENT publication is never interrupted here.
+func(s *Store) checkWritePressure(ctx context.Context)error{
+ if e:=ctx.Err();e!=nil{return e}
+ if s.stableResources()&&memoryPressureLevel(resourceSample())>=3{return errResourcePressure}
+ return nil
+}
