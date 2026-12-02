@@ -24,6 +24,7 @@ export const preferredMobileIds = ['analytics-overview', 'error-monitor', 'balan
 
 // 旧入口仍保留路由和权限，便于历史链接与钉钉告警继续打开；顶层菜单统一收敛到
 // analytics/native 的新入口，数据源设置内部仍保留关联系统、运维系统、监控站点 tab。
+// 通知管理是统一入口，alert 不应再被客户端二次过滤。
 const hiddenShellIds = new Set([
   'dashboard',
   'chquality',
@@ -35,7 +36,6 @@ const hiddenShellIds = new Set([
   'userbalance',
   'datasource-monitor',
   'logdegrade',
-  'alert',
 ])
 
 export function normalizeGroups(data: NavGroup[]) {
