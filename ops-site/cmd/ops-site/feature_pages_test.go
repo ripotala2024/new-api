@@ -59,7 +59,6 @@ func newFeaturePageServer(t *testing.T) (http.Handler, *auth.Manager) {
 func TestMigratedFeaturePagesRedirectToApp(t *testing.T) {
 	handler, mgr := newFeaturePageServer(t)
 	cases := map[string]string{
-		"/f/dashboard/":             "/app/#%2Ff%2Fdashboard%2F",
 		"/f/errmon/":                "/app/#%2Ff%2Ferrmon%2F",
 		"/f/errmon/detail?event=42": "/app/#%2Ff%2Ferrmon%2Fdetail%3Fevent=42",
 		"/f/latmon/":                "/app/#%2Ff%2Flatmon%2F",
@@ -80,6 +79,19 @@ func TestMigratedFeaturePagesRedirectToApp(t *testing.T) {
 			handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, target, nil))
 			require.Equal(t, http.StatusFound, anonymous.Code)
 			assert.True(t, strings.HasPrefix(anonymous.Header().Get("Location"), "/login?"), "未登录应先进登录页，实际 %s", anonymous.Header().Get("Location"))
+		})
+	}
+}
+
+func TestRetiredFeatureRoutesAreOffline(t *testing.T) {
+	handler, mgr := newFeaturePageServer(t)
+	for _, target := range []string{"/f/dashboard/", "/f/tokenaggr/", "/f/logaggr/"} {
+		t.Run(target, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: mgr.Sign("ops", time.Now().Add(time.Hour))})
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusNotFound, rec.Code)
 		})
 	}
 }
