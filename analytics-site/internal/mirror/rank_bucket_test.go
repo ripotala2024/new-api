@@ -47,6 +47,24 @@ func TestRankBucketsMatchReferenceAcrossDaysAndFilters(t *testing.T){
   var err error;got,err=rankResultPage(ctx,db,"token-model",200,0);return err
  });e!=nil{t.Fatal(e)}
  if !rankPageEqual(got,want){t.Fatalf("token drilldown got %+v want %+v",got,want)}
+ // Exercise the actual stable SQL path at reduced engine memory while
+ // avoiding CI-runner ambient cgroup pressure as a test dependency.
+ s.recovery=newMemoryRecovery(s.Root,strategyStable)
+ budget:=s.Budget()
+ for _,mb:=range []int{192,256,320}{
+  budget.MemoryMB=mb;s.setBudget(budget)
+  for _,c:=range []struct{m Manifest;q Query;b int}{
+   {m,Query{Category:"common",Start:start,End:start+259200},4},
+   {legacy,Query{Category:"common",Start:start+1,End:start+172805,Filters:map[string]string{"channel_id":"1"}},8},
+  }{
+   // Compute reference at original budget; query the exact same snapshot
+   // with the stable profile and verify all fields in all five dimensions.
+   refBudget:=budget;refBudget.MemoryMB=400;s.setBudget(refBudget)
+   expected,e:=s.referenceRankBundle(ctx,c.m,c.q,200);if e!=nil{t.Fatal(e)}
+   s.setBudget(budget)
+   actual,e:=s.rankBundleBuckets(ctx,c.m,c.q,200,c.b);if e!=nil||!rankBundlesEqual(actual,expected){t.Fatalf("stable %d MB exact rank mismatch: %v",mb,e)}
+  }
+ }
 }
 func TestDailyLogPageMatchesReference(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
