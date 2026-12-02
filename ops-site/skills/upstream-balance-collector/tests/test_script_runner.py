@@ -55,6 +55,7 @@ class ScriptsTest(unittest.TestCase):
             ("sub2api",{"isValid":False,"balance":20},"USD"),
             ("sub2api",{"balance":True},"USD"),
             ("sub2api",{"balance":float("nan")},"USD"),
+            ("teamo",{"balance":{"value":"1e99999999","currency":"USD"}},"USD"),
         ]
         for site,obj,currency in cases:
             with self.subTest(site=site,obj=obj):
