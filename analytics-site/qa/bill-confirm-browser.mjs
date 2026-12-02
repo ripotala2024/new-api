@@ -113,3 +113,58 @@ test('确认生成账单时提交预览确认',async t=>{
  assert.equal(body.snapshot_id,'snap-fixture')
  assert.deepEqual(errors,[])
 })
+
+test('嵌入模式账单中心支持在线预览与下载并隐藏写操作',async t=>{
+ const page=await browser.newPage({viewport:{width:1280,height:900}})
+ t.after(()=>page.close())
+ const errors=[],capturedDownloads=[]
+ page.on('pageerror',error=>errors.push(error.message))
+ const now=Math.floor(Date.now()/1000)
+ const finished={id:'finished-fixture',state:'succeeded',preview_confirmed:true,scope:{token_id:3,token_name:'示例令牌',start_date:'2025-01-01',end_date:'2025-01-01'},artifacts:[{id:'excel',kind:'excel',name:'示例账单.xlsx',bytes:2048}]}
+ const amounts={rows:2,consume:500000,refund:0,net:500000}
+ const model={...amounts,name:'示例模型',group:'示例分组',prompt_tokens:1250000,completion_tokens:2300,cache_tokens:0,cache_creation_tokens:0}
+ const group={...amounts,name:'示例分组',models:[model]}
+ const token={...amounts,name:'示例令牌',user_id:2,token_id:3,groups:[group],models:[model]}
+ await page.route('**/api/analytics/v1/**',route=>route.fulfill({status:404,json:{error:'NOT_FOUND'}}))
+ await page.route('**/api/analytics/v1/embed/session',route=>{
+  const body=route.request().postDataJSON()
+  assert.equal(body.page,'bills')
+  assert.equal(body.frame,'frame-fixture')
+  assert.equal(body.skey,'ticket-fixture')
+  return route.fulfill({json:{role:'embed-readonly',page:'bills',session:'session-fixture'}})
+ })
+ await page.route('**/api/analytics/v1/me',route=>{
+  assert.equal(route.request().headers()['x-analytics-embed-session'],'session-fixture')
+  return route.fulfill({json:{role:'embed-readonly',mode:'mirror'}})
+ })
+ await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'mirror',redis_ok:true,snapshot:{snapshot_id:'snap-fixture',data_as_of:now}}}))
+ await page.route('**/api/analytics/v1/bills',route=>{
+  assert.equal(route.request().method(),'GET')
+  return route.fulfill({json:[finished]})
+ })
+ await page.route('**/api/analytics/v1/filter-options?*',route=>route.fulfill({json:{choices:[{value:'2',label:'示例用户 · ID 2'}],complete:true}}))
+ await page.route('**/api/analytics/v1/bills/preview',route=>route.fulfill({status:202,json:{id:'preview-fixture',state:'success'}}))
+ await page.route('**/api/analytics/v1/query-jobs/preview-fixture',route=>route.fulfill({json:{id:'preview-fixture',state:'success',result:{snapshot_id:'snap-fixture',scope_hash:'scope-fixture',incomplete:false,...amounts,currency:{Rate:6.9,QuotaPerUnit:500000},groups:[group],tokens:[token]}}}))
+ await page.route('**/api/analytics/v1/bills/finished-fixture/artifacts/excel',route=>{
+  const h=route.request().headers()
+  capturedDownloads.push({embed:h['x-analytics-embed'],frame:h['x-analytics-embed-frame'],session:h['x-analytics-embed-session'],cookie:h.cookie})
+  return route.fulfill({status:200,headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="示例账单.xlsx"'},body:'xlsx-fixture'})
+ })
+ await page.goto(origin+'/?embed=1&page=bills&frame=frame-fixture#skey=ticket-fixture')
+ await page.getByRole('heading',{name:'账单中心',exact:true}).waitFor()
+ assert.equal(await page.locator('aside').count(),0)
+ await page.getByRole('combobox',{name:'用户',exact:true}).fill('示例用户')
+ await page.getByRole('option',{name:'示例用户 · ID 2'}).click()
+ await page.getByRole('button',{name:'在线预览',exact:true}).click()
+ await page.getByRole('tab',{name:/按分组/}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'确认并生成账单',exact:true}).count(),0)
+ await page.getByText(/嵌入模式仅支持在线预览与结果核对/).waitFor()
+ await page.getByRole('button',{name:'查看 / 下载',exact:true}).click()
+ const modal=page.getByRole('dialog',{name:'账单详情'})
+ assert.equal(await modal.getByRole('button',{name:'作废账单',exact:true}).count(),0)
+ assert.equal(await modal.getByRole('button',{name:'删除账单',exact:true}).count(),0)
+ await modal.getByRole('button',{name:'下载 示例账单.xlsx',exact:true}).click()
+ await page.getByText('已开始下载 示例账单.xlsx').waitFor()
+ assert.deepEqual(capturedDownloads,[{embed:'1',frame:'frame-fixture',session:'session-fixture',cookie:undefined}])
+ assert.deepEqual(errors,[])
+})

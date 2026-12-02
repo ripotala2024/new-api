@@ -1,12 +1,18 @@
 package mirror
 
 import (
+ "context"
  "encoding/json"
  "net/http"
  "net/http/httptest"
+ "os"
+ "path/filepath"
  "strings"
  "testing"
+ "testing/fstest"
  "time"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
 func TestEmbedTicketAndReadOnlyRoutes(t *testing.T){
@@ -86,9 +92,13 @@ func TestEmbedOriginAndCredentialValidation(t *testing.T){
 // management-handler unit tests. Always prove the credentials pass /me so
 // a 401 cannot masquerade as a successful authorization fence.
 func newTestEmbedHeaders(t *testing.T,s *Server)http.Header{
+ return newTestEmbedHeadersForPage(t,s,"overview")
+}
+
+func newTestEmbedHeadersForPage(t *testing.T,s *Server,page string)http.Header{
  t.Helper()
  now:=time.Now()
- frame:=embedClaims{Page:"overview",Parent:"https://ops.example.test",Nonce:strings.Repeat("b",32),UserID:42,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
+ frame:=embedClaims{Page:page,Parent:"https://ops.example.test",Nonce:strings.Repeat("b",32),UserID:42,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
  session:=frame;session.Expires=now.Add(embedSessionTTL).Unix()
  f,e:=s.signEmbed("frame",frame);if e!=nil{t.Fatal(e)}
  value,e:=s.signEmbed("session",session);if e!=nil{t.Fatal(e)}
@@ -103,4 +113,134 @@ func newTestEmbedHeaders(t *testing.T,s *Server)http.Header{
  var me struct{Role string `json:"role"`}
  if w.Code!=http.StatusOK||json.Unmarshal(w.Body.Bytes(),&me)!=nil||me.Role!="embed-readonly"{t.Fatalf("test embed session must be authenticated: %d %s",w.Code,w.Body.String())}
  return h
+}
+
+func TestEmbedBillsReadOnlyPreviewAndDownload(t *testing.T){
+ root:=t.TempDir()
+ snapshotID:="mirror-20261203"
+ start:=time.Date(2026,12,1,0,0,0,0,tz).Unix()
+ manifest:=Manifest{
+  Manifest:snapshot.Manifest{ID:snapshotID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai"},
+  Sequence:1,DataAsOf:time.Now().Unix(),GeneratedAt:time.Now().Unix(),CoverageStart:start,Progress:map[string]Progress{},
+ }
+ store:=&Store{
+  Root:root,MemoryMB:128,budget:EngineBudget{MemoryMB:128,Threads:1,SpillMB:256},
+  active:manifest,versions:map[string]Manifest{snapshotID:manifest},verified:map[string]bool{snapshotID:true},gate:make(chan struct{},1),
+ }
+ billService,err:=NewAnalyticsBillService(store);if err!=nil{t.Fatal(err)}
+ defer func(){
+  ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+  if err:=billService.Close(ctx);err!=nil{t.Errorf("bill service close: %v",err)}
+ }()
+ s:=&Server{
+  opt:Options{Mode:"mirror",Currency:Currency{QuotaPerUnit:500000,Rate:6.9,Symbol:"¥"}},
+  rate:6.9,store:store,jobs:NewQueryJobs(),billService:billService,
+  queries:map[string]storedQuery{},mux:http.NewServeMux(),jobContext:context.Background(),
+ }
+ s.routes(fstest.MapFS{})
+
+ // 1. bills 页面票据签发前校验与 frame-ancestors CSP 放行
+ if !embedPage("bills"){t.Fatal("bills page rejected by embedPage")}
+ now:=time.Now()
+ billFrame:=embedClaims{Page:"bills",Parent:"https://ops.example.test",Nonce:strings.Repeat("d",32),UserID:42,Expires:now.Add(embedSessionTTL).Unix()}
+ frameRaw,err:=s.signEmbed("frame",billFrame);if err!=nil{t.Fatal(err)}
+ if got:=s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=bills&frame="+frameRaw,nil));got!=billFrame.Parent{
+  t.Fatalf("bills frame ancestor %q want %q",got,billFrame.Parent)
+ }
+ embedded:=newTestEmbedHeadersForPage(t,s,"bills")
+ adminCookie:=&http.Cookie{Name:"analytics_session",Value:s.session()}
+
+ // 2. 已完成账单可只读查看、查详情及下载成品（即使同时带管理员 Cookie 也不可写）
+ scope:=AnalyticsBillScope{SnapshotID:snapshotID,StartDate:"2026-12-01",EndDate:"2026-12-01",UserID:7,UserName:"客户甲",Currency:s.currency(),PreviewConfirmed:true}
+ job,_,err:=billService.CreateOrReuse(scope);if err!=nil{t.Fatal(err)}
+ relPath:=filepath.ToSlash(filepath.Join("exports","bills",job.ID,"bill.xlsx"))
+ absPath:=filepath.Join(root,filepath.FromSlash(relPath))
+ if err:=os.MkdirAll(filepath.Dir(absPath),0755);err!=nil{t.Fatal(err)}
+ payload:=[]byte("xlsx-fixture-bytes")
+ if err:=os.WriteFile(absPath,payload,0644);err!=nil{t.Fatal(err)}
+ if err:=billService.Jobs.Finish(job.ID,analyticsBillStateSucceeded,"done","",[]AnalyticsBillArtifact{
+  {ID:"excel",Kind:"excel",Name:"客户甲-账单.xlsx",Path:relPath,Bytes:int64(len(payload)),ExpiresAt:now.Add(time.Hour).Unix()},
+ });err!=nil{t.Fatal(err)}
+
+ do:=func(method,path,body string,withAction,withCookie bool)*httptest.ResponseRecorder{
+  var r *http.Request
+  if body!=""{r=httptest.NewRequest(method,apiPrefix+path,strings.NewReader(body))}else{r=httptest.NewRequest(method,apiPrefix+path,nil)}
+  r.Header=embedded.Clone()
+  if withAction{r.Header.Set("X-Analytics-Action","1")}
+  if withCookie{r.AddCookie(adminCookie)}
+  w:=httptest.NewRecorder();s.ServeHTTP(w,r);return w
+ }
+
+ if w:=do("GET","/bills","",false,false);w.Code!=200||!strings.Contains(w.Body.String(),job.ID){t.Fatalf("list bills failed: %d %s",w.Code,w.Body.String())}
+ if w:=do("GET","/bills/"+job.ID,"",false,false);w.Code!=200||!strings.Contains(w.Body.String(),job.ID){t.Fatalf("get bill failed: %d %s",w.Code,w.Body.String())}
+ if w:=do("GET","/bills/"+job.ID+"/artifacts/excel","",false,false);w.Code!=200||w.Body.String()!=string(payload)||!strings.Contains(w.Header().Get("Content-Disposition"),"attachment"){
+  t.Fatalf("download bill artifact failed: %d %q %v",w.Code,w.Body.String(),w.Header())
+ }
+
+ // 3. 账单写操作全部拒绝，即使携带管理员 Cookie 也不得提权
+ for _,tc:=range []struct{method,path,body string}{
+  {"POST","/bills",`{"snapshot_id":"`+snapshotID+`","start_date":"2026-12-01","end_date":"2026-12-01","user_id":7,"confirm":true,"preview_confirmed":true}`},
+  {"POST","/bills/"+job.ID+"/cancel","{}"},
+  {"POST","/bills/"+job.ID+"/void","{}"},
+  {"DELETE","/bills/"+job.ID,""},
+ }{
+  if w:=do(tc.method,tc.path,tc.body,true,true);w.Code!=403||!strings.Contains(w.Body.String(),"EMBED_READ_ONLY"){
+   t.Fatalf("mutation %s %s not blocked: %d %s",tc.method,tc.path,w.Code,w.Body.String())
+  }
+ }
+
+ // 4. 在线预览允许启动、轮询、释放 waiter，并支持无 waiter 读取已完成的复用预览任务
+ previewBody:=`{"snapshot_id":"`+snapshotID+`","start_date":"2026-12-01","end_date":"2026-12-01","user_id":7}`
+ if w:=do("POST","/bills/preview",previewBody,false,false);w.Code!=403||!strings.Contains(w.Body.String(),"ACTION_HEADER_REQUIRED"){
+  t.Fatalf("missing action header allowed: %d %s",w.Code,w.Body.String())
+ }
+ if w:=do("POST","/bills/preflight",`{"snapshot_id":"`+snapshotID+`","start_date":"2026-12-01","end_date":"2026-12-01"}`,true,false);w.Code!=400||!strings.Contains(w.Body.String(),"BILL_SUBJECT_REQUIRED"){
+  t.Fatalf("preflight blocked by auth instead of validation: %d %s",w.Code,w.Body.String())
+ }
+ w:=do("POST","/bills/preview",previewBody,true,false)
+ if w.Code!=202{t.Fatalf("startBillPreview failed: %d %s",w.Code,w.Body.String())}
+ var previewResp QueryJob
+ if err:=json.Unmarshal(w.Body.Bytes(),&previewResp);err!=nil{t.Fatal(err)}
+ if previewResp.WaiterID==""{t.Fatalf("expected waiter_id on new bill-preview job: %+v",previewResp)}
+ if w:=do("GET","/query-jobs/"+previewResp.ID+"?waiter_id="+previewResp.WaiterID,"",false,false);w.Code!=200{
+  t.Fatalf("poll bill-preview with waiter failed: %d %s",w.Code,w.Body.String())
+ }
+ // 构造一条已完成的可复用 bill-preview 任务，验证无 waiter_id 仍可读取结果
+ scopeHash,err:=analyticsBillScopeHash(AnalyticsBillScope{SnapshotID:snapshotID,StartDate:"2026-12-02",EndDate:"2026-12-02",UserID:8,Currency:s.currency()})
+ if err!=nil{t.Fatal(err)}
+ donePreview,err:=s.jobs.StartWaiting(context.Background(),"bill-preview:"+scopeHash,"bill-preview",snapshotID,time.Minute,func(context.Context)(json.RawMessage,error){
+  return json.RawMessage(`{"snapshot_id":"`+snapshotID+`","scope_hash":"`+scopeHash+`","rows":1}`),nil
+ })
+ if err!=nil{t.Fatal(err)}
+ for deadline:=time.Now().Add(time.Second);time.Now().Before(deadline);{
+  cur,ok:=s.jobs.Get(donePreview.ID,true)
+  if ok&&cur.State=="success"{break}
+  time.Sleep(5*time.Millisecond)
+ }
+ if w:=do("GET","/query-jobs/"+donePreview.ID,"",false,false);w.Code!=200||!strings.Contains(w.Body.String(),scopeHash){
+  t.Fatalf("reused completed bill-preview without waiter_id failed: %d %s",w.Code,w.Body.String())
+ }
+
+ // 5. 隔离运维后台任务：禁止列出全部任务或读取非交互查询类任务（即使携带 waiter_id）
+ adminJob,err:=s.jobs.Start(context.Background(),"rebuild:"+snapshotID,"rebuild",snapshotID,time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  <-ctx.Done();return nil,ctx.Err()
+ })
+ if err!=nil{t.Fatal(err)}
+ defer s.jobs.Cancel(adminJob.ID)
+ if w:=do("GET","/query-jobs","",false,false);w.Code!=403||!strings.Contains(w.Body.String(),"EMBED_READ_ONLY"){
+  t.Fatalf("list query jobs allowed: %d %s",w.Code,w.Body.String())
+ }
+ for _,suffix:=range []string{"","?waiter_id="+strings.Repeat("a",32)}{
+  if w:=do("GET","/query-jobs/"+adminJob.ID+suffix,"",false,false);w.Code!=403||!strings.Contains(w.Body.String(),"EMBED_READ_ONLY"){
+   t.Fatalf("admin query job %q exposed to embed: %d %s",suffix,w.Code,w.Body.String())
+  }
+ }
+ activeBillPreview,err:=s.jobs.StartWaiting(context.Background(),"bill-preview:active-check","bill-preview",snapshotID,time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  <-ctx.Done();return nil,ctx.Err()
+ })
+ if err!=nil{t.Fatal(err)}
+ defer s.jobs.Cancel(activeBillPreview.ID)
+ if w:=do("GET","/query-jobs/"+activeBillPreview.ID,"",false,false);w.Code!=403||!strings.Contains(w.Body.String(),"EMBED_READ_ONLY"){
+  t.Fatalf("active bill-preview without waiter_id allowed: %d %s",w.Code,w.Body.String())
+ }
 }

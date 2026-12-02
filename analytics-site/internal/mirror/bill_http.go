@@ -218,7 +218,7 @@ func (s *Server) deleteBill(w http.ResponseWriter, r *http.Request) {
 
 
 func(s *Server) startBillPreview(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"LOGIN_REQUIRED");return}
+ if !s.authenticated(r)&&!s.embeddedAuthenticated(r){fail(w,403,"LOGIN_REQUIRED");return}
  var body analyticsBillHTTPRequest
  if decode(w,r,&body)!=nil{fail(w,400,"INVALID_BILL");return}
  scope,m,e:=s.analyticsBillScope(body)

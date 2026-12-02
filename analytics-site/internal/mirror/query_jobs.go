@@ -340,7 +340,14 @@ func(s *Server) startQueryJob(w http.ResponseWriter,r *http.Request){
 }
 func(s *Server) listQueryJobs(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.jobs.List())}
 func(s *Server) getQueryJob(w http.ResponseWriter,r *http.Request){
- job,ok:=s.jobs.Poll(r.PathValue("job"),r.URL.Query().Get("waiter_id"));if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,200,job)
+ id:=r.PathValue("job")
+ waiter:=r.URL.Query().Get("waiter_id")
+ if embeddedRequested(r){
+  meta,ok:=s.jobs.Get(id,false)
+  if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return}
+  if !embeddedQueryJobOperation(meta.Operation)||(jobActive(meta.State)&&waiter==""){fail(w,403,"EMBED_READ_ONLY");return}
+ }
+ job,ok:=s.jobs.Poll(id,waiter);if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,200,job)
 }
 func(s *Server) releaseQueryWaiter(w http.ResponseWriter,r *http.Request){
  var body struct{WaiterID string `json:"waiter_id"`}

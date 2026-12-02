@@ -33,7 +33,7 @@ type embedClaims struct {
  UserID int64 `json:"uid"`
  Expires int64 `json:"exp"`
 }
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"}
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"}
 
 // Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
 // wildcards, whitespace, or CSP delimiters in frame-ancestors.
@@ -145,17 +145,26 @@ func(s *Server) embeddedAuthenticated(r *http.Request)bool{
  return ok&&sameEmbed(frame,session)&&session.Expires<=frame.Expires
 }
 
+func embeddedQueryJobOperation(op string)bool{
+ return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"||op=="bill-preview"
+}
+
 // Embedded sessions have read-only operational access, never independent
-// admin configuration/backup/sync permissions. Query handles are temporary.
+// admin configuration/backup/sync permissions or bill mutations. Query handles are temporary.
 func embeddedRouteAllowed(r *http.Request)bool{
  p:=r.URL.Path
+ parts:=strings.Split(strings.TrimPrefix(p,apiPrefix+"/"),"/")
  switch r.Method{
  case "GET":
-  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"{return true}
-  parts:=strings.Split(strings.TrimPrefix(p,apiPrefix+"/"),"/")
-  return strings.HasPrefix(p,apiPrefix+"/")&&((len(parts)==3&&parts[0]=="queries")||(len(parts)==2&&parts[0]=="query-jobs"&&r.URL.Query().Get("waiter_id")!=""))
+  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"||p==apiPrefix+"/bills"{return true}
+  if !strings.HasPrefix(p,apiPrefix+"/"){return false}
+  return (len(parts)==3&&parts[0]=="queries"&&parts[1]!=""&&parts[2]!="")||
+   (len(parts)==2&&parts[0]=="query-jobs"&&parts[1]!="")||
+   (len(parts)==2&&parts[0]=="bills"&&parts[1]!="")||
+   (len(parts)==4&&parts[0]=="bills"&&parts[1]!=""&&parts[2]=="artifacts"&&parts[3]!="")
  case "POST":
-  return p==apiPrefix+"/queries"||p==apiPrefix+"/query-jobs"||(strings.HasPrefix(p,apiPrefix+"/query-jobs/")&&strings.HasSuffix(p,"/release"))
+  if p==apiPrefix+"/queries"||p==apiPrefix+"/query-jobs"||p==apiPrefix+"/bills/preflight"||p==apiPrefix+"/bills/preview"{return true}
+  return strings.HasPrefix(p,apiPrefix+"/")&&len(parts)==3&&parts[0]=="query-jobs"&&parts[1]!=""&&parts[2]=="release"
  }
  return false
 }
