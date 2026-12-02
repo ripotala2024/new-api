@@ -295,7 +295,7 @@ func(s *Store) RankingBundle(ctx context.Context,m Manifest,q Query,limit int)(o
 }
 func(s *Store) rankBundleBuckets(ctx context.Context,m Manifest,q Query,limit,forced int)(out map[string]RankPage,err error){
  if limit<1||limit>200{return nil,errors.New("invalid ranking page")}
- out=map[string]RankPage{};err=s.Read(ctx,func(db *sql.DB)error{
+ out=map[string]RankPage{};err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   if e:=s.buildRankResults(ctx,db,m,q,dimensions,0,forced);e!=nil{return e}
   for i,dim:=range dimensions{reportQueryPhase(ctx,"ranking",i,len(dimensions));r,e:=rankResultPage(ctx,db,dim,limit,0);if e!=nil{return fmt.Errorf("ranking %s: %w",dim,e)};out[dim]=r}
   return nil
@@ -304,7 +304,7 @@ func(s *Store) rankBundleBuckets(ctx context.Context,m Manifest,q Query,limit,fo
 func(s *Store) RankingPage(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,tokenID int64)(RankPage,error){return s.RankingPageScoped(ctx,m,q,dim,limit,offset,rankScope{TokenID:tokenID})}
 func(s *Store) RankingPageScoped(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,scope rankScope)(out RankPage,err error){
  if _,ok:=groupKeys[dim];!ok||limit<1||limit>200||offset<0||offset>100000||scope.validate(dim)!=nil{return out,errors.New("invalid ranking page")}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   if e:=s.buildRankScopedResults(ctx,db,m,q,[]string{dim},scope,0);e!=nil{return e}
   out,err=rankResultPage(ctx,db,dim,limit,offset);return err
  });return out,err

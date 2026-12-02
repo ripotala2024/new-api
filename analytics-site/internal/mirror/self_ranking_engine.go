@@ -217,7 +217,7 @@ func readSelfRows(ctx context.Context,db *sql.DB,total int64,p selfRequest,full 
 // used instead; an oversized unlimited request fails explicitly.
 func(s *Store) selfRank(ctx context.Context,m Manifest,q Query,userID int64,sites []string,p selfRequest)(full *selfRankResult,page selfRankResult,err error){
  if p.Limit<0||p.Offset<0||p.Limit>200{return nil,page,errors.New("invalid rank page")}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   if e:=s.prepareSelfRank(ctx,db,m,q,userID,sites);e!=nil{return e}
   stmt,e:=selfMainSQL(p.Scope);if e!=nil{return e}
   if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE self_groups AS "+stmt);e!=nil{return e}

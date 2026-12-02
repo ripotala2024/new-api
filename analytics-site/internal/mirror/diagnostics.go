@@ -59,13 +59,14 @@ func(s *Store) startEngineJob(kind string)time.Time{
 
 func(s *Store) finishEngineJob(ctx context.Context,db *sql.DB,start time.Time,jobErr error){
  finished:=time.Now()
+ allowSample:=!s.stableResources()||memoryPressureLevel(resourceSample())<1
  s.engineMu.Lock()
  // At most one tiny metadata query every ten seconds on the existing
  // connection. A cancelled/failed operation must not trigger extra SQL.
- sample:=db!=nil&&jobErr==nil&&ctx.Err()==nil&&(s.engine.SampleAttemptAt==0||finished.Unix()-s.engine.SampleAttemptAt>=10)
+ sample:=allowSample&&db!=nil&&jobErr==nil&&ctx.Err()==nil&&(s.engine.SampleAttemptAt==0||finished.Unix()-s.engine.SampleAttemptAt>=10)
  if sample{s.engine.SampleAttemptAt=finished.Unix();s.engine.SampleOK=false}
  s.engineMu.Unlock()
- if sample&&(!s.stableResources()||memoryPressureLevel(resourceSample())<1){
+ if sample{
   sampleCtx,cancel:=context.WithTimeout(ctx,250*time.Millisecond)
   var version string
   var memory,spill int64

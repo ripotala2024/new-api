@@ -184,9 +184,10 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
  if slice>0{
   var cancel context.CancelFunc
   ctx,cancel=context.WithTimeout(ctx,slice);defer cancel()
-  // Preserve a recognizable timeout even if the DuckDB driver reports
-  // interruption instead of wrapping context.DeadlineExceeded.
-  defer func(){if err!=nil&&ctx.Err()!=nil{err=context.Cause(ctx)}}()
+  // Inspect the slice context, not the inner pressure context which is
+  // canceled during cleanup even after an unrelated query failure.
+  sliceCtx:=ctx
+  defer func(){if err!=nil&&err!=errResourcePressure&&sliceCtx.Err()!=nil{err=sliceCtx.Err()}}()
  }
  reportQueryPhase(ctx,"engine",0,0)
  b:=s.Budget()
