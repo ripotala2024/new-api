@@ -60,6 +60,7 @@ type goResourceMemory struct{
  HeapBytes *uint64 `json:"heap_bytes,omitempty"`
  ManagedBytes *uint64 `json:"managed_bytes,omitempty"`
  SoftLimitBytes *uint64 `json:"soft_limit_bytes,omitempty"`
+ GCPercent *uint64 `json:"gc_percent,omitempty"`
 }
 func goResourceSample()goResourceMemory{
  samples:=[]metrics.Sample{
@@ -67,6 +68,7 @@ func goResourceSample()goResourceMemory{
   {Name:"/memory/classes/total:bytes"},
   {Name:"/memory/classes/heap/released:bytes"},
   {Name:"/gc/gomemlimit:bytes"},
+  {Name:"/gc/gogc:percent"},
  }
  metrics.Read(samples)
  value:=func(i int)*uint64{
@@ -76,5 +78,5 @@ func goResourceSample()goResourceMemory{
  total,released:=value(1),value(2)
  var managed *uint64
  if total!=nil&&released!=nil&&*total>=*released{n:=*total-*released;managed=&n}
- return goResourceMemory{HeapBytes:value(0),ManagedBytes:managed,SoftLimitBytes:value(3)}
+ return goResourceMemory{HeapBytes:value(0),ManagedBytes:managed,SoftLimitBytes:value(3),GCPercent:value(4)}
 }

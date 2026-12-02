@@ -292,7 +292,6 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
   // Explicit maintenance requests retain their validated budgets but obey
   // the same pressure admission; ordinary sync takes the smaller cap.
   if len(options)==0{opt.Budget,err=strategyReadBudget(strategy,opt.Budget,sample);if err!=nil{return s.Current(),err}}
-  if s.stableResources(){opt.Budget.Threads=1}
  }
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)

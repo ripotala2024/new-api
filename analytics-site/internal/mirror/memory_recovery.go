@@ -138,3 +138,14 @@ func(s *Store) tryIdleRecovery(sample ResourceSample){
  default:
  }
 }
+
+// Report the next ordinary read's pressure-adjusted budget, not a promise
+// that this much RSS is available or that a queued query has been admitted.
+func(s *Store) memoryRecoveryStatus()any{
+ if s.recovery==nil{return nil}
+ view:=s.recovery.view().(map[string]any)
+ budget,e:=strategyReadBudget(s.recovery.strategy,s.Budget(),resourceSample())
+ view["admission_blocked"]=e!=nil
+ if e==nil{view["next_admin_read_budget"]=budget}
+ return view
+}
