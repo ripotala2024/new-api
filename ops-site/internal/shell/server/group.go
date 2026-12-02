@@ -89,7 +89,7 @@ func authzExempt(id string) bool { return authzExemptIDs[id] }
 // 侧栏展示名称在 groupTitle 中统一为新的四组信息架构；保留旧的内部 key，
 // 这样旧路由、权限矩阵和迁移期测试仍能按 feature id 工作。
 var groupOrderMap = map[string]int{
-	groupChannel: 1, groupMonitor: 2, groupOperate: 3, groupEntry: 4, groupOps: 5, groupTest: 6, groupOther: 7,
+	groupChannel: 1, groupMonitor: 2, groupTest: 3, groupOps: 4, groupOperate: 5, groupEntry: 6, groupOther: 7,
 }
 
 // groupOf 返回 feature 的分组键，未登记的落「其他」。
