@@ -20,6 +20,12 @@ var errRankScratch=errors.New("ranking scratch disk budget exceeded")
 var errRankCommit=errors.New("ranking partial commit failed")
 type RankWorkMetrics struct{
  InputEstimate int64 `json:"input_estimate"`
+ MemoryMB int `json:"memory_mb"`
+ TargetRows int64 `json:"target_rows"`
+ CoarseBuckets int `json:"coarse_buckets"`
+ Profile string `json:"profile"`
+ FailureStage string `json:"failure_stage,omitempty"`
+ FailureCode string `json:"failure_code,omitempty"`
  Buckets int `json:"buckets"`
  Completed int `json:"completed"`
  SplitRetries int `json:"split_retries"`
@@ -40,6 +46,9 @@ type rankInputChunk struct{sql string;rows int64;fingerprint string}
 // or missing day is deduplicated by bounded source-identity shards before
 // request bucketing (request IDs can change on corrections).
 func(s *Store) rankChunks(m Manifest,q Query)(chunks []rankInputChunk,estimate int64){
+ return s.rankChunksProfile(m,q,256,rankStageChunkRows,32768)
+}
+func(s *Store) rankChunksProfile(m Manifest,q Query,maxFiles int,chunkRows,edgeRows int64)(chunks []rankInputChunk,estimate int64){
  facts:=map[string]int64{};states:=map[string][]rankInputChunk{}
  for _,f:=range m.Files{
   k,d,ok:=pathKindDay(f.Path);if !ok||d<day(q.Start)||d>day(q.End-1){continue}
@@ -53,12 +62,12 @@ func(s *Store) rankChunks(m Manifest,q Query)(chunks []rankInputChunk,estimate i
   left,right:=dt.Unix(),dt.Unix()+86400
   if q.Start<=left&&q.End>=right&&hasCurrentDerivedDay(m,"rank-state",d){
    sort.Slice(states[d],func(i,j int)bool{return states[d][i].sql<states[d][j].sql})
-   for _,p:=range states[d]{if len(paths)>=256||count+p.rows>rankStageChunkRows{flush()};paths=append(paths,p.sql);fingerprints=append(fingerprints,p.fingerprint);count+=p.rows}
+   for _,p:=range states[d]{if len(paths)>=maxFiles||count+p.rows>chunkRows{flush()};paths=append(paths,p.sql);fingerprints=append(fingerprints,p.fingerprint);count+=p.rows}
    flush() // isolate each historical day for precise invalidation
    continue
   }
   if left<q.Start{left=q.Start};if right>q.End{right=q.End}
-  parts:=segmentCount(facts[d],32768)
+  parts:=segmentCount(facts[d],edgeRows)
   for b:=0;b<parts;b++{
    base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection+",detail")
    chunks=append(chunks,rankInputChunk{sql:"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right),false)+")",rows:facts[d]/int64(parts)+1})
@@ -118,23 +127,27 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
  p,e:=plan(commonFilters(q,false));if e!=nil{return e}
  // Filter literal is derived only from trusted logcontract SQL/typed args.
  pred,e:=bindOverviewPredicate(p.Predicate,p.Args);if e!=nil{return e}
- chunks,estimate:=s.rankChunks(m,q)
- targetRows:=rankTargetRows
- if s.resourceManaged{
-  s.engineMu.Lock();budget:=s.engine.ActiveBudget.MemoryMB;s.engineMu.Unlock()
-  if budget>0&&budget<400{targetRows=max(int64(50000),rankTargetRows*int64(budget)/400)}
- }
+ low,memory,targetRows,coarseLimit,maxFiles,chunkRows,edgeRows:=s.lowMemoryRankProfile(ctx)
+ chunks,estimate:=s.rankChunksProfile(m,q,maxFiles,chunkRows,edgeRows)
  buckets:=segmentCount(estimate,targetRows)
+ // Avoid a huge UNION of boundary shards in a constrained engine.
+ if low&&len(chunks)>1&&buckets==1{buckets=2}
  if forceBuckets>0{if forceBuckets>maxValidationSegments||forceBuckets&(forceBuckets-1)!=0{return errors.New("invalid bucket count")};buckets=forceBuckets}
- metrics:=&RankWorkMetrics{InputEstimate:estimate,Buckets:buckets}
- defer func(){s.engineMu.Lock();value:=*metrics;s.engine.LastRank=&value;s.engineMu.Unlock()}()
+ profile:="shared";if low{profile="stable";if rankOptions(ctx).serial{profile="stable_serial"}}
+ metrics:=&RankWorkMetrics{InputEstimate:estimate,Buckets:buckets,MemoryMB:memory,TargetRows:targetRows,Profile:profile}
+ failureStage:="prepare"
+ defer func(){
+  if err!=nil{metrics.FailureStage=failureStage;metrics.FailureCode=queryError(err)}
+  s.engineMu.Lock();value:=*metrics;s.engine.LastRank=&value;s.engineMu.Unlock()
+ }()
  start:=time.Now()
  // Stage only large queries. Eight coarse partitions avoid high per-bucket
  // writer memory and repeated scans of the entire historical inventory.
- coarse:=buckets;if coarse>rankCoarseBuckets{coarse=rankCoarseBuckets}
+ coarse:=min(buckets,coarseLimit);metrics.CoarseBuckets=coarse
  var paths,historyPaths,edgePaths [][]string
  var prefixCache *rankPrefixCache
  if buckets>1{
+  failureStage="rank_partition"
   reportQueryPhase(ctx,"rank_partition",0,len(chunks))
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   total:=int64(totalMB)*1000000
@@ -143,7 +156,10 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   }
   // Reserve bounded space for prefix aggregate cache from the same
   // spill/staging allowance. Eligibility requires stable complete history.
-  prefixKey:=rankDeltaPrefixKey(m,q,chunks,dims,scope,buckets)
+  prefixKey:=""
+  // Delta uses old/new candidates simultaneously and trades memory for
+  // speed; use the exact ordinary bucket path for the stable strategy.
+  if !low{prefixKey=rankDeltaPrefixKey(m,q,chunks,dims,scope,buckets)}
   prefixBudget:=int64(0)
   if prefixKey!=""&&total>=512000000{prefixBudget=min(int64(256*1024*1024),total/8)}
   if prefixBudget==0||s.rankPrefix==nil||s.rankPrefix.key!=prefixKey||s.rankPrefix.bytes>prefixBudget{
@@ -160,7 +176,9 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   scratchLimit:=total*2/3;stageEngineMB:=totalMB-int(scratchLimit/1000000)
   metrics.ScratchLimitBytes=scratchLimit;metrics.SpillLimitMB=stageEngineMB
   if _,e=db.ExecContext(ctx,fmt.Sprintf("SET max_temp_directory_size='%dMB'",stageEngineMB));e!=nil{return e}
-  for _,sql:=range []string{"SET partitioned_write_max_open_files=8","SET partitioned_write_flush_threshold=8192"}{if _,e=db.ExecContext(ctx,sql);e!=nil{return e}}
+  rowGroup,flushRows,openFiles:=16384,8192,8
+  if low{rowGroup,flushRows,openFiles=4096,4096,coarse}
+  for _,sql:=range []string{fmt.Sprintf("SET partitioned_write_max_open_files=%d",openFiles),fmt.Sprintf("SET partitioned_write_flush_threshold=%d",flushRows)}{if _,e=db.ExecContext(ctx,sql);e!=nil{return e}}
   scratchRoot:=filepath.Join(s.workRoot(),"rank-work")
   if e=os.MkdirAll(scratchRoot,0700);e!=nil{return e}
   dir,e:=os.MkdirTemp(scratchRoot,"query-");if e!=nil{return e}
@@ -199,7 +217,7 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
     // on any SQL, validation, resource or cancellation failure.
     defer func(root string,k string){if entry,ok:=s.rankStage[k];!ok||entry.root!=root{_ = os.RemoveAll(root)}}(cacheDir,key)
    }
-   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE 16384)",adminRankColumns,coarse,c.sql,quote(chunkDir))
+   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE %d)",adminRankColumns,coarse,c.sql,quote(chunkDir),rowGroup)
    if _,e=db.ExecContext(ctx,stmt);e!=nil{return fmt.Errorf("rank partition chunk %d: %w",i,e)}
    entry,e:=readRankStage(cacheDir,chunkDir,coarse);if e!=nil{return e}
    if c.fingerprint!=""&&c.rows>0&&entry.bytes==0{return errors.New("rank stage produced no files for nonempty state")}
@@ -218,6 +236,7 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
  }
  metrics.StageMS=time.Since(start).Milliseconds()
  aggregateStart:=time.Now();defer func(){metrics.AggregateMS=time.Since(aggregateStart).Milliseconds()}()
+ failureStage="rank_buckets"
  // Initialize compact per-dimension accumulators from an empty typed state.
  empty:="SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")"
  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE rank_base AS SELECT *,FALSE AS rank_match FROM ("+empty+")");e!=nil{return e}
@@ -248,13 +267,23 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
    sql:="CREATE TEMP TABLE rank_base AS SELECT "+adminRankColumns+",("+pred+") AS rank_match FROM (SELECT *,"+strconv.FormatInt(q.Start,10)+" AS created_at,2 AS type FROM ("+input+") WHERE "+bucketPredicate("request_key",n,b)+")"
    if _,e:=db.ExecContext(ctx,sql);e!=nil{return fmt.Errorf("bucket %d/%d input: %w",b,n,e)}
    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,coalesce(sum(local_errors) FILTER(WHERE rank_match),0) AS error_attempts FROM rank_base GROUP BY request_key HAVING bool_or(rank_match)");e!=nil{return fmt.Errorf("bucket %d/%d request state: %w",b,n,e)}
-   for _,dim:=range dims{
-    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_candidate_"+strings.ReplaceAll(dim,"-","_")+" AS "+rankBucketScopedSQL(dim,scope));e!=nil{return fmt.Errorf("bucket %d/%d %s: %w",b,n,dim,e)}
+   // Stable mode avoids holding five extra candidate tables at once.
+   // All dimensions still commit atomically, so splitting a failed bucket
+   // cannot double count a previously calculated dimension.
+   if !low{
+    for _,dim:=range dims{
+     if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_candidate_"+strings.ReplaceAll(dim,"-","_")+" AS "+rankBucketScopedSQL(dim,scope));e!=nil{return fmt.Errorf("bucket %d/%d %s: %w",b,n,dim,e)}
+    }
    }
-   // Only commit a bucket after every requested dimension succeeds. Retry
-   // cannot double count a dimension completed before another failed.
    tx,e:=db.BeginTx(ctx,nil);if e!=nil{return e}
-   for _,dim:=range dims{if _,e=tx.ExecContext(ctx,"INSERT INTO "+rankPartial(dim)+" SELECT * FROM rank_candidate_"+strings.ReplaceAll(dim,"-","_"));e!=nil{_ = tx.Rollback();return e}}
+   for _,dim:=range dims{
+    input:="SELECT * FROM rank_candidate_"+strings.ReplaceAll(dim,"-","_")
+    if low{input=rankBucketScopedSQL(dim,scope)}
+    if _,e=tx.ExecContext(ctx,"INSERT INTO "+rankPartial(dim)+" "+input);e!=nil{
+     if rollback:=tx.Rollback();rollback!=nil&&!errors.Is(rollback,sql.ErrTxDone){return fmt.Errorf("%w: bucket rollback failed",errRankCommit)}
+     return fmt.Errorf("bucket %d/%d %s: %w",b,n,dim,e)
+    }
+   }
    if e=tx.Commit();e!=nil{return fmt.Errorf("%w: %v",errRankCommit,e)}
    return nil
   }
@@ -295,17 +324,28 @@ func(s *Store) RankingBundle(ctx context.Context,m Manifest,q Query,limit int)(o
 }
 func(s *Store) rankBundleBuckets(ctx context.Context,m Manifest,q Query,limit,forced int)(out map[string]RankPage,err error){
  if limit<1||limit>200{return nil,errors.New("invalid ranking page")}
- out=map[string]RankPage{};err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
-  if e:=s.buildRankResults(ctx,db,m,q,dimensions,0,forced);e!=nil{return e}
-  for i,dim:=range dimensions{reportQueryPhase(ctx,"ranking",i,len(dimensions));r,e:=rankResultPage(ctx,db,dim,limit,0);if e!=nil{return fmt.Errorf("ranking %s: %w",dim,e)};out[dim]=r}
-  return nil
- });return out,err
+ return rankBundleFallback(ctx,s.stableResources(),func(ctx context.Context,dims []string,serial bool)(map[string]RankPage,error){
+  result:=map[string]RankPage{}
+  e:=s.readRanking(ctx,serial,func(ctx context.Context,db *sql.DB)error{
+   if e:=s.buildRankResults(ctx,db,m,q,dims,0,forced);e!=nil{return e}
+   for i,dim:=range dims{reportQueryPhase(ctx,"ranking",i,len(dims));r,e:=rankResultPage(ctx,db,dim,limit,0);if e!=nil{return fmt.Errorf("ranking %s: %w",dim,e)};result[dim]=r}
+   return nil
+  })
+  if e!=nil{return nil,e}
+  return result,nil
+ })
 }
 func(s *Store) RankingPage(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,tokenID int64)(RankPage,error){return s.RankingPageScoped(ctx,m,q,dim,limit,offset,rankScope{TokenID:tokenID})}
 func(s *Store) RankingPageScoped(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,scope rankScope)(out RankPage,err error){
  if _,ok:=groupKeys[dim];!ok||limit<1||limit>200||offset<0||offset>100000||scope.validate(dim)!=nil{return out,errors.New("invalid ranking page")}
- err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
-  if e:=s.buildRankScopedResults(ctx,db,m,q,[]string{dim},scope,0);e!=nil{return e}
-  out,err=rankResultPage(ctx,db,dim,limit,offset);return err
- });return out,err
+ run:=func(serial bool)error{
+  return s.readRanking(ctx,serial,func(ctx context.Context,db *sql.DB)error{
+   if e:=s.buildRankScopedResults(ctx,db,m,q,[]string{dim},scope,0);e!=nil{return e}
+   var e error;out,e=rankResultPage(ctx,db,dim,limit,offset);return e
+  })
+ }
+ err=run(false)
+ if shouldRetryRank(ctx,s.stableResources(),err){out=RankPage{};err=run(true)}
+ if err!=nil{return RankPage{},err}
+ return out,nil
 }
