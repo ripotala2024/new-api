@@ -1,13 +1,19 @@
 # 运管站嵌入会话：复用运营站点管理员 SK
 
-新版分析站在 HTTPS 镜像模式中默认提供嵌入认证入口，无独立开关、共享签名密钥或固定父站 Origin。旧 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN 及旧锁列表、加密历史仅为兼容读取，不再参与认证。旧票据失效，升级两站后重新打开运营页。
+新版分析站在真实 PG 镜像模式中默认提供嵌入认证入口，无独立开关、共享签名密钥或固定父站 Origin。旧 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN 及旧锁列表、加密历史仅为兼容读取，不再参与认证。旧票据失效，升级两站后重新打开运营页。
 
 ## 认证链路
 
-运管站超级管理员登录后，按已登记运营站点选择对应分析站 HTTPS 地址；服务端使用该站既有管理 Access Token（SK）和 UID 调用分析站 /api/analytics/v1/embed/ticket。分析站以自己的固定只读 PG 来源、参数化 SELECT EXISTS 核验 users.id、access_token、status、role(10/100)、deleted_at 和 username。普通令牌、禁用/删除用户、非管理员和其他站点凭据均拒绝。仅用于原本具有全站日志/排行读取权限的管理身份，不支持站点受限的运管站用户。不会 SELECT 或返回 SK，不存入分析快照、不发给浏览器；需确保 HTTPS 反代不记录 Authorization 头，PG 不记录绑定参数。源端不可用或无相应字段权限则拒绝。不同站点若人为复用同一 SK/UID，须由管理员确保站点对应关系。
+运管站超级管理员登录后，按已登记运营站点选择对应分析站访问地址（生产 HTTPS；本地回环 HTTP）；服务端使用该站既有管理 Access Token（SK）和 UID 调用分析站 /api/analytics/v1/embed/ticket。分析站以自己的固定只读 PG 来源、参数化 SELECT EXISTS 核验 users.id、access_token、status、role(10/100)、deleted_at 和 username。普通令牌、禁用/删除用户、非管理员和其他站点凭据均拒绝。仅用于原本具有全站日志/排行读取权限的管理身份，不支持站点受限的运管站用户。不会 SELECT 或返回 SK，不存入分析快照、不发给浏览器；需确保 HTTPS 反代不记录 Authorization 头，PG 不记录绑定参数。源端不可用或无相应字段权限则拒绝。不同站点若人为复用同一 SK/UID，须由管理员确保站点对应关系。
 
-分析站随机进程签名密钥分别签发 frame grant（仅决定允许的父页面）、90秒一次性 ticket、30分钟只读 session。frame 通过 URL query 绑定精确 HTTPS 父 Origin 与页面，ticket 仅在 fragment；Redis SET NX 防重放，交换后仅在 iframe JS 内存持有 session，不依赖第三方 Cookie。嵌入请求显式传递 frame/session 头，不可借已有独立管理员 Cookie 提权。普通页面仍 frame-ancestors none，签发失败不开放 iframe。页面完整重载、进程重启或会话到期需从运管站重新打开；SK 撤销在下一次签发时生效，已有只读会话最长30分钟。独立管理员登录不变。演示或非安全 HTTP 模式不签发嵌入会话。
+分析站随机进程签名密钥分别签发 frame grant（仅决定允许的父页面）、90秒一次性 ticket、30分钟只读 session。frame 通过 URL query 绑定精确父 Origin 与页面（HTTPS 或本地回环 HTTP），ticket 仅在 fragment；Redis SET NX 防重放，交换后仅在 iframe JS 内存持有 session，不依赖第三方 Cookie。嵌入请求显式传递 frame/session 头，不可借已有独立管理员 Cookie 提权。普通页面仍 frame-ancestors none，签发失败不开放 iframe。页面完整重载、进程重启或会话到期需从运管站重新打开；SK 撤销在下一次签发时生效，已有只读会话最长30分钟。独立管理员登录不变。演示模式不签发嵌入会话。ANALYTICS_INSECURE_HTTP 仅控制独立登录 Cookie，不再作为嵌入认证门禁；签发/交换/使用仍须满足原有身份、签名、过期及防重放规则。
 
 ## 运维
 
-只需在运管站配置运营站点与分析站的 HTTPS 地址绑定；无需为嵌入生成、保存或同步任何新密钥，不需改分析站 K3s 锁。分析站设置中的鉴权与集成只显示状态和 PG/Redis 检查结果。真正跨站换票时间为诊断证据，不等同于已验证实际浏览器渲染。原账单中心权限由并行菜单改造单独验收，本方案不扩大账单写入或制品下载权限。
+只需在运管站配置运营站点与分析站的访问地址绑定；无需为嵌入生成、保存或同步任何新密钥，不需改分析站 K3s 锁。分析站设置中的鉴权与集成只显示状态和 PG/Redis 检查结果。真正跨站换票时间为诊断证据，不等同于已验证实际浏览器渲染。原账单中心权限由并行菜单改造单独验收，本方案不扩大账单写入或制品下载权限。
+
+## TLS 终止与本地开发
+
+生产允许 WAF / Nginx 对外提供 HTTPS、内部回源 HTTP。运管站使用原始请求 Host 及 TLS / X-Forwarded-Proto=https 推导对外 Origin；公网域名在未透传协议时保持 HTTPS 默认。本地 localhost、127.0.0.0/8、::1 的直接 HTTP 请求保留真实协议和端口，不再伪装为 HTTPS。配置表单仍核对完整 Origin（包括端口和协议）。反向代理应保留浏览器访问的 Host，覆盖而非追加客户端传来的 X-Forwarded-Proto，不允许公网直接访问明文后端。
+
+允许本地 HTTP 运管站嵌入远端 HTTPS 分析站，也允许本地开发时回环 HTTP 分析站；仅当父站也是回环地址时允许后者，localhost 回源固定至回环 IP，防止把长期管理员 SK 发送到非回环明文目的地。其他 HTTP 地址、路径、账号密码、通配符和开放重定向仍拒绝。不需要新增环境变量，不需要本地 HTTPS 反代。WAF 层仍应禁止记录认证头并限制直接回源访问。

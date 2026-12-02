@@ -73,6 +73,8 @@ jobs:
             -e ANALYTICS_ADMIN_PASSWORD -e ANALYTICS_INSECURE_HTTP=0 -e ANALYTICS_INITIAL_DAYS=7 -e ANALYTICS_START_PAUSED=1 \
             -e ANALYTICS_LISTEN=127.0.0.1:3005 analytics-site:mirror-test serve
           python3 analytics-site/qa/embed-e2e.py
+          # Existing mirror on :3004 has ANALYTICS_INSECURE_HTTP=1.
+          ANALYTICS_EMBED_E2E_BASE=http://127.0.0.1:3004 python3 analytics-site/qa/embed-e2e.py
       - name: Verify offline bootstrap, guarded rebind and online catch-up
         env:
           ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable

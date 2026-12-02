@@ -34,7 +34,7 @@ func checkEmbedReplay(ctx context.Context,set func(context.Context,string)(bool,
  return nil
 }
 func testEmbedConfig(ctx context.Context,o Options)error{
- if o.Mode!="mirror"||o.InsecureHTTP{return errors.New("EMBED_SECURE_MIRROR_REQUIRED")}
+ if o.Mode!="mirror"{return errors.New("EMBED_MIRROR_REQUIRED")}
  // Exercise the fixed source schema and SELECT authorization without
  // reading any real user credential. The impossible ID cannot authorize.
  ok,e:=o.Source.embedAdmin(ctx,-1,"")

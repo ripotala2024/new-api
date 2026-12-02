@@ -65,3 +65,57 @@ func TestAnalyticsEmbedNeverFollowsCredentialRedirect(t *testing.T){
  })}
  if _,e:=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","https://ops.example.test","overview",st);e==nil||calls!=1{t.Fatal("redirect should fail closed",e,calls)}
 }
+
+func TestAnalyticsRequestOriginForWAFAndLocalDevelopment(t *testing.T){
+ for _,tc:=range []struct{url,forwarded,want string}{
+  {"http://localhost:3002/analytics/embed","","http://localhost:3002"},
+  {"http://127.0.0.1:3002/analytics/embed","","http://127.0.0.1:3002"},
+  {"http://[::1]:3002/analytics/embed","","http://[::1]:3002"},
+  {"http://localhost:3002/analytics/embed","https","https://localhost:3002"},
+  {"https://localhost:3002/analytics/embed","","https://localhost:3002"},
+  {"http://ops.example.test/analytics/embed","https","https://ops.example.test"},
+  {"http://ops.example.test/analytics/embed","","https://ops.example.test"},
+  {"http://ops.example.test/analytics/embed","http","https://ops.example.test"},
+ }{
+  r:=httptest.NewRequest("GET",tc.url,nil);r.Header.Set("X-Forwarded-Proto",tc.forwarded)
+  got,ok:=analyticsRequestOrigin(r);if !ok||got!=tc.want{t.Fatalf("origin for %q via %q: got %q want %q",tc.url,tc.forwarded,got,tc.want)}
+ }
+ for _,tc:=range []struct{target,parent string;want bool}{
+  {"https://analytics.example.test","http://localhost:3002",true},
+  {"https://analytics.example.test","https://ops.example.test",true},
+  {"http://localhost:3004","http://localhost:3002",true},
+  {"http://127.0.0.1:3004","http://localhost:3002",true},
+  {"http://localhost:3004","https://ops.example.test",false},
+  {"http://evil.example.test","http://localhost:3002",false},
+  {"http://192.168.1.2:3004","http://localhost:3002",false},
+  {"http://localhost.evil.example:3004","http://localhost:3002",false},
+ }{
+  if got:=analyticsTargetAllowed(tc.target,tc.parent);got!=tc.want{t.Fatalf("target policy %q %q got %v",tc.target,tc.parent,got)}
+ }
+}
+
+func TestAnalyticsLocalHTTPBindingCSRFAndTicketParent(t *testing.T){
+ db,e:=sql.Open("sqlite",":memory:");if e!=nil{t.Fatal(e)};defer db.Close();db.SetMaxOpenConns(1)
+ st:=station.Station{ID:"a",Name:"fixture",BaseURL:"https://newapi.example.test",UID:42,SK:"fixture-admin-access-token"}
+ s:=newTestServer(nil);s.opts.Deps.Stations=station.New([]station.Station{st},"a");s.opts.Deps.LocalDB=func(string)*sql.DB{return db}
+ form:="station=a&page=overview&source=https%3A%2F%2Fnewapi.example.test&uid=42&analytics_url=https%3A%2F%2Fanalytics.example.test&confirm=1"
+ run:=func(origin string)*httptest.ResponseRecorder{
+  r:=httptest.NewRequest("POST","http://localhost:3002/analytics/embed/config",strings.NewReader(form))
+  r.Header.Set("Origin",origin);r.Header.Set("Content-Type","application/x-www-form-urlencoded")
+  r.AddCookie(&http.Cookie{Name:auth.CookieName,Value:s.opts.Auth.Sign("ops",time.Now().Add(time.Hour))})
+  w:=httptest.NewRecorder();s.Handler().ServeHTTP(w,r);return w
+ }
+ if w:=run("http://localhost:3003");w.Code!=403{t.Fatal("wrong port accepted",w.Code)}
+ if w:=run("https://localhost:3002");w.Code!=403{t.Fatal("wrong scheme accepted",w.Code)}
+ if w:=run("http://localhost:3002");w.Code!=303{t.Fatal("local binding failed",w.Code,w.Body.String())}
+ calls:=0
+ client:=&http.Client{Transport:analyticsRoundTrip(func(r *http.Request)(*http.Response,error){
+  calls++
+  b,_:=io.ReadAll(r.Body)
+  if !strings.Contains(string(b),"\"parent_origin\":\"http://localhost:3002\""){t.Fatal("incorrect local parent origin",string(b))}
+  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"frame":"frameabcdefgh.signature","ticket":"ticketabcdefgh.signature"}`)),Header:make(http.Header)},nil
+ })}
+ if _,e=requestAnalyticsTicket(context.Background(),client,"https://analytics.example.test","http://localhost:3002","overview",st);e!=nil||calls!=1{t.Fatal("local to production ticket failed",e,calls)}
+ if _,e=requestAnalyticsTicket(context.Background(),client,"http://localhost:3004","http://localhost:3002","overview",st);e!=nil||calls!=2{t.Fatal("local to local ticket failed",e,calls)}
+ if _,e=requestAnalyticsTicket(context.Background(),client,"http://localhost:3004","https://ops.example.test","overview",st);e==nil||calls!=2{t.Fatal("remote parent reached loopback HTTP target",e,calls)}
+}

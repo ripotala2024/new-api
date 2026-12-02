@@ -133,7 +133,7 @@ test('设置中心使用说明默认折叠，展开后可见',async t=>{
 
 test('默认管理员 SK 嵌入只展示诊断，不再要求密钥及部署解锁',async t=>{
  const {page,errors}=await openPortal(t,false)
- const config={...legacyConfig,encrypted:false,fields:[],embed:{available:true,secure_cookies:true,authentication:'source-admin-sk'}}
+ const config={...legacyConfig,encrypted:false,fields:[],embed:{available:true,secure_cookies:false,authentication:'source-admin-sk'}}
  await page.route('**/api/analytics/v1/admin/config',route=>route.fulfill({json:config}))
  let checked
  await page.route('**/api/analytics/v1/admin/config/test',route=>{checked=route.request().postDataJSON();return route.fulfill({json:{ok:true,scope:'embed-source-replay'}})})

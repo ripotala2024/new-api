@@ -52,9 +52,33 @@ func TestEmbedOriginAndCredentialValidation(t *testing.T){
  if v,ok:=embedOrigin("https://OPS.Example:443/");!ok||v!="https://ops.example"{t.Fatal(v,ok)}
  if _,_,ok:=validEmbedCredential("Bearer "+strings.Repeat("a",32),"42");!ok{t.Fatal("valid credential syntax rejected")}
  if _,_,ok:=validEmbedCredential("Bearer "+strings.Repeat("a",32),"0");ok{t.Fatal("missing identity accepted")}
- s:=&Server{opt:Options{Mode:"mirror",InsecureHTTP:true}}
+ for _,tc:=range []struct{raw,want string}{
+  {"http://localhost:3002","http://localhost:3002"},
+  {"http://127.0.0.1:80","http://127.0.0.1"},
+  {"http://[::1]:3002","http://[::1]:3002"},
+  {"https://localhost:3002","https://localhost:3002"},
+ }{
+  if v,ok:=embedOrigin(tc.raw);!ok||v!=tc.want{t.Fatalf("origin %q got %q %v",tc.raw,v,ok)}
+ }
+ for _,raw:=range []string{"http://localhost.evil.example","http://192.168.1.10","http://0.0.0.0","http://localhost:3002/path","http://localhost@evil.example"}{
+  if _,ok:=embedOrigin(raw);ok{t.Fatalf("unsafe HTTP origin accepted: %q",raw)}
+ }
+ for _,insecure:=range []bool{false,true}{
+  s:=&Server{opt:Options{Mode:"mirror",InsecureHTTP:insecure}}
+  if !s.embedAvailable(){t.Fatal("standalone cookie policy disabled embedding")}
+  r:=httptest.NewRequest("POST",apiPrefix+"/embed/ticket",nil);r.Header.Set("X-Analytics-Action","1")
+  w:=httptest.NewRecorder();s.issueEmbed(w,r)
+  if w.Code!=401||!strings.Contains(w.Body.String(),"EMBED_ADMIN_REQUIRED"){t.Fatal("missing admin credential not rejected",w.Code,w.Body.String())}
+  frame:=embedClaims{Page:"overview",Parent:"http://localhost:3002",Nonce:strings.Repeat("c",32),UserID:42,Expires:time.Now().Add(time.Minute).Unix()}
+  f,e:=s.signEmbed("frame",frame);if e!=nil{t.Fatal(e)}
+  session,e:=s.signEmbed("session",frame);if e!=nil{t.Fatal(e)}
+  r=httptest.NewRequest("GET",apiPrefix+"/me",nil);r.Header.Set(embedFrameHeader,f);r.Header.Set(embedSessionHeader,session)
+  if !s.embeddedAuthenticated(r){t.Fatal("loopback frame auth failed")}
+  if got:=s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=overview&frame="+f,nil));got!=frame.Parent{t.Fatal("loopback parent CSP mismatch",got)}
+ }
+ s:=&Server{opt:Options{Mode:"demo",InsecureHTTP:true}}
  w:=httptest.NewRecorder();s.issueEmbed(w,httptest.NewRequest("POST",apiPrefix+"/embed/ticket",nil))
- if w.Code!=403{t.Fatal("insecure mode accepted")}
+ if w.Code!=403||!strings.Contains(w.Body.String(),"EMBED_MIRROR_REQUIRED"){t.Fatal("demo mode accepted",w.Code,w.Body.String())}
 }
 
 // newTestEmbedHeaders produces an already-exchanged session using the same
