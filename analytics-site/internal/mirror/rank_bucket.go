@@ -264,8 +264,8 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   run:=func()error{
    // Hash narrows partitions but the original request_key remains the join
    // and grouping key. One matched flag replaces the full filtered copy.
-   sql:="CREATE TEMP TABLE rank_base AS SELECT "+adminRankColumns+",("+pred+") AS rank_match FROM (SELECT *,"+strconv.FormatInt(q.Start,10)+" AS created_at,2 AS type FROM ("+input+") WHERE "+bucketPredicate("request_key",n,b)+")"
-   if _,e:=db.ExecContext(ctx,sql);e!=nil{return fmt.Errorf("bucket %d/%d input: %w",b,n,e)}
+   inputSQL:="CREATE TEMP TABLE rank_base AS SELECT "+adminRankColumns+",("+pred+") AS rank_match FROM (SELECT *,"+strconv.FormatInt(q.Start,10)+" AS created_at,2 AS type FROM ("+input+") WHERE "+bucketPredicate("request_key",n,b)+")"
+   if _,e:=db.ExecContext(ctx,inputSQL);e!=nil{return fmt.Errorf("bucket %d/%d input: %w",b,n,e)}
    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,coalesce(sum(local_errors) FILTER(WHERE rank_match),0) AS error_attempts FROM rank_base GROUP BY request_key HAVING bool_or(rank_match)");e!=nil{return fmt.Errorf("bucket %d/%d request state: %w",b,n,e)}
    // Stable mode avoids holding five extra candidate tables at once.
    // All dimensions still commit atomically, so splitting a failed bucket
