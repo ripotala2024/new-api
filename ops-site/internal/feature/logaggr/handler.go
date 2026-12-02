@@ -17,7 +17,8 @@ type StationInfo struct {
 
 // Handler 持有按 station 取上游客户端的工厂。模块不持有 SK。
 type Handler struct {
-	upstream func(stationID string) upstream.Upstream
+	upstream      func(stationID string) upstream.Upstream
+	traceUpstream func(stationID string) upstream.Upstream
 	// mainStations 返回被标记为主站的站点集合，供 /api/trace 跨站检索上游请求 ID。
 	// 可为 nil（未注入时链路仅做当前站 request_id 检索，不跨站）。
 	mainStations func() []StationInfo
@@ -25,7 +26,15 @@ type Handler struct {
 
 // New 构造 logaggr handler。
 func New(up func(stationID string) upstream.Upstream) *Handler {
-	return &Handler{upstream: up}
+	return &Handler{upstream: up, traceUpstream: up}
+}
+
+// WithTraceUpstream 仅切换请求链路的日志客户端，不改变查询、统计或后台轮询。
+func (h *Handler) WithTraceUpstream(fn func(string) upstream.Upstream) *Handler {
+	if fn != nil {
+		h.traceUpstream = fn
+	}
+	return h
 }
 
 // WithMainStations 注入主站集合来源，启用 /api/trace 的跨站上游追链。返回自身便于链式调用。
@@ -115,15 +124,16 @@ func (h *Handler) Trace(w http.ResponseWriter, r *http.Request) {
 	// 第 1 步：拿本站全量重试链（同一 request_id 的所有业务站日志），按时间升序即发起顺序。
 	var localRows []upstream.LogRow
 	if requestID != "" {
-		up := h.resolveUpstream(w, station)
+		up := h.traceUpstream(station)
 		if up == nil {
-			return // resolveUpstream 已写 502
-		}
-		rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: requestID}, 1, maxPageSize)
-		if err != nil {
-			errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: traceErrMsg(err)})
+			errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: "station not found or not configured"})
 		} else {
-			localRows = rows
+			rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: requestID}, 1, maxPageSize)
+			if err != nil {
+				errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: traceErrMsg(err)})
+			} else {
+				localRows = rows
+			}
 		}
 	}
 	sortLogRows(localRows)
@@ -196,7 +206,7 @@ func (h *Handler) fetchUpstreamGroups(r *http.Request, upstreamIDs []string) (ma
 	mains := h.mainStations()
 	for _, uid := range upstreamIDs {
 		for _, ms := range mains {
-			up := h.upstream(ms.ID)
+			up := h.traceUpstream(ms.ID)
 			if up == nil {
 				continue
 			}
