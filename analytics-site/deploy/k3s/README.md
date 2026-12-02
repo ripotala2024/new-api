@@ -32,6 +32,7 @@
 | **缓存与自动预热（可选）** | 新部署默认开启，最近 60 个完整自然日，历史结果 TTL 30 天；可设置滚动及个人排行 TTL。运行后在「系统设置 → 缓存与预热」热更新，安装配置只是默认值。旧配置保留原策略，明确设置后更新。 |
 | **管理员密码和加密主密钥** | 新安装确认生成随机管理员密码，主密钥留空即可生成；迁移已有仓库时使用原主密钥。 |
 | **对客 API**、**PG 在线维护开关** | 按是否已授权、已验收选择；不需要就显式选关闭，不要直接接受默认选项。开启 PG 维护入口不会执行 SQL。 |
+| **允许后台管理嵌入会话（可选）** | 全新安装默认允许 Portal 加密管理，签名密钥与父站 Origin 均为空，嵌入功能仍关闭。可选择由部署锁定；已有配置默认保留本地旧策略，实际线上授权用菜单 10 单独确认。 |
 
 其他选项可保留默认。首次同步默认暂停；浏览器经 HTTPS 访问（包括 WAF 到 Pod 走 HTTP）时，保留默认 **HTTPS / Secure Cookie**。只有在受控管理网内直连 HTTP 调试时，才选择「内网 HTTP 调试」。
 
@@ -63,6 +64,14 @@
 从当前版本的 Git 分支或 Tag 下载 `analytics-site/deploy/k3s-install.zip`，解压后进入 `k3s/` 执行 `./install.sh`。包内只含固定白名单模板与工具，不包含真实配置、kubeconfig 或凭据。修改部署脚本后在仓库根目录运行 `python3 analytics-site/deploy/package-k3s.py`，将 ZIP 与源码一起提交；`--check` 校验包与当前源码逐字节一致。
 
 已有环境可直接在 `./install.sh` 主菜单选择第 10 项「启用 / 修复 K3s 在线配置授权」。先显示专用 ServiceAccount、Role、RoleBinding、StatefulSet 模板和当前 Pod 状态；默认只检查并返回，选择修复才要求输入 CONFIG-ACCESS。权限及模板均正确时不会写入；仅权限变化不重建 Pod。声明检查不能证明实际 API 连通，重建后请到 Portal 核对。
+
+### 运管站嵌入会话授权
+
+已有站点先升级支持嵌入会话配置中心的镜像，在 Portal「系统设置 → 鉴权与集成」确认 AES-256-GCM 加密、Secure Cookie 且没有被锁遮蔽的历史配置警告。进入主菜单第 10 项「启用 / 修复 K3s 在线配置授权」，先只读检查，然后选择「允许后台管理嵌入会话（只解除两项锁）」并输入 EMBED-MANAGE。安装器只用带 ConfigMap UID、resourceVersion 和原锁值测试的 JSON Patch 移除 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN 两项锁；保留其他锁、已有密钥和 Origin，不读取 Secret，不更改 RBAC，不自动重启。若 Portal 报告历史覆盖值被锁遮蔽，必须先核实，不能直接解锁。无法自动验证主密钥实际值和 Portal 历史，需管理员确认。
+
+CLI 等价操作：`./install.sh config-access --context <原context> --namespace <原namespace> --output <原配置目录> --apply --allow-embed-management`。解锁后在安全时机手动重启分析站，再在 Portal 生成或输入密钥、配置运管站 HTTPS Origin、检查防重放并保存；运管站仍需配置相同密钥和分析站 HTTPS URL。解锁本身不创建签名密钥，也不改变嵌入启用状态。现有有效配置保持；如有被遮蔽的 Portal 覆盖值，重启可能改变实际值。
+
+安装器不回写本地私密配置或集群 Secret；即使线上没有 Portal 修改历史，只要部署锁定集合或嵌入 Origin 与本地生成文件不同，就拒绝整套 install 覆盖。镜像更新请使用 Kuboard；不要通过重新生成旧配置覆盖生产。重新部署锁定由部署管理员控制。
 
 ### 恢复至固定主数据目录
 新版默认使用固定 `ANALYTICS_DATA_DIR` 作为恢复管理卷，旧安装的 `ANALYTICS_RESTORE_CONTROL_DIR=off` 兼容，无需重新部署配置。已完成来源绑定的暂存数据可在 Portal 选择「恢复到主目录」，确认后按快照安排恢复；已授权 K3s 时请求安全重建本 Pod，未授权时正常手工重启即可。不要将 `ANALYTICS_DATA_DIR` 或容器挂载指向暂存目录。旧仓库隔离归档，恢复水位后的数据重新从目标 PG 追平。旧配置中被禁用的历史启用指针不会因升级自动恢复。生产首次执行前先在测试站验收。

@@ -78,6 +78,10 @@ class InstallationTest(unittest.TestCase):
             self.assertIn('ANALYTICS_HISTORY_CACHE_TTL_SECONDS: "2592000"',settings_text)
             locked=next(line for line in settings_text.splitlines() if line.strip().startswith('ANALYTICS_CONFIG_LOCKED:'))
             self.assertNotIn('ANALYTICS_AUTO_WARM_ENABLED',locked)
+            self.assertNotIn('ANALYTICS_EMBED_SKEY_SECRET',locked)
+            self.assertNotIn('ANALYTICS_EMBED_PARENT_ORIGIN',locked)
+            self.assertIn('ANALYTICS_EMBED_PARENT_ORIGIN: ""',settings_text)
+            self.assertTrue(values['embed_management'])
             self.assertIn('ANALYTICS_ENVIRONMENT_NAME: "测试账单环境"',(output/'settings.yaml').read_text())
             self.assertIn('analytics-site-config',(output/'app.yaml').read_text())
             settings_hash=hashlib.sha256((output/'settings.yaml').read_bytes()).hexdigest()
@@ -154,6 +158,88 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual([a[0] for a in calls],['config-access','config-access','config-access'])
         self.assertTrue(all('--apply' not in a for a in calls[:2]))
         self.assertIn('--apply',calls[2])
+
+    def test_embed_lock_policy_new_and_existing(self):
+        h=runpy.run_path(str(BASE/'install.py'))
+        template=(BASE/'configmap.yaml').read_text()
+        parse=h['parse_installer_configmap']
+        names=set(h['EMBED_LOCKS'])
+        original=parse(template)
+        self.assertFalse(names & h['embed_lock_set'](original[h['CONFIG_LOCK_KEY']]))
+        locked=parse(h['embed_lock_policy'](template,False))
+        self.assertEqual(h['embed_lock_set'](locked[h['CONFIG_LOCK_KEY']]),h['embed_lock_set'](original[h['CONFIG_LOCK_KEY']])|names)
+        unlocked=parse(h['embed_lock_policy'](h['embed_lock_policy'](template,False),True))
+        self.assertEqual(unlocked,original)
+        self.assertEqual(unlocked['ANALYTICS_EMBED_PARENT_ORIGIN'],'')
+        h['check_live_embed_policy'](template,{'data':original})
+        with self.assertRaises(h['ConfigError']):
+            h['check_live_embed_policy'](template,{'data':locked})
+        with self.assertRaises(h['ConfigError']):
+            h['check_live_embed_policy'](template,{'data':{**original,'ANALYTICS_EMBED_PARENT_ORIGIN':'https://ops.example.test'}})
+
+    def test_embed_unlock_is_scoped_and_explicit(self):
+        h=runpy.run_path(str(BASE/'install.py'))
+        fn=h['allow_embed_management']; env=fn.__globals__
+        key=h['CONFIG_LOCK_KEY']; ns,name,owner='fixture','app','owner'
+        raw='ANALYTICS_ADMIN_PASSWORD, ANALYTICS_EMBED_SKEY_SECRET,ANALYTICS_REDIS_URL,ANALYTICS_EMBED_PARENT_ORIGIN'
+        live={'metadata':{'name':name+'-config','namespace':ns,'uid':'fixture-uid','resourceVersion':'17','annotations':{h['OWNER']:owner}},'data':{key:raw,'ANALYTICS_EMBED_PARENT_ORIGIN':'https://ops.example.test','ANALYTICS_INSECURE_HTTP':'0'}}
+        container={'envFrom':[{'configMapRef':{'name':name+'-config'}}],
+                   'env':[{'name':'ANALYTICS_CONFIG_MASTER_KEY','valueFrom':{'secretKeyRef':{'name':'app-secret','key':'ANALYTICS_CONFIG_MASTER_KEY'}}}]}
+        calls=[]
+        def run(context,namespace,*args,**kwargs):
+            calls.append(args)
+            if '--dry-run=server' not in args:
+                patch=json.loads(args[args.index('--patch')+1])
+                live['data'][key]=patch[-1]['value']
+            return 'ok'
+        env['run']=run
+        env['get']=lambda context,namespace,kind,item:live
+        env['ask']=lambda *args:'no'
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(h['ConfigError']):
+                fn('ctx',ns,name,owner,live,container)
+            self.assertEqual(calls,[])
+            env['ask']=lambda *args:'EMBED-MANAGE'
+            fn('ctx',ns,name,owner,live,container)
+            self.assertEqual(len(calls),2)
+            self.assertIn('--dry-run=server',calls[0])
+            self.assertNotIn('--dry-run=server',calls[1])
+            patch=json.loads(calls[1][calls[1].index('--patch')+1])
+            self.assertEqual(patch[0],{'op':'test','path':'/metadata/uid','value':'fixture-uid'})
+            self.assertEqual(patch[1]['value'],'17')
+            self.assertEqual(patch[2]['value'],raw)
+            self.assertEqual(patch[3]['value'],'ANALYTICS_ADMIN_PASSWORD,ANALYTICS_REDIS_URL')
+            self.assertTrue(all(c[:3]==('patch','configmap','app-config') for c in calls))
+            self.assertEqual(live['data']['ANALYTICS_EMBED_PARENT_ORIGIN'],'https://ops.example.test')
+            calls.clear()
+            fn('ctx',ns,name,owner,live,container)
+            self.assertEqual(calls,[])
+            live['data'][key]=raw
+            for invalid in ({**live,'immutable':True},{**live,'data':{**live['data'],'ANALYTICS_INSECURE_HTTP':'1'}}):
+                with self.assertRaises(h['ConfigError']):
+                    fn('ctx',ns,name,owner,invalid,container)
+            with self.assertRaises(h['ConfigError']):
+                fn('ctx',ns,name,owner,live,{**container,'envFrom':[]})
+            with self.assertRaises(h['ConfigError']):
+                fn('ctx',ns,name,owner,live,{**container,'env':[]})
+            self.assertEqual(calls,[])
+
+    def test_embed_unlock_menu_checks_before_apply(self):
+        h=runpy.run_path(str(BASE/'install.py'))
+        menu=h['interactive']; env=menu.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); (path/'profile.json').touch()
+            calls=[]; replies=iter(('10','embed','0'))
+            env['choose']=lambda *args,**kwargs:next(replies)
+            env['restore_menu_target']=lambda:('fixture','newapi-master',path)
+            env['show_menu_status']=lambda target:None
+            env['main']=lambda argv:calls.append(argv)
+            menu()
+        self.assertEqual(len(calls),2)
+        self.assertNotIn('--apply',calls[0])
+        self.assertNotIn('--allow-embed-management',calls[0])
+        self.assertIn('--apply',calls[1])
+        self.assertIn('--allow-embed-management',calls[1])
 
     def test_config_access_status_checks_template_and_exact_rbac(self):
         helpers=runpy.run_path(str(BASE/'install.py'))

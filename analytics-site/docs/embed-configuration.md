@@ -3,7 +3,7 @@
 分析站「系统设置 → 鉴权与集成 → 嵌入会话配置」。没有新增独立的持久化 enable 环境变量：只有签名密钥与 HTTPS Origin 均有效才启用；关闭以同一配置事务保存两个空值。保持原部署变量兼容。重启后生效。
 
 ## 既有 K3s / 手工安装模板的首次授权
-现有安装模板默认锁定 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN。本次不改安装分发包，也不解除任何现有锁。部署管理员在 Kuboard 本实例 ConfigMap 的 ANALYTICS_CONFIG_LOCKED 中仅移除这两个键（保留其余），确保 ANALYTICS_CONFIG_MASTER_KEY 原有值有效、ANALYTICS_INSECURE_HTTP=0，保存并重启。无需修改 ServiceAccount/Role 或授权 Secret API。任一键被锁定时在线修改整个嵌入配置均拒绝；重新锁定并重启后部署值优先。默认空配置解锁后仍关闭；已有部署值或曾被锁遮蔽的 Portal 覆盖值可能生效。若界面检测到被锁定遮蔽的历史配置，应先由部署管理员核实并清理旧值，不直接解锁。不要更换已有配置加密主密钥。无主密钥或不安全 Cookie 模式不能在线管理。
+新版安装模板默认允许 Portal 管理，但签名密钥及 Origin 为空，嵌入仍关闭；安装向导可以选择保持部署锁定。旧站点不会自动解锁：升级支持本功能的镜像、在 Portal 确认加密和历史配置状态后，通过安装向导第10项「允许后台管理嵌入会话」显式确认，或由部署管理员在 Kuboard 本实例 ConfigMap 的 ANALYTICS_CONFIG_LOCKED 中仅移除 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN 两个键（保留其余），确保 ANALYTICS_CONFIG_MASTER_KEY 原有值有效、ANALYTICS_INSECURE_HTTP=0，安全重启。无需修改 ServiceAccount/Role 或授权 Secret API。任一键被锁定时在线修改整个嵌入配置均拒绝；重新锁定并重启后部署值优先。默认空配置解锁后仍关闭；已有部署值或曾被锁遮蔽的 Portal 覆盖值可能生效。若界面检测到被锁定遮蔽的历史配置，应先由部署管理员核实并清理旧值，不直接解锁。不要更换已有配置加密主密钥。无主密钥或不安全 Cookie 模式不能在线管理。
 
 ## 启用与验收
 1. 两站应只通过受控 HTTPS 入口访问。运管站 Origin 必须是 scheme + host + optional port，不含路径、query、fragment、账号密码。

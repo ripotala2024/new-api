@@ -30,6 +30,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit, urlunsplit
 TEMPLATES = Path(__file__).resolve().parent
 OWNER = 'analytics-site/install-id'
 TEMP_BUDGET = 'analytics-site/temporary-resource-budget-v1'
+EMBED_LOCKS = ('ANALYTICS_EMBED_SKEY_SECRET', 'ANALYTICS_EMBED_PARENT_ORIGIN')
+CONFIG_LOCK_KEY = 'ANALYTICS_CONFIG_LOCKED'
 HOST_PATH = '/data/analytics-site'
 FILES = ('settings.yaml', 'redis-rendered.yaml', 'app.yaml')
 REDIS_IMAGE = 'docker.io/library/redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99'
@@ -747,6 +749,92 @@ def config_value(text, key, value):
     return updated
 
 
+def embed_lock_set(raw):
+    if not isinstance(raw, str):
+        fail('部署锁定配置格式无效')
+    return {item.strip() for item in raw.split(',') if item.strip()}
+
+
+def embed_lock_policy(text, allow):
+    data = parse_installer_configmap(text)
+    if CONFIG_LOCK_KEY not in data:
+        fail('配置模板缺少部署锁定项')
+    raw = data[CONFIG_LOCK_KEY]
+    retained = [item for item in raw.split(',') if item.strip() not in EMBED_LOCKS and item.strip()]
+    if not allow:
+        retained.extend(EMBED_LOCKS)
+    return config_value(text, CONFIG_LOCK_KEY, ','.join(retained))
+
+
+def embed_configmap_status(live, ns, name, owner):
+    if not live:
+        fail('未找到分析站 ConfigMap')
+    meta = live.get('metadata', {})
+    if (meta.get('name') != name+'-config' or meta.get('namespace') != ns or
+            meta.get('annotations', {}).get(OWNER) != owner or
+            not meta.get('uid') or not meta.get('resourceVersion')):
+        fail('分析站 ConfigMap 归属或身份不匹配')
+    data = live.get('data', {})
+    locked = embed_lock_set(data.get(CONFIG_LOCK_KEY, '')) & set(EMBED_LOCKS)
+    print('嵌入会话在线管理：'+('部署锁定' if locked else '已授权（不代表已开启嵌入）'))
+    print('  部署 Origin：'+('已配置（值不显示）' if data.get(EMBED_LOCKS[1]) else '未配置'))
+    print('  实际启用、主密钥加密及被锁遮蔽的历史配置，以 Portal 鉴权与集成页面为准。')
+    return locked
+
+
+def embed_unlock_patch(live, ns, name, owner, container):
+    locked = embed_configmap_status(live, ns, name, owner)
+    if not locked:
+        return []
+    if live.get('immutable'):
+        fail('ConfigMap 为不可变对象，不能解除锁定')
+    data, meta = live['data'], live['metadata']
+    # Do not change an ineffective ConfigMap or bypass another source of
+    # deployment locks/HTTP settings. Only the managed single envFrom source.
+    sources = container.get('envFrom', [])
+    if len(sources) != 1 or sources[0].get('prefix') or sources[0].get('configMapRef', {}).get('name') != name+'-config':
+        fail('容器使用其他环境变量来源，请人工核对部署锁定')
+    env = {v.get('name'): v for v in container.get('env', [])}
+    if CONFIG_LOCK_KEY in env or 'ANALYTICS_INSECURE_HTTP' in env or EMBED_LOCKS[1] in env:
+        fail('存在显式环境变量覆盖，请人工核对部署锁定和 HTTPS 设置')
+    if data.get('ANALYTICS_INSECURE_HTTP', '0') != '0':
+        fail('必须先恢复 HTTPS / Secure Cookie 模式')
+    # Verify the declared key reference, not the contents of any Secret.
+    master = env.get('ANALYTICS_CONFIG_MASTER_KEY', {}).get('valueFrom', {}).get('secretKeyRef', {})
+    if not master.get('name') or master.get('key') != 'ANALYTICS_CONFIG_MASTER_KEY':
+        fail('未发现配置加密主密钥引用，请先由管理员核对（不读取 Secret）')
+    raw = data[CONFIG_LOCK_KEY]
+    next_value = ','.join(item for item in raw.split(',') if item.strip() not in EMBED_LOCKS)
+    return [
+        {'op':'test','path':'/metadata/uid','value':meta['uid']},
+        {'op':'test','path':'/metadata/resourceVersion','value':meta['resourceVersion']},
+        {'op':'test','path':'/data/'+CONFIG_LOCK_KEY,'value':raw},
+        {'op':'replace','path':'/data/'+CONFIG_LOCK_KEY,'value':next_value},
+    ]
+
+
+def allow_embed_management(context, ns, name, owner, live, container):
+    patch = embed_unlock_patch(live, ns, name, owner, container)
+    if not patch:
+        print('已允许后台管理嵌入会话，无需重复修改。')
+        return
+    print('仅移除两项嵌入锁定，不修改密钥、Origin、其他锁、RBAC 或 Pod。')
+    print('先确认已升级支持嵌入配置中心的镜像，Portal 显示 AES-256-GCM / Secure，且没有被锁遮蔽的历史配置警告。')
+    print('解除部署锁后，已存在的 Portal 覆盖值可能生效；不能确认时请返回，不要解锁。')
+    if ask('确认已核对上述条件，输入 EMBED-MANAGE') != 'EMBED-MANAGE':
+        fail('确认不匹配，未写入集群')
+    args = ('patch','configmap',name+'-config','--type=json','--patch',json.dumps(patch),'--request-timeout=30s')
+    run(context,ns,*args,'--dry-run=server',description='检查嵌入配置解锁')
+    run(context,ns,*args,description='提交嵌入配置解锁')
+    updated = get(context,ns,'configmap',name+'-config')
+    if (embed_configmap_status(updated,ns,name,owner) or
+            updated['metadata']['uid'] != live['metadata']['uid'] or
+            updated.get('data',{}).get(CONFIG_LOCK_KEY) != patch[-1]['value']):
+        fail('解锁提交后状态未确认，请重新检查，未重启服务')
+    print('解锁已确认。请在同步和维护任务结束后手动重启分析站，再在后台配置嵌入。')
+    print('本地安装文件不会覆盖线上授权；如安装检查发现旧文件不一致，请使用菜单10或 Kuboard 镜像更新。')
+
+
 def label_docs(text, owner):
     # Only top-level metadata; never changes pod/service selectors.
     return re.sub(r'^metadata:\n', f'metadata:\n  annotations:\n    {OWNER}: "{owner}"\n', text, flags=re.M)
@@ -850,11 +938,12 @@ SETUP_STEPS = (
     ('redis','Redis 连接和独立 DB'), ('oss_config','OSS 开关、地址、Bucket 和地域'),
     ('oss_credentials','OSS 访问凭据'), ('admin','管理员密码和加密主密钥'),
     ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 在线维护开关'),
+    ('embed_management','允许后台管理嵌入会话（可选）'),
     ('http_debug','管理入口：HTTPS / 内网 HTTP 调试（可选）'),
     ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('cache_policy','缓存与自动预热（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
 )
 
-OPTIONAL_SETUP_STEPS={'http_debug','sync_policy','cache_policy','billing_display'}
+OPTIONAL_SETUP_STEPS={'http_debug','sync_policy','cache_policy','billing_display','embed_management'}
 
 
 class SetupSession:
@@ -875,6 +964,8 @@ class SetupSession:
             # 已部署的旧配置默认保持原来的关闭状态，不因升级打开新入口。
             self.values.setdefault('customer_api',False)
             self.values.setdefault('pg_maintenance',False)
+            # Old profiles never silently gain online authentication controls.
+            self.values.setdefault('embed_management',False)
             # Existing installations keep the previous opt-in policy.
             self.values.setdefault('auto_warm',False)
             self.values.setdefault('history_cache_ttl',604800)
@@ -1140,6 +1231,17 @@ class SetupSession:
                 fail('未确认 PG 维护授权，原设置保留')
         old['pg_maintenance']=selected=='yes'
 
+    def edit_embed_management(self):
+        self.needs_identity()
+        if self.previous:
+            print('已有站点的线上授权由主菜单第10项显式修改；这里仅保存本地部署模板策略。')
+        options=[('yes','允许 Portal 加密管理（嵌入本身默认关闭）'),
+                 ('no','由部署锁定，不允许在线修改')]
+        before=self.values.get('embed_management',not self.previous)
+        selected=choose('是否允许后台管理嵌入会话',options,0 if before else 1)
+        if selected is None: fail('未修改嵌入管理授权')
+        self.values['embed_management']=selected=='yes'
+
     def edit_http_debug(self):
         self.needs_identity()
         old=self.values
@@ -1194,6 +1296,7 @@ class SetupSession:
             fail('请先完成：'+'、'.join(missing))
         path=self.path
         vals=dict(old)
+        vals.setdefault('embed_management',not previous)
         name,node,site,display,host,image,pull=(vals[k] for k in ('name','node','site','display','host','image','pull'))
         image=analytics_image(image)
         dsn,admin,master,redis_url,redis_mode,redis_image,redis_password=(vals[k] for k in ('dsn','admin','master','redis_url','redis_mode','redis_image','redis_password'))
@@ -1203,6 +1306,7 @@ class SetupSession:
         owner=previous['owner'] if previous else secrets.token_hex(16)
         config=(TEMPLATES/'configmap.yaml').read_text().replace('name: analytics-site-config # render:config','name: '+name+'-config').replace('namespace: newapi-master # render:namespace','namespace: '+a.namespace)
         config=label_docs(config,owner)
+        config=embed_lock_policy(config,vals['embed_management'])
         api_enabled=vals.get('customer_api',False)
         pg_enabled=vals.get('pg_maintenance',False)
         http_debug=vals.get('http_debug',False)
@@ -1266,6 +1370,7 @@ class SetupSession:
                 if key=='oss_credentials' and self.values.get('backup')=='none': state='不适用（OSS 关闭）'
                 if key=='cache_policy': state='自动预热开启' if self.values.get('auto_warm',not self.previous) else '自动预热关闭'
                 if key=='http_debug': state='内网 HTTP 调试' if self.values.get('http_debug') else 'HTTPS / Secure Cookie'
+                if key=='embed_management': state='允许后台管理（不自动启用）' if self.values.get('embed_management',not self.previous) else '部署锁定'
                 options.append((key,f'[{state}] {title}'))
             options.extend([('generate','生成部署 YAML（不应用到集群）'),('back','返回主菜单，保留草稿')])
             key=choose('分步设置',options,focus,header=feedback+'\n')
@@ -1509,6 +1614,7 @@ def show_menu_status(target):
     http='内网 HTTP 调试' if values.get('http_debug') else 'HTTPS / Secure Cookie'
     print(f'  部署环境：{mode}    对客 API：{api}    PG 写维护：{maintain}')
     print(f'  管理入口（本地配置）：{http}')
+    print('  嵌入会话管理（本地配置）：'+('允许后台配置' if values.get('embed_management') else '部署锁定' if 'embed_management' in values else '未记录；新装默认允许，旧站点通过第10项核对'))
     print('  自动预热：'+('开启' if values.get('auto_warm',True) else '关闭')+f' · 历史 {values.get("warm_days",60)} 天 · 历史 TTL {values.get("history_cache_ttl",2592000)} 秒（Portal 可覆盖）')
 
 
@@ -1830,10 +1936,13 @@ def interactive():
                 out=io.StringIO()
                 with redirect_stdout(out):
                     main(argv)
-                mode=choose('K3s 在线配置授权',[('back','返回主菜单（仅检查）'),('repair','启用 / 修复授权（需再次确认）')],header=out.getvalue())
+                mode=choose('K3s 在线配置授权',[('back','返回主菜单（仅检查）'),('repair','启用 / 修复授权（需再次确认）'),('embed','允许后台管理嵌入会话（只解除两项锁）')],header=out.getvalue())
                 if mode=='repair':
                     main(argv+['--apply'])
                     feedback='授权操作结束，请在 Portal 核对在线配置连接。'
+                elif mode=='embed':
+                    main(argv+['--apply','--allow-embed-management'])
+                    feedback='嵌入管理授权操作结束，请核对提示；如有修改，安全重启后在 Portal 配置。'
                 else:
                     feedback='已完成只读授权检查，未写入集群。'
                 selected=options.index(('10','启用 / 修复 K3s 在线配置授权'))
@@ -1878,7 +1987,7 @@ def interactive():
             except (EOFError,KeyboardInterrupt): return
 
 
-def check_live_configmap(local, live):
+def parse_installer_configmap(local):
     # The generated first document is a ConfigMap; values are JSON strings
     # on individual YAML lines, followed optionally by template comments.
     # Refuse malformed or incomplete parsing rather than silently skipping.
@@ -1899,8 +2008,25 @@ def check_live_configmap(local, live):
         if not isinstance(decoded,str) or (tail and not tail.startswith('#')):
             fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
         local_data[key]=decoded
-    if not local_data or any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
+    if not local_data:
+        fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
+    return local_data
+
+
+def check_live_configmap(local, live):
+    local_data=parse_installer_configmap(local)
+    if any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
         fail('线上 ConfigMap 已由 Portal 修改，与本地安装文件存在差异；拒绝覆盖。只需补权限请使用 config-access，版本升级请使用 Kuboard。')
+
+
+def check_live_embed_policy(local, live):
+    # Even before any Portal ConfigMap history exists, refuse to replay old
+    # installer locks or clear an externally configured parent Origin.
+    local_data=parse_installer_configmap(local)
+    data=live.get('data',{})
+    if (embed_lock_set(local_data.get(CONFIG_LOCK_KEY,'')) != embed_lock_set(data.get(CONFIG_LOCK_KEY,'')) or
+            local_data.get(EMBED_LOCKS[1],'') != data.get(EMBED_LOCKS[1],'')):
+        fail('线上部署锁定或嵌入 Origin 与本地安装文件不一致；拒绝整套覆盖。解除嵌入锁请使用第10项，镜像升级请使用 Kuboard。')
 
 
 def main(argv=None):
@@ -1918,7 +2044,9 @@ def main(argv=None):
     parser.add_argument('--apply',action='store_true',help='显式提交 install/uninstall/config-access/resource-budget；默认不写集群')
     parser.add_argument('--prepare-local-path',action='store_true',help='install --apply：核对本机后创建新的专用 hostPath，不修改已存在的目录')
     parser.add_argument('--resource-mode',choices=('boost','custom','restore'),help='resource-budget --apply：加速、自定义、恢复原始预算')
+    parser.add_argument('--allow-embed-management',action='store_true',help='config-access --apply：仅解除嵌入配置的两项部署锁，不启用嵌入、不重启')
     a=parser.parse_args(argv)
+    if a.allow_embed_management and not (a.action=='config-access' and a.apply): fail('--allow-embed-management 仅用于 config-access --apply')
     if a.resource_mode and (a.action!='resource-budget' or not a.apply): fail('--resource-mode 仅用于 resource-budget --apply')
     if a.action=='resource-budget' and a.apply and not a.resource_mode: fail('提交预算必须指定 --resource-mode')
     path=private_dir(a.output)
@@ -1945,6 +2073,10 @@ def main(argv=None):
             fail('工作负载不是预期单实例分析站或 ConfigMap 引用不一致')
         if spec.get('serviceAccountName','default') not in ('default','',name+'-config-access'):
             fail('已配置其他 ServiceAccount，请人工核对，拒绝覆盖')
+        live_config=get(context,ns,'configmap',name+'-config')
+        if a.allow_embed_management:
+            return allow_embed_management(context,ns,name,p['owner'],live_config,containers[0])
+        embed_configmap_status(live_config,ns,name,p['owner'])
         rbac_ok,template_ok,pod_ready=config_access_status(context,ns,name,p['owner'],sts)
         if rbac_ok and template_ok:
             print('声明授权与模板已正确，无需重复修改。'+('请到 Portal 检查连接。' if pod_ready else '请等待当前 Pod 就绪；不强制删除 Pod。'))
@@ -1981,8 +2113,11 @@ def main(argv=None):
                 fail('存在临时资源预算；请先用主菜单第11项恢复原始预算，避免安装覆盖')
         # Never replay stale installer defaults over Portal changes.
         live=get(context,ns,'configmap',name+'-config',missing=True)
-        if live and live.get('metadata',{}).get('annotations',{}).get('analytics-site/config-history-v1'):
-            check_live_configmap(private_read(path/'settings.yaml').decode(), live)
+        if live:
+            local_settings=private_read(path/'settings.yaml').decode()
+            check_live_embed_policy(local_settings,live)
+            if live.get('metadata',{}).get('annotations',{}).get('analytics-site/config-history-v1'):
+                check_live_configmap(local_settings,live)
         if (path/'draft.json').exists(): fail('有未生成 YAML 的设置草稿，请先在分步设置中生成部署文件')
         if v['host']!=HOST_PATH: fail('当前数据路径不是固定 hostPath；请先完成单写者存储迁移')
         for filename in FILES:
