@@ -111,11 +111,18 @@ const UsageLogsDateRangePicker = ({ t }) => {
           readonly
           showClear
           size='small'
-          className='[&>.semi-input-prefix]:w-1/2 [&>.semi-input-prefix]:min-w-0'
+          // 展开 prefix 容器，让起止时间、分隔符和图标使用同一行网格。
+          className='[&>.semi-input-prefix]:contents'
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr) auto auto',
+            alignItems: 'center',
+          }}
+          inputStyle={{ minWidth: 0, paddingInlineStart: 12 }}
           prefix={
-            <span className='flex w-full min-w-0 items-center gap-2'>
+            <>
               <span
-                className='min-w-0 flex-1 truncate'
+                className='truncate px-3'
                 style={{
                   color: startTime
                     ? 'var(--semi-color-text-0)'
@@ -126,7 +133,7 @@ const UsageLogsDateRangePicker = ({ t }) => {
                 {startTime || t('开始时间')}
               </span>
               <span aria-hidden='true'>~</span>
-            </span>
+            </>
           }
           value={endTime}
           title={endTime || undefined}
