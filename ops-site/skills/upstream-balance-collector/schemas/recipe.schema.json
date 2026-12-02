@@ -1,0 +1,114 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "1"
+    },
+    "status": {
+      "const": "candidate"
+    },
+    "target_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "site_type": {
+      "enum": [
+        "new-api",
+        "sub2api",
+        "kimi",
+        "teamo",
+        "kiro",
+        "tinsura",
+        "rpa",
+        "unknown"
+      ]
+    },
+    "origin": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 500
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "previous_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "navigate",
+              "read_label",
+              "read_field",
+              "wait",
+              "verify"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/[^?#\\\\s]*$",
+            "maxLength": 300
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "field": {
+            "enum": [
+              "balance",
+              "today",
+              "week",
+              "month",
+              "total"
+            ]
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    }
+  },
+  "required": [
+    "version",
+    "status",
+    "target_id",
+    "site_type",
+    "origin",
+    "revision",
+    "previous_revision",
+    "steps",
+    "evidence_refs"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unapproved collection recipe"
+}
