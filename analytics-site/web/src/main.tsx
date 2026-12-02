@@ -15,6 +15,7 @@ import DataConsistencyPanel from './DataConsistencyPanel'
 import BillExportPanel from './BillExportPanel'
 import CustomerAPICenter from './CustomerAPICenter'
 import ResourceDiagnostics,{formatBytes,formatCPUQuota} from './ResourceDiagnostics'
+import CatchupTuning from './CatchupTuning'
 import DateRangePicker,{presetRange,parseShanghaiRange} from './DateRangePicker'
 import {CurrencyContext,quotaCny} from './currency'
 import {automaticRefreshDue,bulkImportActive} from './refresh-policy.mjs'
@@ -217,6 +218,7 @@ function Ops({status,reload,reportError,toast}:any){
   <PageTabs id="sync" label="数据源与同步" tabs={syncTabs} value={tab} onChange={setTab}/>
   <div role="tabpanel" id="sync-panel-overview" aria-labelledby="sync-tab-overview" hidden={tab!=='overview'}>
    <Panel title="同步概况">
+    {sync.catchup_tuning&&<div className="pt-4"><CatchupTuning sync={sync}/></div>}
     <dl className="grid grid-cols-2 gap-4 p-5 xl:grid-cols-4">{[
      ['数据截至',date(snap.data_as_of)],['数据延迟',status?.lag_seconds>=0?pretty(status.lag_seconds)+' 秒':'—'],['最近一轮读取行数',pretty(sync.rows)],['数据源模式',status?.mode==='mirror'?'单 PG 只读':'合成演示'],
      ['上轮开始',date(sync.last_started)],['上轮结束',date(sync.last_finished)],['同步周期',pretty(settings.SyncIntervalSeconds)+' 秒'],['修正窗口',pretty(settings.CorrectionSeconds)+' 秒'],['历史回扫范围',pretty(status?.history_days)+' 天'],['Redis',status?.redis_ok?'可用':'异常']

@@ -73,7 +73,7 @@ func(s *Store) auditDataConsistencyResume(ctx context.Context,m Manifest,source 
    d:=consistencyDay{Date:day(left),Kind:kind,Covered:left>=m.CoverageStart&&right<=m.DataAsOf}
    // One day/category per engine admission. Narrow identity/hash staging
    // is bounded by DuckDB memory/spill policy, not an unbounded Go map.
-   e:=s.Read(ctx,func(db *sql.DB)error{
+   e:=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
     if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE consistency_pg (id BIGINT,site VARCHAR,source_id BIGINT,row_hash VARCHAR)");e!=nil{return e}
     digest,e:=readConsistencySource(ctx,source,kind,left,right,pacer,func(rows []Row)error{
      if e:=checkFree(s.Root);e!=nil{return e}

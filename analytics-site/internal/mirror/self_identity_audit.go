@@ -65,7 +65,7 @@ func (s *Store) auditSelfIdentity(ctx context.Context, m Manifest, from, to int6
   k,d,ok:=pathKindDay(f.Path)
   if ok && k=="common" && d>=day(from) && d<=day(to-1) {physical[d]+=f.Rows}
  }
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   totalDays:=int((to-from)/86400)
   for i,left:=0,from;left<to;i,left=i+1,left+86400 {
    if e:=ctx.Err();e!=nil{return e}

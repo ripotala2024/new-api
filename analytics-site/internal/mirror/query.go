@@ -79,7 +79,7 @@ func(s *Store) Detail(ctx context.Context,m Manifest,q Query,id int64,site strin
 }
 func(s *Store) detailWithPlan(ctx context.Context,m Manifest,q Query,p logcontract.Plan,id int64,site string,sourceID int64)(out Record,err error){
  if id<=0||sourceID<=0||site==""{return nil,errors.New("invalid event identity")}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   identity:="site="+quote(site)+" AND source_id="+strconv.FormatInt(sourceID,10)
   base:=s.projectedIdentityRelation(m,q.Category,q.Start,q.End,false,1,0,listColumns+",detail",identity)
   rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail FROM "+base+" WHERE "+p.Predicate+" AND id=? AND site=? AND source_id=? LIMIT 1",1,append(append([]any{},p.Args...),id,site,sourceID)...)
@@ -103,7 +103,7 @@ func errorCond(code string)(string,[]any,error){
 func(s *Store) ErrorIPs(ctx context.Context,m Manifest,q Query,code string)(out []Record,err error){
  if q.Category!="common"{return nil,errors.New("common logs required")}
  cond,args,e:=errorCond(code);if e!=nil{return nil,e}
- err=s.Read(ctx,func(db *sql.DB)error{if e:=s.statWindow(ctx,db,m,q);e!=nil{return e};out,err=selectRecords(ctx,db,"SELECT ip,count(DISTINCT request_key) FILTER(WHERE "+cond+") AS error_count,count(*) FILTER(WHERE type=2) AS success_count FROM stat_window WHERE ip<>'' GROUP BY ip HAVING error_count>0 ORDER BY error_count DESC,ip LIMIT 50",50,args...);return err});return out,err
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{if e:=s.statWindow(ctx,db,m,q);e!=nil{return e};out,err=selectRecords(ctx,db,"SELECT ip,count(DISTINCT request_key) FILTER(WHERE "+cond+") AS error_count,count(*) FILTER(WHERE type=2) AS success_count FROM stat_window WHERE ip<>'' GROUP BY ip HAVING error_count>0 ORDER BY error_count DESC,ip LIMIT 50",50,args...);return err});return out,err
 }
 // Error list and detail use the same pinned snapshot and deliberately
 // independent statistics filter scope (e.g. not the main list's type filter).
@@ -116,7 +116,7 @@ func errorLogPlan(q Query,code,ip string)(logcontract.Plan,error){
 }
 func(s *Store) ErrorLogs(ctx context.Context,m Manifest,q Query,code,ip string)(out []Record,err error){
  p,e:=errorLogPlan(q,code,ip);if e!=nil{return nil,e}
- err=s.Read(ctx,func(db *sql.DB)error{out,err=selectRecords(ctx,db,"SELECT "+listColumns+" FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate+" ORDER BY created_at DESC,id DESC LIMIT 200",200,p.Args...);return err});return out,err
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{out,err=selectRecords(ctx,db,"SELECT "+listColumns+" FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate+" ORDER BY created_at DESC,id DESC LIMIT 200",200,p.Args...);return err});return out,err
 }
 func(s *Store) ErrorDetail(ctx context.Context,m Manifest,q Query,code,ip string,id int64,site string,sourceID int64)(Record,error){
  p,e:=errorLogPlan(q,code,ip);if e!=nil{return nil,e}

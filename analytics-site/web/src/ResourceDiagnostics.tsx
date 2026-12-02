@@ -1,4 +1,5 @@
 import React from 'react'
+import CatchupTuning from './CatchupTuning'
 
 type Obj=Record<string,any>
 const known=(v:any)=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v))&&Number(v)>=0
@@ -39,15 +40,42 @@ function cgroupStat(raw:any):Obj{
  for(const line of raw.split('\n')){const [key,val]=line.trim().split(/\s+/);if(key&&known(val))out[key]=Number(val)}
  return out
 }
+const strategyLabels:Obj={stable:'稳定优先',balanced:'均衡模式',performance:'性能优先'}
+const taskLabels:Obj={read:'读取 / 查询',write:'同步 / 写入',restore:'恢复校验',waiting:'准入等待',idle:'空闲'}
+const laneLabels:Obj={admin:'管理端',customer:'对客端'}
+const triggerLabels:Obj={task_finished:'任务结束',admission:'压力准入',idle_pressure:'空闲高压'}
+function RecoveryRows({items}:{items:Obj[]}){
+ if(!items?.length)return <p className="text-sm text-muted">暂无回收采样记录。</p>
+ return <div className="overflow-x-auto"><table className="min-w-[840px] text-xs">
+  <thead><tr><th>时间 / 任务</th><th>执行前匿名内存</th><th>关闭连接后</th><th>回收后</th><th>Go 管理内存（前 → 后）</th><th>主动 GC / 耗时</th></tr></thead>
+  <tbody>{[...items].reverse().map((v,i)=><tr key={String(v.finished_at)+'-'+i}>
+   <td>{time(Number(v.finished_at)/1000)}<div className="text-muted">{laneLabels[v.lane]||v.lane} · {taskLabels[v.task]||v.task} · {triggerLabels[v.trigger]||v.trigger}{v.close_ok===false?' · 关闭异常':''}</div></td>
+   <td>{formatBytes(v.before?.anonymous_bytes)}</td><td>{formatBytes(v.after_close?.anonymous_bytes)}</td><td>{formatBytes(v.after?.anonymous_bytes)}</td>
+   <td>{formatBytes(v.after_close?.go?.managed_bytes)} → {formatBytes(v.after?.go?.managed_bytes)}</td>
+   <td>{v.forced_go_gc?'已执行 · '+latency(v.gc_ms):'未触发 / 冷却'}</td>
+  </tr>)}</tbody>
+ </table></div>
+}
 export default function ResourceDiagnostics({status,restart}:{status:Obj;restart?:Obj|null}){
  const d=status.duckdb||{},r=status.redis||{},c=status.cache||{},storage=status.storage||{},guard=status.warm_guard||{},g=guard.current||{},prior=guard.previous
  const cg=cgroupStat(status.resource?.sample?.memory_stat),events=cgroupStat(status.resource?.sample?.memory_events),go=status.go_memory||{}
+ const recovery=status.memory_recovery
  const memLimit=d.sample_budget?.memory_mb?Number(d.sample_budget.memory_mb)*1000000:known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
  const lastSample=d.sampled_at?time(d.sampled_at):'尚未采样'
  const redisSample=r.sampled_at?time(r.sampled_at):'尚未采样'
  const running=d.active_job==='read'?'查询 / 读取':d.active_job==='write'?'写入 / 预聚合':d.busy?'快照维护':'空闲'
  const redisState=status.redis_ok===true?'连接正常':status.redis_ok===false?'连接异常':'待检查'
  return <div data-testid="resource-diagnostics">
+  {recovery&&<Section title="资源运行策略与内存回收" description="稳定优先模式将管理端和对客端冷计算串行化，缓存命中不占用计算槽。主动 GC 只回收 Go 管理的内存，原生内存效果需看匿名内存的实测变化。" testid="memory-recovery">
+   <FieldGrid items={[['当前运行策略',strategyLabels[recovery.strategy]||recovery.strategy],['重型计算槽',recovery.shared_engine_slot?'全局共享 1 个':'各通道独立'],['共享槽等待任务',recovery.shared_engine_slot?integer(recovery.waiting):'—'],['普通任务当前预算',recovery.admission_blocked?'高压 · 暂缓':known(recovery.next_admin_read_budget?.memory_mb)?recovery.next_admin_read_budget.memory_mb+' MB':'—'],['主动 Go GC 次数（本次启动）',integer(recovery.gc_count)],['最近主动回收',time(Number(recovery.last_gc_at)/1000)],['GOGC',known(go.gc_percent)?integer(go.gc_percent):'—'],['回收记录持久化',recovery.storage_error?'写入失败':'正常']]}/>
+   {recovery.strategy==='stable'&&<p className="text-xs text-muted">工作集 ≥50% 暂缓历史预热，≥60% 暂停新预热，≥70% 新计算先回收并有限等待，≥80% 请求取消可中断的只读查询。已进入写入发布阶段的任务不会被强制终止。资源仍不足时返回可重试的压力错误。</p>}
+   <CatchupTuning sync={status.sync} compact/>
+   <div className="rounded-md border border-line px-3 py-2">
+    <h5 className="mb-2 text-xs font-semibold">最近任务前后内存（最多 24 条）</h5>
+    <RecoveryRows items={recovery.recent||[]}/>
+   </div>
+   {recovery.previous?.length>0&&<details className="rounded-md border border-line px-3 py-2"><summary className="cursor-pointer text-xs font-medium">上次进程留存的回收记录（非完整历史）</summary><RecoveryRows items={recovery.previous}/></details>}
+  </Section>}
   <Section title="同步启停与重启恢复" description="普通同步按持久化意图恢复，首次安装、旧版本未知状态及维护/恢复安全门禁优先。">
    <FieldGrid items={[['运行状态',status.sync?.paused?'已暂停':status.sync?.running?'同步中':'待命'],['已持久化意图',status.sync?.intent?.known?(status.sync.intent.enabled?'开启':'暂停'):'未知'],['恢复原因',({first_start:'首次初始化',legacy_state_unknown:'旧版本状态未知',persisted_pause:'保持暂停',restart_recovered:'重启自动恢复',operator_pause:'人工暂停',operator_resume:'人工恢复',interrupted_import:'导入中断',pg_maintenance:'PG 维护',pg_maintenance_interrupted:'PG 维护中断',catchup_completed:'追平完成',source_or_restore_changed:'恢复代次或来源变化',invalid_state:'状态无效',persistence_failed:'持久化失败',pg_maintenance_completed:'PG 维护完成'} as Obj)[status.sync?.intent?.reason]||'—'],['自动恢复时间',time(status.sync?.intent?.recovered_at)],['状态更新时间',time(status.sync?.intent?.updated_at)],['状态错误',status.sync?.intent?.error||'—']]}/>
   </Section>
@@ -59,7 +87,7 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
    <FieldGrid items={[['当前 Pod 重启次数',integer(restart?.restart_count)],['上次终止原因',restart?.known?(restart.reason||'未知'):'未知'],['退出码',restart?.known?integer(restart.exit_code):'—'],['信号',restart?.known?integer(restart.signal):'—'],['终止时间',restart?.known&&restart.finished_at?new Date(restart.finished_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'],['来源',restart?.known?'Kubernetes lastState':restart?.unavailable||'等待采样']]}/>
   </Section>
   <Section title="Analytics Site · Go 进程" description="应用自身 Go 运行时内存，不含 DuckDB 原生分配及独立 Redis；软限制不是容器硬上限。">
-   <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['Go 管理内存（估计）',formatBytes(go.managed_bytes)],['Go 软限制',Number(go.soft_limit_bytes)>9e18?'未设限':formatBytes(go.soft_limit_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
+   <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['Go 管理内存（估计）',formatBytes(go.managed_bytes)],['Go 软限制',Number(go.soft_limit_bytes)>9e18?'未设限':formatBytes(go.soft_limit_bytes)],['GOGC',known(go.gc_percent)?integer(go.gc_percent):'—'],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
   </Section>
   {guard.current&&<Section title="容器资源保护与重启诊断" description="基于工作集、PSI 和内存事件保护预热；新查询及同步在安全边界按实际压力缩减预算或推迟。无采样时不推断故障。" testid="warm-resource-guard">
    <MemoryBar used={g.working_set_bytes} limit={g.memory_limit_bytes} label="容器工作集（扣除可回收 inactive_file）"/>
@@ -71,6 +99,7 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
   <Section title="DuckDB · 分析引擎" description="嵌入式引擎，查询与写入串行执行；内存为最近一次任务结束前的缓冲管理器采样，不是实时 RSS 或实际峰值。" extra={<span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">{d.version||'版本待采样'} · {running}</span>} testid="duckdb-diagnostics">
    <MemoryBar used={d.buffer_memory_bytes} limit={memLimit} label="最近缓冲内存 / 该任务预算"/>
    <FieldGrid items={[['日常配置内存预算',known(d.memory_limit_mb)?d.memory_limit_mb+' MB':'—'],['最近缓冲内存',formatBytes(d.buffer_memory_bytes)],['采样最大缓冲内存',formatBytes(d.observed_peak_bytes)],['最近临时磁盘占用',formatBytes(d.temporary_storage_bytes)],['临时磁盘上限',known(d.spill_limit_mb)?d.spill_limit_mb+' MB':'—'],['执行线程',integer(d.threads)],['等待任务',integer(d.waiting)],['运行状态',running],['当前任务内存预算',d.active_budget?.memory_mb?d.active_budget.memory_mb+' MB':'—'],['当前任务线程',d.active_budget?.threads?integer(d.active_budget.threads):'—'],['读取任务（累计）',integer(d.read_jobs)],['写入任务（累计）',integer(d.write_jobs)],['失败任务（累计）',integer(d.failed_jobs)],['最近任务耗时',d.last_finished?latency(d.last_job_ms):'—'],['明细 Parquet 文件',integer(d.fact_files)],['物理明细行（含版本）',integer(d.fact_physical_rows)],['排行状态文件 / 行',integer(d.rank_state_files)+' / '+integer(d.rank_state_rows)],['总览状态文件 / 行',integer(d.overview_state_files)+' / '+integer(d.overview_state_rows)],['最近排行输入估算',integer(d.last_rank?.input_estimate)],['历史分桶复用数',integer(d.last_rank?.reused_stage_chunks)],['历史分桶复用字节',formatBytes(d.last_rank?.reused_stage_bytes)],['历史聚合复用桶',integer(d.last_rank?.reused_prefix_buckets)],['请求增量计算桶',integer(d.last_rank?.delta_buckets)],['增量回退桶',integer(d.last_rank?.delta_fallbacks)],['最近排行处理桶数',d.last_rank?integer(d.last_rank.completed)+' / '+integer(d.last_rank.buckets+d.last_rank.split_retries):'—'],['排行临时分桶文件',formatBytes(d.last_rank?.staged_bytes)],['最近排行分桶 / 聚合',d.last_rank?latency(d.last_rank.stage_ms)+' / '+latency(d.last_rank.aggregate_ms):'—'],['活跃快照大小',storage.active_size_known?formatBytes(storage.active_bytes):'—']]}/>
+   {d.allocator_options&&<div className="rounded-lg border border-line p-3"><h5 className="mb-2 text-xs font-semibold">DuckDB 原生分配器回收设置（最近连接）</h5><FieldGrid items={Object.entries(d.allocator_options).map(([key,ok])=>[key,ok?'设置已接受':'不支持或设置失败'])}/><p className="mt-2 text-xs text-muted">设置被接受不等于原生内存已归还，实际效果请结合回收记录判断。</p></div>}
    <p className="text-xs leading-5 text-muted">最近采样：{lastSample}。{d.sample_attempt_at&&!d.sample_ok?'最近采样未成功；保留上次观测值。':''}任务结束后连接关闭；采样最大值仅为本进程已观测样本最大值。物理行数不等于去重后的日志总数。</p>
   </Section>
   <Section title="Redis · 独立缓存服务" description="实例内存、连接与命中统计来自 Redis INFO；共享 Redis 时包含其他应用及数据库的活动。" extra={<span className={'rounded-full px-3 py-1 text-xs font-medium '+(status.redis_ok===true?'bg-emerald-50 text-emerald-700':status.redis_ok===false?'bg-rose-50 text-rose-700':'bg-slate-100 text-slate-600')}>{redisState}{r.version?' · '+r.version:''}</span>} testid="redis-diagnostics">

@@ -3,6 +3,7 @@ type Obj=Record<string,any>
 export const queryJobErrors:Obj={
  QUERY_QUEUE_FULL:'后台计算队列已满，请等待已有任务或取消不需要的任务',
  RESOURCE_MEMORY_PRESSURE:'容器内存压力过高，已推迟新计算，请稍后重试',WARM_TARGET_COOLDOWN:'异常中断或高压取消的预热目标正在冷却',
+ WARM_CATCHUP_PRIORITY:'严重数据积压，自动预热为同步追平让行',
  WARM_DEFERRED:'当前有查询或维护任务，预热请在空闲时重试',
  WARM_PREEMPTED:'预热已为查询、维护任务或资源保护让行；已完成的缓存保留，可稍后重试',
  WARM_STARTUP_DELAY:'服务刚启动，等待资源稳定',WARM_RESTART_COOLDOWN:'上次运行可能在预热期间中断，正在重启保护退避',WARM_RESOURCE_PRESSURE:'资源压力较高，暂缓预热',WARM_RESOURCE_THROTTLED:'资源紧张，降低预热频率',WARM_GUARD_STORAGE_ERROR:'无法保存资源保护记录，暂缓预热',WARM_INTERRUPTED:'上次预热中断，保留已完成进度并等待续跑',WARM_CHECKPOINT_WRITE_FAILED:'预热断点写入失败，重启后可能无法恢复最新进度',WARM_CHECKPOINT_READ_FAILED:'无法读取预热断点，请重新检查并启动缺失日期预热',
@@ -90,7 +91,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
   <Panel title="完整自然日缓存" extra={<Badge tone={policy.auto_enabled?'good':'warn'}>{policy.auto_enabled?'自动预热开启':'自动预热关闭'}</Badge>}>
    <div className="p-5 space-y-3">
     <p className="text-sm text-muted">总览 <b>{dailyRows.filter(v=>v.overview===true).length} / {dailyRows.length}</b> · 五维排行 <b>{dailyRows.filter(v=>v.ranking===true).length} / {dailyRows.length}</b>。自动预热最近 {policy.days??'—'} 天；手动补热覆盖全部完整历史日期，不受自动开关及天数限制。</p>
-    <p className="text-xs text-muted">自动预热：{!policy.auto_enabled?'已关闭':policy.blocked_reason?queryJobErrors[policy.blocked_reason]||policy.blocked_reason:auto.state==='running'?'正在计算':auto.state==='failed'?'上次失败':auto.state==='waiting'?'等待让行结束':'空闲检查'} {auto.target||''} {auto.error?queryJobErrors[auto.error]||auto.error:''} {auto.updated?date(auto.updated):''}。策略在「系统设置 → 缓存与预热」修改。</p>
+    <p className="text-xs text-muted">自动预热：{!policy.auto_enabled?'已关闭':policy.blocked_reason?queryJobErrors[policy.blocked_reason]||policy.blocked_reason:auto.state==='running'?'正在计算':auto.state==='failed'?'上次失败':auto.state==='waiting'?'等待让行结束':'空闲检查'} {auto.target||''} {auto.error?queryJobErrors[auto.error]||auto.error:''} {auto.updated?date(auto.updated):''}。{policy.history_deferred?'当前积压超过1小时，暂缓自动历史预热。':''}策略在「系统设置 → 缓存与预热」修改。</p>
     <div className="flex flex-wrap items-center gap-3">
      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={dailyOverview} disabled={dailyActive} onChange={e=>setDailyOverview(e.target.checked)}/>经营总览</label>
      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={dailyRanking} disabled={dailyActive} onChange={e=>setDailyRanking(e.target.checked)}/>五维排行</label>

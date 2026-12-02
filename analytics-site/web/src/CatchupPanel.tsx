@@ -1,4 +1,5 @@
 import React,{useState,useEffect,useRef} from 'react'
+import CatchupTuning from './CatchupTuning'
 const stamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 
 export default function CatchupPanel({status,active,pending,reload,post,reportError,toast,Btn,Badge,Modal}:any){
@@ -8,6 +9,7 @@ export default function CatchupPanel({status,active,pending,reload,post,reportEr
  const sync=status?.sync||{},cp=sync.bulk_checkpoint
  const snapshot=status?.snapshot||{},lag=Number(status?.lag_seconds??-1)
  const resume=!!cp?.catchup
+ const stable=status?.memory_recovery?.strategy==='stable'
  useEffect(()=>{
   if(cp?.catchup){setPGTimeout(String(cp.source_timeout_seconds||60));setRate(String(cp.io_bytes_per_second/1e6));setBatch(String(cp.batch_size));setAuto(!!cp.auto_resume)}else if(status?.catchup_defaults){setRate(String(status.catchup_defaults.io_bytes_per_second/1e6));setBatch(String(status.catchup_defaults.batch_size))}
  },[cp?.id,status?.catchup_defaults?.io_bytes_per_second,status?.catchup_defaults?.batch_size])
@@ -32,12 +34,14 @@ export default function CatchupPanel({status,active,pending,reload,post,reportEr
    <label className="flex flex-col gap-1 text-xs text-muted">应用层估算 I/O（MB/s，1–16）<input type="number" min={1} max={16} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={rate} disabled={active||busy} onChange={e=>setRate(e.target.value)}/></label>
    <label className="flex flex-col gap-1 text-xs text-muted">每批最大行数（1–10000）<input type="number" min={1} max={10000} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={batch} disabled={active||busy} onChange={e=>setBatch(e.target.value)}/></label>
   </div>
+  {stable&&<p className="text-xs text-muted">稳定优先：输入行数为请求上限，实际每页通常 ≤1,000 行；大积压且连续健康时逐级提升，最多 3,000 行 / 320 MB（仍受配置与容器上限约束）。I/O 限速不自动提高。</p>}
+  {sync.catchup_tuning?.scope==='quick'&&<CatchupTuning sync={sync} compact/>}
   <label className="flex max-w-[230px] flex-col gap-1 text-xs text-muted">PG 单条语句超时（秒，5–120）<input aria-label="快速追平 PG 超时" type="number" min={5} max={120} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={pgTimeout} disabled={active||busy} onChange={e=>setPGTimeout(e.target.value)}/></label>
   <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={auto} disabled={active||busy} onChange={e=>setAuto(e.target.checked)}/>成功发布后自动恢复普通同步</label><Btn primary disabled={!ready} onClick={()=>setConfirm(true)}>{resume?'从断点继续追平':'开始限速追平'}</Btn></div>
   {active&&sync.bulk_import?.catchup&&sync.bulk_import?.auto_resume&&<p className="text-xs text-amber-800">本次追平已启用自动恢复，运行期间不能再次请求暂停普通同步。若需完成后保持暂停，请停止任务并从断点续跑时取消自动恢复，或完成后再暂停。停止请求如果恰逢最终发布，已提交数据仍保留，但普通同步不会自动恢复。</p>}
   {!sync.paused&&<p className="text-xs text-muted">普通同步已在自动追赶。如需加速，请先暂停并等待当前轮次结束。</p>}
   {cp&&!resume&&<p className="text-xs text-amber-800">已有历史导入断点，完成该断点后才能启动追平。</p>}
   <p className="text-xs leading-5 text-muted">继承当前容器及维护引擎预算；应用层限速估算 PG 页及写入明细，不是原生 DuckDB 重建的物理 I/O 硬限速。停止与失败时保留断点，不跳过积压。</p>
-  {confirm&&<Modal title={resume?'确认恢复快速追平':'确认启动快速追平'} onClose={()=>setConfirm(false)}><div className="space-y-4"><p className="text-sm leading-6 text-muted">将按 {rate} MB/s 估算限速、每批最多 {batch} 条执行，使用独立维护引擎预算。确认生产环境资源余量和宿主 I/O 硬限制，避免影响业务；完成后{auto?'自动':'手动'}恢复普通同步。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setConfirm(false)}>取消</Btn><Btn primary disabled={!ready} onClick={start}>确认</Btn></div></div></Modal>}
+  {confirm&&<Modal title={resume?'确认恢复快速追平':'确认启动快速追平'} onClose={()=>setConfirm(false)}><div className="space-y-4"><p className="text-sm leading-6 text-muted">将按 {rate} MB/s 估算限速、请求每批最多 {batch} 条执行，{stable?'使用自适应临时预算（实际行数和内存可能低于请求上限）':'使用独立维护引擎预算'}。确认生产环境资源余量和宿主 I/O 硬限制，避免影响业务；完成后{auto?'自动':'手动'}恢复普通同步。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setConfirm(false)}>取消</Btn><Btn primary disabled={!ready} onClick={start}>确认</Btn></div></div></Modal>}
  </section>
 }

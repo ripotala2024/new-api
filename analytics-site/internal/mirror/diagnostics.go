@@ -42,11 +42,15 @@ type EngineMetrics struct {
  OverviewStateFiles int `json:"overview_state_files"`
  OverviewStateRows int64 `json:"overview_state_rows"`
  LastRank *RankWorkMetrics `json:"last_rank,omitempty"`
+ AllocatorOptions map[string]bool `json:"allocator_options,omitempty"`
 }
 
 func(s *Store) startEngineJob(kind string)time.Time{
  now:=time.Now()
+ var observed memoryObservation
+ if s.recovery!=nil{observed=observeMemory()}
  s.engineMu.Lock()
+ s.jobMemory=observed
  s.engine.ActiveJob=kind
  s.engine.ActiveSince=now.Unix()
  s.engineMu.Unlock()
@@ -55,10 +59,11 @@ func(s *Store) startEngineJob(kind string)time.Time{
 
 func(s *Store) finishEngineJob(ctx context.Context,db *sql.DB,start time.Time,jobErr error){
  finished:=time.Now()
+ allowSample:=!s.stableResources()||memoryPressureLevel(resourceSample())<1
  s.engineMu.Lock()
  // At most one tiny metadata query every ten seconds on the existing
  // connection. A cancelled/failed operation must not trigger extra SQL.
- sample:=db!=nil&&jobErr==nil&&ctx.Err()==nil&&(s.engine.SampleAttemptAt==0||finished.Unix()-s.engine.SampleAttemptAt>=10)
+ sample:=allowSample&&db!=nil&&jobErr==nil&&ctx.Err()==nil&&(s.engine.SampleAttemptAt==0||finished.Unix()-s.engine.SampleAttemptAt>=10)
  if sample{s.engine.SampleAttemptAt=finished.Unix();s.engine.SampleOK=false}
  s.engineMu.Unlock()
  if sample{
@@ -79,7 +84,12 @@ func(s *Store) finishEngineJob(ctx context.Context,db *sql.DB,start time.Time,jo
    s.engineMu.Unlock()
   }
  }
- if db!=nil{_ = db.Close()}
+ var closeOK *bool
+ if db!=nil{ok:=db.Close()==nil;closeOK=&ok}
+ if s.recovery!=nil{
+  s.engineMu.Lock();kind,before:=s.engine.ActiveJob,s.jobMemory;s.engineMu.Unlock()
+  s.recovery.finish(s.resourceLane,kind,start,before,observeMemory(),closeOK)
+ }
  s.engineMu.Lock()
  defer s.engineMu.Unlock()
  if s.engine.ActiveJob=="write"{s.engine.WriteJobs++}else{s.engine.ReadJobs++}

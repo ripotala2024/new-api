@@ -66,6 +66,12 @@ def check():
         status=request("/status")
     d=status["duckdb"]; r=status["redis"]
     assert d["memory_limit_mb"]==400 and d["threads"]==1 and d["spill_limit_mb"]==256,d
+    recovery=status["memory_recovery"]
+    assert recovery["strategy"]=="stable" and recovery["shared_engine_slot"],recovery
+    assert d["sample_budget"]["memory_mb"]<=256,d
+    assert set(d["allocator_options"])=={"allocator_background_threads","allocator_flush_threshold","allocator_bulk_deallocation_flush_threshold"},d
+    assert recovery["recent"],recovery
+    assert status["go_memory"]["gc_percent"]==50,status["go_memory"]
     assert d["version"] and d["sampled_at"]>0 and d["buffer_memory_bytes"]>=0 and d["temporary_storage_bytes"]>=0,d
     assert d["write_jobs"]>=1 and d["fact_files"]>=4 and d["rank_state_files"]>=1,d
     assert r["info_ok"] and r["version"] and r["used_memory_bytes"]>0 and r["peak_bytes"]>=r["used_memory_bytes"],r

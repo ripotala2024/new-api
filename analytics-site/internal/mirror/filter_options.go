@@ -26,7 +26,7 @@ func(s *Store) filterOptions(ctx context.Context,m Manifest,q Query,field,term s
  timeColumn:="created_at";if q.Category!="common"{timeColumn="submit_time"}
  seen:=map[string]bool{}
  nameColumn:=map[string]string{"user_id":"username","token_id":"token_name","channel_id":"channel_name"}[field]
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   for i,d:=range logDays(m,q){
    if i>=60{out.Complete=false;break}
    if e:=ctx.Err();e!=nil{return e}

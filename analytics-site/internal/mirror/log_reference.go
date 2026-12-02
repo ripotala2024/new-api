@@ -4,7 +4,7 @@ import("context";"database/sql";"encoding/base64";"encoding/json";"errors")
 func(s *Store) referenceList(ctx context.Context,m Manifest,q Query,limit int,after string)(out LogPage,err error){
  if limit<1||limit>200{return out,errors.New("invalid page size")}
  p,err:=plan(q);if err!=nil{return out,err};cur,err:=parseCursor(after);if err!=nil{return out,err}
- err=s.Read(ctx,func(db *sql.DB)error{
+ err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   base:=s.relation(m,q.Category,q.Start,q.End,false)
   if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&out.Total);e!=nil{return e}
   pred:=p.Predicate;args:=append([]any{},p.Args...)
