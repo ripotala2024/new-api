@@ -35,21 +35,26 @@ type embedClaims struct {
 }
 func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"}
 
-// Only a canonical HTTPS origin can be interpolated into frame-ancestors.
-// No paths, credentials, wildcards, whitespace, or CSP delimiters.
+// Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
+// wildcards, whitespace, or CSP delimiters in frame-ancestors.
 func embedOrigin(raw string)(string,bool){
  if raw==""||len(raw)>512||strings.ContainsAny(raw," \t\r\n;,'\"*\\"){return "",false}
  u,e:=url.Parse(strings.TrimSuffix(raw,"/"))
- if e!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawPath!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||u.Opaque!=""{return "",false}
+ if e!=nil||u==nil||(u.Scheme!="https"&&u.Scheme!="http")||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawPath!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||u.Opaque!=""{return "",false}
  host:=strings.ToLower(u.Hostname())
- if net.ParseIP(host)==nil{
+ ip:=net.ParseIP(host)
+ if u.Scheme=="http"&&host!="localhost"&&(ip==nil||!ip.IsLoopback()){return "",false}
+ if ip==nil{
   for _,c:=range host{if !(c>='a'&&c<='z'||c>='0'&&c<='9'||c=='.'||c=='-'){return "",false}}
  }else if strings.Contains(host,":"){host="["+host+"]"}
  port:=u.Port()
- if port!=""{n,e:=strconv.Atoi(port);if e!=nil||n<1||n>65535{return "",false};if n!=443{host+=":"+strconv.Itoa(n)}}
- return "https://"+host,true
+ if port!=""{n,e:=strconv.Atoi(port);if e!=nil||n<1||n>65535{return "",false};if !(u.Scheme=="https"&&n==443||u.Scheme=="http"&&n==80){host+=":"+strconv.Itoa(n)}}
+ return u.Scheme+"://"+host,true
 }
-func(s *Server) embedAvailable()bool{return s.opt.Mode=="mirror"&&!s.opt.InsecureHTTP}
+// InsecureHTTP configures only the standalone administrator cookie.
+// Embed tickets use request headers, not cookies. TLS termination and
+// local HTTP must not disable authentication against the fixed mirror PG.
+func(s *Server) embedAvailable()bool{return s.opt.Mode=="mirror"}
 func(s *Server) signEmbed(kind string,c embedClaims)(string,error){
  raw,e:=json.Marshal(c);if e!=nil{return "",e}
  body:=base64.RawURLEncoding.EncodeToString(raw)
@@ -98,7 +103,7 @@ func(s *Server) releaseEmbedIssue(){s.embedIssueMu.Lock();s.embedIssueBusy=false
 // Called server-to-server by ops-site with its existing registered station
 // SK + UID. No client-supplied authentication endpoint, no shared embed key.
 func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
- if !s.embedAvailable(){fail(w,403,"EMBED_SECURE_MIRROR_REQUIRED");return}
+ if !s.embedAvailable(){fail(w,403,"EMBED_MIRROR_REQUIRED");return}
  if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
  token,uid,valid:=validEmbedCredential(r.Header.Get("Authorization"),r.Header.Get("New-Api-User"))
  if !valid{fail(w,401,"EMBED_ADMIN_REQUIRED");return}
@@ -155,7 +160,7 @@ func embeddedRouteAllowed(r *http.Request)bool{
  return false
 }
 func(s *Server) exchangeEmbed(w http.ResponseWriter,r *http.Request){
- if !s.embedAvailable(){fail(w,403,"EMBED_SECURE_MIRROR_REQUIRED");return}
+ if !s.embedAvailable(){fail(w,403,"EMBED_MIRROR_REQUIRED");return}
  if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
  var b struct{SKey string `json:"skey"`;Frame string `json:"frame"`;Page string `json:"page"`}
  if decode(w,r,&b)!=nil{fail(w,400,"INVALID_EMBED_TICKET");return}

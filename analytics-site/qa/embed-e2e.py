@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Only for the ephemeral mirror fixture. HTTP loopback models the TLS proxy hop."""
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-BASE='http://127.0.0.1:3005'
+BASE=os.environ.get('ANALYTICS_EMBED_E2E_BASE','http://127.0.0.1:3005')
 API='/api/analytics/v1'
 PARENT='https://ops.example.test'
 SK='a1111111111111111111111111111111'
@@ -49,6 +50,8 @@ for uid,sk in [(101,'x'*32),(102,SK),(102,'b2222222222222222222222222222222'),
                (103,'c3333333333333333333333333333333'),(104,'d4444444444444444444444444444444')]:
     issue(uid,sk,expected=403)
 issue(101,SK,expected=400,parent='https://bad.example/path')
+issue(101,SK,expected=400,parent='http://public.example.test')
+issue(101,SK,expected=400,parent='http://192.168.1.5:3002')
 issue(101,SK,expected=400,page='settings')
 grant=issue(101,SK)
 frame,ticket=grant['frame'],grant['ticket']
@@ -72,3 +75,13 @@ call(API+'/me',headers={**headers,'X-Analytics-Embed-Frame':other['frame']},expe
 call(API+'/admin/config',headers=headers,expected=403)
 call(API+'/admin/sync','POST',{},headers,403)
 print('PASS: source administrator SK/UID, revoked/ordinary users, frame scope, single use, read-only session')
+
+# Exact localhost parent must work with either standalone cookie mode.
+for local_parent in ('http://localhost:3002','http://127.0.0.1:3002','http://[::1]:3002'):
+    grant=issue(101,SK,parent=local_parent)
+    assert 'frame-ancestors '+local_parent+';' in html(grant['frame'])['Content-Security-Policy']
+    local_session=call(API+'/embed/session','POST',{'skey':grant['ticket'],'frame':grant['frame'],'page':'overview'})[0]['session']
+    local_headers={'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':grant['frame'],'X-Analytics-Embed-Session':local_session}
+    assert call(API+'/me',headers=local_headers)[0]['role']=='embed-readonly'
+    call(API+'/admin/config',headers=local_headers,expected=403)
+print('PASS: localhost HTTP parents, exact CSP and unchanged authorization fences')

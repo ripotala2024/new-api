@@ -27,8 +27,12 @@ func TestRetiredEmbedConfigLoadsOldEncryptedHistoryAndLocks(t *testing.T){
  rate:="7.1"
  changed,e:=c.candidate(c.state.Current.Version,map[string]*string{"ANALYTICS_CURRENCY_RATE":&rate},nil);if e!=nil{t.Fatal(e)}
  if _,ok:=changed[embedSecretKey];ok{t.Fatal("retired override retained")}
- s:=&Server{opt:Options{Mode:"mirror"}}
- if !s.embedConfigurationStatus(c).Available{t.Fatal("old locks disabled new authentication")}
+ for _,insecure:=range []bool{false,true}{
+  s:=&Server{opt:Options{Mode:"mirror",InsecureHTTP:insecure}}
+  status:=s.embedConfigurationStatus(c)
+  if !status.Available||status.SecureCookies==insecure{t.Fatal("embed availability coupled to cookie policy",status)}
+ }
+ if (&Server{opt:Options{Mode:"demo"}}).embedConfigurationStatus(c).Available{t.Fatal("demo embedding enabled")}
 }
 func TestEmbedLocalReplayProbe(t *testing.T){
  calls:=0;var nonce string
