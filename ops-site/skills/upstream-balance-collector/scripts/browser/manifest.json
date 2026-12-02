@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "source": "ops-site/internal/feature/datasource/rpa_adapter.go",
+  "adapters": {
+    "bigmodel": {
+      "file": "bigmodel.js",
+      "reload_before_extract": false
+    },
+    "claudecn": {
+      "file": "claudecn.js",
+      "reload_before_extract": false
+    },
+    "cloubic": {
+      "file": "cloubic.js",
+      "reload_before_extract": false
+    },
+    "deepseek": {
+      "file": "deepseek.js",
+      "reload_before_extract": true
+    },
+    "icodeeasy": {
+      "file": "icodeeasy.js",
+      "reload_before_extract": false
+    },
+    "kimi": {
+      "file": "kimi.js",
+      "reload_before_extract": true
+    },
+    "krill": {
+      "file": "krill.js",
+      "reload_before_extract": false
+    },
+    "neko": {
+      "file": "neko.js",
+      "reload_before_extract": false
+    },
+    "onebool": {
+      "file": "onebool.js",
+      "reload_before_extract": false
+    },
+    "opencrow": {
+      "file": "opencrow.js",
+      "reload_before_extract": false
+    },
+    "uniaix": {
+      "file": "uniaix.js",
+      "reload_before_extract": false
+    }
+  }
+}
