@@ -74,12 +74,22 @@ def run(c, token="", evidence_dir=None):
             if token:
                 raise CollectError("forbidden")
             value, observations = browser_query(c, timeout)
-            result.update(source="legacy_rpa",balance=value)
+            # Retain the observed zero as a receipt, not a confirmed balance.
+            result.update(source="legacy_rpa",balance=value if value != 0 else None)
             result["evidence"].append(dict(kind="receipt",artifact_ref=None,field="balance",amount=value,
-                                           currency=None,raw_excerpt=None,account_verified=False))
+                                           currency=None,raw_excerpt="legacy field; explicit source unverified",account_verified=False))
             for field, amount in observations.items():
                 result["evidence"].append(dict(kind="receipt",artifact_ref=None,field=field,amount=amount,
                                                currency=None,raw_excerpt="legacy field; window unverified",account_verified=False))
+            if evidence_dir:
+                # Store only the numeric candidate receipt and the version of the
+                # actual fixed adapter; never the page, token, or session storage.
+                path = pathlib.Path(__file__).resolve().parent / "browser" / (c["adapter"] + ".js")
+                ref = receipt(evidence_dir, dict(target_id=c["target_id"],account_ref=c["account_ref"],
+                              site_type="rpa",adapter=c["adapter"],adapter_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                              collected_at=dt.datetime.now(dt.timezone.utc).isoformat(),evidence=result["evidence"]))
+                for item in result["evidence"]:
+                    item["artifact_ref"] = ref
         else:
             value, currency, kind, excerpt = protocol_query(c,token,timeout)
             result.update(source="approved_protocol",balance=value,currency=currency,balance_kind=kind)
