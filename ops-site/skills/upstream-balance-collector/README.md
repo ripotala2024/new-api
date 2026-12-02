@@ -1,6 +1,6 @@
 # 上游余额采集专家 / upstream-balance-collector
 
-版本：0.2.0（脚本优先、独立验证版）。来源：ops-site 当前 6 种协议及 11 个 RPA 适配器。
+版本：0.2.1（脚本优先、独立验证版）。来源：ops-site 当前 6 种协议及 11 个 RPA 适配器。
 
 ## 运行方式
 
@@ -17,6 +17,9 @@ Python 3.11+；协议查询只用标准库，浏览器查询另外需要宿主�
 
 ```sh
 python3 scripts/query.py --list
+python3 scripts/doctor.py --require-package
+# 使用浏览器采集时额外检查已安装 CLI（不启动浏览器、不访问站点）：
+python3 scripts/doctor.py --require-package --check-browser
 ```
 
 可信调度器把 operator config 经 stdin 交给执行器。密钥仅由独立可信进程的 BALANCE_SKILL_TOKEN 环境变量注入，不进入模型、配置 JSON、命令行或日志。执行器及其工作目录、凭据、网络权限不能直接暴露给通用专家的 Bash；管理员必须先设置站点、账号、只读权限、独立 profile 和出口限制。
@@ -33,9 +36,9 @@ python3 scripts/query.py --list
 python3 scripts/query.py --evidence-dir /path/to/private/evidence < operator-config.json
 ```
 
-new-api 另需 user_id；kiro 的币种是 CREDIT；kimi 使用固定官方 API origin。浏览器站点 site_type=rpa、adapter 为 manifest 中的名字、profile 为预先绑定的独立 Octop profile；不能设置协议 Token。base_url 是该 profile 已打开的准确余额页，允许 SPA fragment，不允许查询参数。
+new-api 另需 user_id；kiro 的币种是 CREDIT；kimi 使用固定官方 API origin。浏览器站点 site_type=rpa、adapter 为 manifest 中的名字、profile 为预先绑定的独立 Octop profile；不能设置协议 Token。base_url 是该 profile 已打开的准确余额页，允许 SPA fragment，不允许查询参数。含固定跨域 API 的适配器（Cloubic、Krill、BigModel）须将对应 API origin 加入 allowed_origins；同一 profile 必须串行运行，防止重载或标签切换互相干扰。
 
-退出码：0=success（协议字段明确、可信运营侧已核验绑定且成功保存脱敏证据）；3=candidate（待核验，不能自动入库）；4=failed/human_required（JSON 内区分错误）；2=配置/执行错误。不要用退出码代替业务字段检查。HTTP 超时与浏览器执行预算已设，调用方还必须设置总任务硬超时。HTTP 禁止重定向；浏览器跨域网络访问仍需宿主出口规则。旧 RPA 脚本仅返回候选金额，其他消费观察值以 receipt 证据保留，未核实的窗口不写入消费字段。当前并非所有 RPA 都可无 AI 确认；后续需对每站补齐原始证据及账户绑定后逐站启用自动通过。
+退出码：0=success（协议字段明确、可信运营侧已核验绑定且成功保存脱敏证据）；3=candidate（待核验，不能自动入库）；4=failed/human_required（JSON 内区分错误）；2=配置/执行错误。不要用退出码代替业务字段检查。HTTP 超时与浏览器执行预算已设，调用方还必须设置总任务硬超时。HTTP 禁止重定向；浏览器跨域网络访问仍需宿主出口规则。旧 RPA 脚本仅返回候选金额，若指定私有 evidence-dir，会保存带脚本 SHA256 的候选收据（包括未确认的零值观察）。其他消费观察值以 receipt 证据保留，未核实的窗口不写入消费字段。当前并非所有 RPA 都可无 AI 确认；后续需对每站补齐原始证据及账户绑定后逐站启用自动通过。
 
 ## Octop 专家安装
 
@@ -51,9 +54,11 @@ python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa
 python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa_adapter.go --check
 python3 "$S/tests/check_contract.py"
 python3 "$S/tests/test_script_runner.py"
-python3 "$S/scripts/package_skill.py" --source internal/feature/datasource/rpa_adapter.go --output /tmp/upstream-balance-collector.zip
+python3 "$S/tests/test_installed_skill.py"
+# 或直接执行全量离线测试 + 可复现 ZIP + 解包自检：
+python3 "$S/scripts/release.py" --output /tmp/upstream-balance-collector-0.2.1.zip
 ```
 
-ZIP 包含 SKILL.md、references、schemas、Python 执行器及全部 JS，不包含账号、配置、日志、缓存、编译产物或测试数据。协议 Python 分支目前与生产 Go 实现并存（部署独立性优先），必须保持协议回归测试及口径同步；后续评估统一共享实现。真实登录态、余额证据、口径与 Octop 兼容性未验收前，禁止切换生产采集。
+ZIP 包含 SKILL.md、references、schemas、Python 执行器、doctor.py、PACKAGE.json 文件哈希清单及全部 JS，不包含账号、配置、日志、缓存、编译产物或测试数据。协议 Python 分支目前与生产 Go 实现并存（部署独立性优先），必须保持协议回归测试及口径同步；后续评估统一共享实现。真实登录态、余额证据、口径与 Octop 兼容性未验收前，禁止切换生产采集。
 
 官方参考：[Octop Browser](https://github.com/TencentCloud/octop-browser)、[官方 Skill](https://github.com/TencentCloud/octop-browser/blob/main/skills/octop-browser/SKILL.md)。
