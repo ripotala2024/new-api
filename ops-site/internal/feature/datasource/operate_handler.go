@@ -28,30 +28,36 @@ func newOperateHandler(store *datasourcestore.Store, reg *station.Registry, http
 
 // upsertRequest 是 POST /api/operate/stations 请求体。
 type upsertRequest struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BaseURL       string `json:"base_url"`
-	UID           int    `json:"uid"`
-	SK            string `json:"sk"`
-	IsDefault     bool   `json:"is_default"`
-	IsMain        bool   `json:"is_main"`
-	LatmonEnabled *bool  `json:"latmon_enabled"`
-	ErrmonEnabled *bool  `json:"errmon_enabled"`
-	Sort          int    `json:"sort"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	BaseURL          string  `json:"base_url"`
+	UID              int     `json:"uid"`
+	SK               string  `json:"sk"`
+	IsDefault        bool    `json:"is_default"`
+	IsMain           bool    `json:"is_main"`
+	LatmonEnabled    *bool   `json:"latmon_enabled"`
+	ErrmonEnabled    *bool   `json:"errmon_enabled"`
+	AnalyticsURL     *string `json:"analytics_url"`
+	AnalyticsSK      string  `json:"analytics_sk"`
+	ClearAnalyticsSK bool    `json:"clear_analytics_sk"`
+	Sort             int     `json:"sort"`
 }
 
-// stationView 是列表响应；永远不含明文 SK。
+// stationView 是列表响应；永远不含明文 SK 或分析站 SK。
 type stationView struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BaseURL       string `json:"base_url"`
-	UID           int    `json:"uid"`
-	SKMasked      string `json:"sk_masked"`
-	IsDefault     bool   `json:"is_default"`
-	IsMain        bool   `json:"is_main"`
-	LatmonEnabled bool   `json:"latmon_enabled"`
-	ErrmonEnabled bool   `json:"errmon_enabled"`
-	Sort          int    `json:"sort"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	BaseURL           string `json:"base_url"`
+	UID               int    `json:"uid"`
+	SKMasked          string `json:"sk_masked"`
+	IsDefault         bool   `json:"is_default"`
+	IsMain            bool   `json:"is_main"`
+	LatmonEnabled     bool   `json:"latmon_enabled"`
+	ErrmonEnabled     bool   `json:"errmon_enabled"`
+	AnalyticsURL      string `json:"analytics_url"`
+	AnalyticsSKMasked string `json:"analytics_sk_masked"`
+	HasAnalyticsSK    bool   `json:"has_analytics_sk"`
+	Sort              int    `json:"sort"`
 }
 
 // testRequest 支持未保存表单即席测试；SK 为空且 ID 非空时取库中原令牌。
@@ -75,7 +81,9 @@ func (h *operateHandler) List(w http.ResponseWriter, r *http.Request) {
 			ID: rec.ID, Name: rec.Name, BaseURL: rec.BaseURL, UID: rec.UID,
 			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, IsMain: rec.IsMain,
 			LatmonEnabled: !rec.LatmonDisabled, ErrmonEnabled: !rec.ErrmonDisabled,
-			Sort: rec.Sort,
+			AnalyticsURL: rec.AnalyticsURL, AnalyticsSKMasked: maskSecret(rec.AnalyticsSK),
+			HasAnalyticsSK: rec.AnalyticsSK != "",
+			Sort:           rec.Sort,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stations": views})
@@ -90,6 +98,7 @@ func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ID, req.Name = strings.TrimSpace(req.ID), strings.TrimSpace(req.Name)
 	req.BaseURL, req.SK = strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.SK)
+	req.AnalyticsSK = strings.TrimSpace(req.AnalyticsSK)
 	if req.ID == "" || req.Name == "" || req.BaseURL == "" || req.UID <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id/name/base_url required and uid>0"})
 		return
@@ -112,10 +121,31 @@ func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	if req.ErrmonEnabled != nil {
 		errmonDisabled = !*req.ErrmonEnabled
 	}
+	// 分析站 URL 指针语义：字段缺省时编辑沿用原值，显式空串清空，非空须为合法 HTTPS origin。
+	analyticsURL := existing.AnalyticsURL
+	if req.AnalyticsURL != nil {
+		rawURL := strings.TrimRight(strings.TrimSpace(*req.AnalyticsURL), "/")
+		if rawURL != "" {
+			parsed, ok := station.NormalizeAnalyticsOrigin(rawURL)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "分析站地址须为纯 HTTPS 根地址（如 https://analytics.example.com，不含路径或参数）"})
+				return
+			}
+			analyticsURL = parsed.String()
+		} else {
+			analyticsURL = ""
+		}
+	}
+	// 分析站 SK 非空时须满足分析站侧 ≥32 字节硬校验（analytics-site/internal/mirror/embed.go）。
+	if !req.ClearAnalyticsSK && req.AnalyticsSK != "" && len(req.AnalyticsSK) < 32 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "分析站 SK 长度不能少于 32 字节（需与分析站 ANALYTICS_EMBED_SKEY_SECRET 一致）"})
+		return
+	}
 	rec := datasourcestore.OperateRecord{
 		ID: req.ID, Name: req.Name, BaseURL: req.BaseURL, UID: req.UID,
 		SK: req.SK, IsDefault: req.IsDefault, IsMain: req.IsMain,
 		LatmonDisabled: latmonDisabled, ErrmonDisabled: errmonDisabled,
+		AnalyticsURL: analyticsURL, AnalyticsSK: req.AnalyticsSK, ClearAnalyticsSK: req.ClearAnalyticsSK,
 		Sort: req.Sort,
 	}
 	if err := h.store.UpsertOperate(rec); err != nil {
@@ -367,6 +397,17 @@ func maskSK(sk string) string {
 	return "sk-••••••" + sk[len(sk)-4:]
 }
 
+// maskSecret 脱敏通用密钥（如分析站嵌入 SK）：空串返回空，否则保留尾 4 位。
+func maskSecret(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	if len(secret) <= 4 {
+		return "••••"
+	}
+	return "••••••" + secret[len(secret)-4:]
+}
+
 // splitWhitelistIPs 把主站白名单串按逗号切分为有序、去重、非空的 IP/CIDR 列表。
 func splitWhitelistIPs(csv string) []string {
 	seen := map[string]bool{}
@@ -392,6 +433,7 @@ func (h *operateHandler) reload() error {
 		sts = append(sts, station.Station{
 			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
 			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+			AnalyticsURL: r.AnalyticsURL, AnalyticsSK: r.AnalyticsSK,
 		})
 		if r.IsDefault {
 			defaultID = r.ID

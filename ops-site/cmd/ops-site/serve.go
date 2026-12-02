@@ -148,6 +148,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		sts = append(sts, station.Station{
 			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
 			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+			AnalyticsURL: r.AnalyticsURL, AnalyticsSK: r.AnalyticsSK,
 		})
 		if r.IsDefault {
 			defaultID = r.ID

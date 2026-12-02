@@ -173,10 +173,95 @@ func TestProxy_UnknownID_404(t *testing.T) {
 
 func TestProxy_NonProxyableSite_400(t *testing.T) {
 	store := newLinkedTestStore(t)
-	// 登记一个 https 域名站点：不该走反代，handler 应拒绝。
-	mux, id := newProxyMux(t, store, "https://example.com")
+	// 非 http/https 协议不得走反代，handler 应拒绝。
+	mux, id := newProxyMux(t, store, "ftp://example.com")
 	resp := proxyGet(t, mux, id, "")
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestProxy_RewritesStrictSecureCookieAndOrigin 回归：关联站点（如 new-api 主站）
+// 下发 SameSite=Strict; Secure 的 session Cookie 时，经反代后 SameSite 必须降为 Lax，
+// Secure 跟随客户端到 ops-site 的协议（本地 HTTP=false，HTTPS/X-Forwarded-Proto=https 时为 true）；
+// 同时出站 Origin/Referer 还原为上游源，防止跨站策略或 WAF 拒收登录态。
+func TestProxy_RewritesStrictSecureCookieAndOrigin(t *testing.T) {
+	var gotOrigin, gotReferer string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		gotReferer = r.Header.Get("Referer")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "session",
+			Value:    "tok-123",
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+	cp := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	// 1. 本地 HTTP 客户端访问：Secure=false、SameSite=Lax，且 Origin/Referer 还原为上游。
+	req := httptest.NewRequest(http.MethodPost, prefix+"api/user/login", nil)
+	req.Header.Set("Origin", "http://localhost:3002")
+	req.Header.Set("Referer", "http://localhost:3002"+prefix+"login?next=1")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, upstream.URL, gotOrigin)
+	assert.Equal(t, upstream.URL+"/login?next=1", gotReferer)
+
+	var sess *http.Cookie
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == cp+"session" {
+			sess = c
+			break
+		}
+	}
+	require.NotNil(t, sess)
+	assert.Equal(t, http.SameSiteLaxMode, sess.SameSite)
+	assert.False(t, sess.Secure)
+	assert.Equal(t, prefix, sess.Path)
+
+	// 2. HTTPS 反向代理入站（X-Forwarded-Proto: https）：Secure=true。
+	httpsReq := httptest.NewRequest(http.MethodPost, prefix+"api/user/login", nil)
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsRR := httptest.NewRecorder()
+	mux.ServeHTTP(httpsRR, httpsReq)
+	require.Equal(t, http.StatusOK, httpsRR.Code)
+	sess = nil
+	for _, c := range httpsRR.Result().Cookies() {
+		if c.Name == cp+"session" {
+			sess = c
+			break
+		}
+	}
+	require.NotNil(t, sess)
+	assert.True(t, sess.Secure)
+	assert.Equal(t, http.SameSiteLaxMode, sess.SameSite)
+}
+
+func TestIsProxyableLinkedURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"https://api.lingmiaoai.com", true},
+		{"http://39.105.49.169:30000/console", true},
+		{"https://zyapi.xmsxb.com/", true},
+		{"ftp://example.com", false},
+		{"javascript:alert(1)", false},
+		{"/relative/path", false},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.raw)
+		require.NoError(t, err, c.raw)
+		assert.Equal(t, c.want, isProxyableLinkedURL(u), c.raw)
+	}
 }
 
 func TestProxy_RedirectRewrite(t *testing.T) {

@@ -299,19 +299,31 @@ func (r *statusRecorder) statusCode() int {
 // Handler 返回装配好的顶层 http.Handler。
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// stationsHandler 返回站点下拉列表 {stations:[{id,name}]}，绝不泄露 SK/base_url。
+// stationsHandler 返回站点下拉列表 {stations:[{id,name,is_default,analytics_configured}]}，绝不泄露 SK/base_url。
 func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
 	type stationView struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID                  string `json:"id"`
+		Name                string `json:"name"`
+		IsDefault           bool   `json:"is_default"`
+		AnalyticsConfigured bool   `json:"analytics_configured"`
 	}
 	out := []stationView{}
 	if s.opts.Deps.Stations != nil {
+		defaultID := s.opts.Deps.Stations.Default().ID
 		for _, st := range s.opts.Deps.Stations.All() {
-			out = append(out, stationView{ID: st.ID, Name: st.Name})
+			out = append(out, stationView{
+				ID:                  st.ID,
+				Name:                st.Name,
+				IsDefault:           st.ID == defaultID,
+				AnalyticsConfigured: st.HasAnalytics(),
+			})
 		}
 	}
-	writeJSON(w, map[string]any{"stations": out})
+	_, _, envConfigured := resolveEnvAnalyticsTarget()
+	writeJSON(w, map[string]any{
+		"stations":                 out,
+		"analytics_env_configured": envConfigured,
+	})
 }
 
 // featuresHandler 返回已启用功能导航 {features:[{id,title,path}]}。

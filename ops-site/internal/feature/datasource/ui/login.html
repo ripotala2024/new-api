@@ -28,6 +28,10 @@ body[data-ops-page="datasource-login"] .linked-login-state{position:absolute;ins
 <body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-login">
 <script>
 (function(){
+  if (window.top !== window.self) {
+    window.OPS_EMBED_NO_CHROME = true;
+    document.body.classList.add("ops-embed");
+  }
   var params = new URLSearchParams(location.search);
   var id = params.get("id") || "";
   var fallback = "/f/datasource/view?id=" + encodeURIComponent(id);
@@ -74,8 +78,7 @@ body[data-ops-page="datasource-login"] .linked-login-state{position:absolute;ins
   function isProxyable(raw){
     try{
       var u = new URL(raw);
-      if(u.protocol !== "http:") return false;
-      return /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])$/i.test(u.hostname);
+      return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
     }catch(_){ return false; }
   }
   function setFrame(url){
@@ -100,7 +103,7 @@ body[data-ops-page="datasource-login"] .linked-login-state{position:absolute;ins
       if(!site) throw new Error("站点不存在或已下线");
       title.textContent = "登录：" + site.name;
       externalURL = site.url;
-      if (!isProxyable(site.url)) externalButton.hidden = false;
+      externalButton.hidden = false;
       setFrame(site.url);
     })
     .catch(function(err){

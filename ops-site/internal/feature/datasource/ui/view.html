@@ -33,15 +33,12 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
   // 有 id → "linked-sites:<id>"；无 id（默认选首站）→ "linked-sites"。
   window.OPS_ACTIVE = id ? "linked-sites:" + id : "linked-sites";
 
-  // isProxyable：http 协议且 host 是 IP（IPv4 或含冒号的 IPv6）→ 走服务端反代。
-  // 与后端 isProxyableIPHTTP 等价，前端判定仅决定 iframe 指向，后端会二次校验。
+  // isProxyable：已登记的 http/https 关联站点统一走服务端反代（同源 iframe + 会话 Cookie 隔离），
+  // 解决 SameSite=Strict 的 HTTPS 业务站在跨站 iframe 中无法保持登录态的问题。
   function isProxyable(raw) {
     try {
       var u = new URL(raw);
-      if (u.protocol !== "http:") return false;
-      var host = u.hostname; // 已去端口；IPv6 去掉方括号
-      var ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-      return ipv4.test(host) || host.indexOf(":") >= 0;
+      return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
     } catch (_) { return false; }
   }
 
