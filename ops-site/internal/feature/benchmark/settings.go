@@ -66,8 +66,16 @@ func seedSettings() (*benchSettings,error) {
 		Defaults config.Defaults `yaml:"defaults"`
 		Storage config.Storage `yaml:"storage"`
 		Models []struct {
-			benchModel `yaml:",inline"`
+			Name string `yaml:"name"`
+			Workers int `yaml:"workers"`
+			QPS float64 `yaml:"qps"`
+			BaseURL *string `yaml:"base_url"`
 			Timeout *time.Duration `yaml:"timeout"`
+			Stream *bool `yaml:"stream"`
+			PromptTargetTokens *int `yaml:"prompt_target_tokens"`
+			MaxTokens *int `yaml:"max_tokens"`
+			Temperature *float64 `yaml:"temperature"`
+			Categories *[]string `yaml:"categories"`
 		} `yaml:"models"`
 	}
 	if err = yaml.Unmarshal(raw,&seed); err != nil { return nil, err }
@@ -79,7 +87,10 @@ func seedSettings() (*benchSettings,error) {
 	}, RetainDays:seed.Storage.RetainDays, Models:[]benchModel{}}
 	if s.RetainDays == 0 { s.RetainDays=7 }
 	for _, rawModel := range seed.Models {
-		m := rawModel.benchModel
+		m := benchModel{Name:rawModel.Name, Workers:rawModel.Workers, QPS:rawModel.QPS,
+			benchOverrides:benchOverrides{BaseURL:rawModel.BaseURL,Stream:rawModel.Stream,
+				PromptTargetTokens:rawModel.PromptTargetTokens,MaxTokens:rawModel.MaxTokens,
+				Temperature:rawModel.Temperature,Categories:rawModel.Categories}}
 		if rawModel.Timeout != nil { sec := int(*rawModel.Timeout/time.Second); m.TimeoutSec=&sec }
 		s.Models=append(s.Models,m)
 	}
@@ -199,11 +210,13 @@ func resolveSettings(s *benchSettings, lib *prompts.Library, secret, envSK strin
 }
 
 // 配置已持久化后才替换运行态；只停止并重启配置真正变化的运行中模型。
+var errConfigPersist = errors.New("保存压测配置失败")
+
 func (r *runner) applySettings(next *benchSettings) ([]string,[]string,error) {
 	if r.lib==nil||r.sched==nil{return nil,nil,errors.New("压测运行环境未初始化")}
 	cfg,err:=resolveSettings(next,r.lib,r.secret,r.envSK)
 	if err!=nil{return nil,nil,err}
-	if err=saveSettings(r.db,next);err!=nil{return nil,nil,errors.New("保存压测配置失败")}
+	if err=saveSettings(r.db,next);err!=nil{return nil,nil,errConfigPersist}
 	return r.installSettings(next,cfg)
 }
 

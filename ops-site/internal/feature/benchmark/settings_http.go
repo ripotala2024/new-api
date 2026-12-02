@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -69,7 +70,12 @@ func (h *Handler) editable(w http.ResponseWriter) bool {
 
 func (h *Handler) saveAndRespond(w http.ResponseWriter,next *benchSettings,model string) {
 	restarted,stopped,err:=h.r.applySettings(next)
-	if err!=nil{writeErr(w,http.StatusBadRequest,err.Error());return}
+	if err!=nil{
+		code:=http.StatusBadRequest
+		if errors.Is(err,errConfigPersist){code=http.StatusInternalServerError}
+		writeErr(w,code,err.Error())
+		return
+	}
 	wasRestarted:=false
 	for _,name:=range restarted{if name==model{wasRestarted=true}}
 	writeJSON(w,http.StatusOK,map[string]any{"ok":true,"restarted":wasRestarted,"restarted_models":restarted,"stopped_models":stopped})

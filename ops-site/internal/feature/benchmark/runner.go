@@ -31,6 +31,7 @@ type runner struct {
 	st *store.Store
 	agg *metrics.Aggregator
 	rec *recorder.Recorder
+	recCancel context.CancelFunc
 	sched *worker.Scheduler
 	clients map[string]*client.Client
 	runID string
@@ -65,7 +66,9 @@ func newRunner(db *sql.DB, sk string, logger *slog.Logger) *runner {
 	r.agg=metrics.NewAggregator(time.Now)
 	r.rec=recorder.New(recorder.Options{Store:r.st,Agg:r.agg,BatchSize:50,FlushEvery:200*time.Millisecond,QueueSize:4096})
 	r.sched=worker.NewScheduler(r.runID,lib,corpus,r.rec)
-	go r.rec.Run(context.Background())
+	recCtx, cancel := context.WithCancel(context.Background())
+	r.recCancel = cancel
+	go r.rec.Run(recCtx)
 	_,_,_ = r.installSettings(settings,cfg)
 	return r
 }

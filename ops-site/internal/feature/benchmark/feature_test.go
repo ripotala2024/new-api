@@ -32,6 +32,7 @@ func newTestDB(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxOpenConns(1)
 	for _, ddl := range Migrations() {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatalf("migrate: %v", err)
