@@ -195,7 +195,10 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
   var sample ResourceSample
   sample,err=s.awaitResourceAdmission(ctx);if err!=nil{return err}
   strategy:=strategyBalanced;if s.recovery!=nil{strategy=s.recovery.strategy}
-  b,err=strategyReadBudget(strategy,b,sample);if err!=nil{return err}
+  if opts,ok:=ctx.Value(rankReadKey{}).(rankReadOptions);ok&&strategy==strategyStable&&s.resourceLane=="admin"{
+   b,err=rankingReadBudget(b,sample,opts.warm)
+  }else{b,err=strategyReadBudget(strategy,b,sample)}
+  if err!=nil{return err}
  }
  start:=s.startEngineJob("read")
  s.setActiveBudget(b)

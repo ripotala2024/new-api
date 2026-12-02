@@ -9,7 +9,7 @@ export const queryJobErrors:Obj={
  WARM_STARTUP_DELAY:'服务刚启动，等待资源稳定',WARM_RESTART_COOLDOWN:'上次运行可能在预热期间中断，正在重启保护退避',WARM_RESOURCE_PRESSURE:'资源压力较高，暂缓预热',WARM_RESOURCE_THROTTLED:'资源紧张，降低预热频率',WARM_GUARD_STORAGE_ERROR:'无法保存资源保护记录，暂缓预热',WARM_INTERRUPTED:'上次预热中断，保留已完成进度并等待续跑',WARM_CHECKPOINT_WRITE_FAILED:'预热断点写入失败，重启后可能无法恢复最新进度',WARM_CHECKPOINT_READ_FAILED:'无法读取预热断点，请重新检查并启动缺失日期预热',
  QUERY_JOB_EXPIRED:'查询任务已过期，请重新查询',
  QUERY_CANCELED:'查询已取消',QUERY_TIMEOUT:'后台计算超过时间预算，请检查资源或预聚合覆盖',
- QUERY_MEMORY_LIMIT:'DuckDB 内存不足；请检查预聚合、查询范围及日常引擎预算',
+ QUERY_MEMORY_LIMIT:'DuckDB 计算预算仍不足；可缩短查询范围，或在资源充足时重试。容器未必发生 OOM',
  QUERY_SPILL_LIMIT:'DuckDB 临时磁盘预算或剩余空间不足；请检查系统设置',
  SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据',
  QUERY_INTERRUPTED:'DuckDB 计算已中断',QUERY_RESULT_LIMIT:'查询结果超过响应大小预算',
@@ -17,7 +17,7 @@ export const queryJobErrors:Obj={
  PARQUET_MISMATCH:'预聚合文件逐字段校验不一致，未发布',
  DAILY_WARM_ACTIVE:'已有自然日预热任务，请先完成或停止',DAILY_WARM_CHANGED:'预热任务状态已改变，请刷新',REDIS_CACHE_WRITE_FAILED:'Redis 缓存读取或写入失败，请检查连接及容量',SNAPSHOT_CHANGED:'快照已更新，等待重新检查',SYNC_BUSY:'同步或维护任务执行中',WINDOW_NOT_COVERED:'所选日期不再处于快照覆盖范围',CONSISTENCY_CHANGED:'快照、来源或差异已变化，请重新检查',CONSISTENCY_UNSAFE_REPAIR:'目标日为空、存在重复身份或跨日冲突；拒绝自动替换',INVALID_QUERY_JOB:'无效的后台计算请求'
 }
-const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',restore_connect:'连接对象存储',restore_stream:'流式校验解包',restore_verify:'校验恢复目录',restore_bind:'校验源身份并准备恢复',self_identity:'逐日检查原始请求 ID',consistency:'逐日核对 PG 与 Parquet',consistency_repair:'重建并校验异常分区',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
+const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_serial:'低内存重试 · 逐维精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',restore_connect:'连接对象存储',restore_stream:'流式校验解包',restore_verify:'校验恢复目录',restore_bind:'校验源身份并准备恢复',self_identity:'逐日检查原始请求 ID',consistency:'逐日核对 PG 与 Parquet',consistency_repair:'重建并校验异常分区',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
 const states:Obj={queued:'排队中',running:'计算中',canceling:'正在取消',canceled:'已取消',success:'已完成',failed:'失败'}
 const operations:Obj={statistics:'经营总览',rankings:'五维排行',ranking:'排行明细','log-count':'日志总数','self-ranking':'对外用户排行','self-identity':'个人排行原始 ID 检查','data-consistency':'数据一致性检查','data-consistency-repair':'数据一致性修复','backup-restore':'备份恢复','backup-prepare':'恢复来源校验',rebuild:'补建预聚合',warm:'缓存预热'}
 const presets=[['today','今天'],['yesterday','昨天'],['7d','近7天'],['30d','近30天'],['60d','近60天']]

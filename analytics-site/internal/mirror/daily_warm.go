@@ -89,7 +89,7 @@ func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)(err 
   switch t.shape{
   case overviewHistoryShape:return s.statisticsHistoryCached(work,m,t.q)
   case recentRateShape:return s.store.RecentRates(work,m,t.q)
-  default:return s.store.RankingBundle(work,m,t.q,50)
+  default:return s.store.RankingBundle(context.WithValue(work,rankWarmKey{},true),m,t.q,50)
   }
  })
  completed=err==nil;return err

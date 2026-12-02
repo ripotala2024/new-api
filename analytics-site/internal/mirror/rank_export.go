@@ -14,7 +14,7 @@ func (s *Store) ExportRank(ctx context.Context, m Manifest, q Query, dim string,
 	if !ok || scopedRankDimension(dim) || q.Category != "common" {
 		return errors.New("invalid ranking export")
 	}
-	return s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
+	return s.readRanking(ctx,false,func(ctx context.Context,db *sql.DB)error{
 		if e := s.buildRankResults(ctx,db,m,q,[]string{dim},0,0); e != nil {
 			return e
 		}
