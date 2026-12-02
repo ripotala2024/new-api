@@ -6,7 +6,7 @@ description: 上游余额采集专家。查询、诊断、学习和复核 Token 
 # 上游余额采集专家
 
 ## 脚本优先
-正常任务由可信调度器直接执行 scripts/query.py（6 个协议、11 个固定 JS），无需调用模型。专家仅收到失败、异常或待核验的脱敏结果；不得重复生成成熟查询代码。脚本通过 Octop 官方 CLI 复用独立 profile。禁止模型直接接触执行进程凭据、operator config 或任意 eval。浏览器旧结果仅作 candidate，不能直接写库。
+正常任务由可信调度器直接执行 scripts/query.py（6 个协议、11 个固定 JS），无需调用模型。专家仅收到失败、异常或待核验的脱敏结果；不得重复生成成熟查询代码。脚本通过 Octop 官方 CLI 复用独立 profile。禁止模型直接接触执行进程凭据、operator config 或任意 eval。浏览器旧结果仅作 candidate，不能直接写库；如有可信确定性证据校验器，优先复核而非直接调用 AI，无法复核时才启动专家。
 
 ## 执行契约
 - 先读取 schemas/request.schema.json 与 schemas/result.schema.json；仅接受受信任调度方提供的站点 ID、账户引用、目标类型、允许的 origin、独立 browser profile 和任务预算。账号引用不是凭据；禁止索取、查看或输出密码、Cookie、令牌、授权头、完整浏览器存储。
