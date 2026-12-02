@@ -2,16 +2,17 @@
 # 用于本地直接运行 new-api 二进制的开发场景
 #
 # Usage:
-#   docker compose -f docker-compose.infra.yml up -d
+#   ./dev.sh init-env
+#   docker compose --env-file .env.local -f docker-compose.infra.yml up -d
 
 services:
   redis:
     image: redis:7-alpine
     container_name: new-api-dev-redis
     restart: unless-stopped
-    command: redis-server --save "" --appendonly no
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${DEV_REDIS_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - dev-network
 
@@ -21,10 +22,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: root
-      POSTGRES_PASSWORD: 123456
+      POSTGRES_PASSWORD: "${DEV_POSTGRES_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}"
       POSTGRES_DB: new-api
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
     command:

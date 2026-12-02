@@ -17,6 +17,7 @@ FRONTEND_PID_FILE="$SCRIPT_DIR/.dev-frontend.pid"
 BACKEND_LOG="$SCRIPT_DIR/.dev-backend.log"
 FRONTEND_LOG="$SCRIPT_DIR/.dev-frontend.log"
 DEV_PORTS=(3000 3001 5173)
+DEV_ENV_FILE="$SCRIPT_DIR/.env.local"
 
 # ---- PID 工具 ----
 _pid() { [ -f "$1" ] && cat "$1" || echo ""; }
@@ -33,6 +34,34 @@ kill_port() {
     fi
 }
 
+# ---- 首次初始化本地凭据 ----
+cmd_init_env() {
+    if [[ -e "$DEV_ENV_FILE" || -L "$DEV_ENV_FILE" ]]; then
+        return 0
+    fi
+
+    local pg_password redis_password session_secret
+    pg_password=$(openssl rand -hex 32) || return 1
+    redis_password=$(openssl rand -hex 32) || return 1
+    session_secret=$(openssl rand -hex 32) || return 1
+
+    # 十六进制口令可直接用于连接 URL；noclobber 防止覆盖现有本机配置。
+    (
+        umask 077
+        set -o noclobber
+        printf '%s\n' \
+            "DEV_POSTGRES_PASSWORD=$pg_password" \
+            "DEV_REDIS_PASSWORD=$redis_password" \
+            "SESSION_SECRET=$session_secret" \
+            "SQL_DSN=postgresql://root:$pg_password@127.0.0.1:5432/new-api" \
+            "REDIS_CONN_STRING=redis://:$redis_password@127.0.0.1:6379/0" \
+            'TZ=Asia/Shanghai' \
+            'BATCH_UPDATE_ENABLED=true' \
+            'ERROR_LOG_ENABLED=true' >"$DEV_ENV_FILE"
+    ) || return 1
+    printf '%s\n' '已创建仅本机可读的 .env.local。'
+}
+
 # ---- 环境检查与准备（start 复用）----
 _check_env() {
     # Go
@@ -41,19 +70,20 @@ _check_env() {
 
     # 数据库容器
     docker ps --filter "name=pg" --format "{{.Names}}" | grep -qE "(postgres|pg)" \
-        || { echo -e "${RED}✗ PostgreSQL 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d postgres)"; exit 1; }
+        || { echo -e "${RED}✗ 开发基础设施未运行${NC}（先执行 ./dev.sh init-env，再执行 docker compose --env-file .env.local -f docker-compose.infra.yml up -d）"; exit 1; }
     docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis" \
-        || { echo -e "${RED}✗ Redis 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d redis)"; exit 1; }
+        || { echo -e "${RED}✗ 开发基础设施未运行${NC}（先执行 ./dev.sh init-env，再执行 docker compose --env-file .env.local -f docker-compose.infra.yml up -d）"; exit 1; }
 
-    # 环境变量
-    if [ -f ".env.local" ]; then
-        set -a; source <(grep -v '^#' .env.local | grep '='); set +a
-    else
-        export SQL_DSN="postgresql://root:123456@localhost:5432/new-api"
-        export REDIS_CONN_STRING="redis://:@localhost:6379"
-        export SESSION_SECRET="local-dev-secret"
-        export TZ="Asia/Shanghai"
-    fi
+    # 仅加载本机配置，不回退到共享口令。
+    cmd_init_env || exit 1
+    set -a
+    source "$DEV_ENV_FILE" || exit 1
+    set +a
+    : "${DEV_POSTGRES_PASSWORD:?请迁移旧的 .env.local 后重新生成本地凭据}"
+    : "${DEV_REDIS_PASSWORD:?请迁移旧的 .env.local 后重新生成本地凭据}"
+    : "${SESSION_SECRET:?请配置本地会话密钥}"
+    : "${SQL_DSN:?请配置本地 PostgreSQL 连接}"
+    : "${REDIS_CONN_STRING:?请配置本地 Redis 连接}"
 
     # 前端占位文件：main.go 用 go:embed web/dist，产物不存在时编译就失败。
     # 上游合流后前端统一到单树 web/，web/default 与 web/classic 都已删除。
@@ -76,11 +106,11 @@ cmd_start() {
 
     echo -e "${BLUE}== New-API 开发环境启动 ==${NC}"
 
-    echo -e "${YELLOW}[1/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
-    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
-
-    echo -e "${YELLOW}[2/5]${NC} 环境检查..."
+    echo -e "${YELLOW}[1/5]${NC} 环境检查..."
     _check_env
+
+    echo -e "${YELLOW}[2/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
+    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
 
     echo -e "${YELLOW}[3/5]${NC} 编译后端..."
     if [ ! -f "new-api" ] || [ "main.go" -nt "new-api" ]; then
@@ -153,6 +183,7 @@ _usage() {
 用法: dev.sh <command>
 
 命令:
+  init-env         生成未跟踪的本地开发凭据（不覆盖已有文件）
   start            后台启动前后端，打印状态即返回
   stop             停止前后端
   restart          重启
@@ -164,6 +195,7 @@ EOF
 }
 
 case "${1:-}" in
+    init-env) cmd_init_env ;;
     start)   shift; cmd_start "$@" ;;
     stop)    cmd_stop ;;
     restart) shift; cmd_restart "$@" ;;

@@ -9,8 +9,9 @@ dev_ensure_infra() {
         return 1
     fi
     print_step "启动开发基础设施（PG + Redis）..."
-    docker compose -f "$DEV_COMPOSE_FILE" up -d
-    print_info "基础设施已就绪（PG: localhost:5432, Redis: localhost:6380）"
+    ./dev.sh init-env || return 1
+    docker compose --env-file .env.local -f "$DEV_COMPOSE_FILE" up -d || return 1
+    print_info "基础设施已就绪（PG: localhost:5432, Redis: localhost:6379）"
 }
 
 dev_stop_infra() {
@@ -24,8 +25,12 @@ dev_stop_infra() {
         fi
     done
     if (( running == 0 )); then
+        if [[ ! -f .env.local ]]; then
+            print_info "未找到 .env.local，跳过开发基础设施关闭"
+            return 0
+        fi
         print_step "关闭开发基础设施..."
-        docker compose -f "$DEV_COMPOSE_FILE" down
+        docker compose --env-file .env.local -f "$DEV_COMPOSE_FILE" down || return 1
         print_info "基础设施已关闭"
     else
         print_info "仍有 $running 个服务运行中，保留基础设施"
@@ -57,7 +62,7 @@ dev_start() {
 
     case "$target" in
         new-api)
-            dev_ensure_infra
+            dev_ensure_infra || return 1
             ensure_dirs
             if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
                 print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
@@ -74,7 +79,12 @@ dev_start() {
             dev_install_deps
             dev_build
             print_step "启动 $APP_NAME..."
-            nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
+            (
+                set -a
+                source ./.env.local || exit 1
+                set +a
+                exec nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR"
+            ) > "$LOG_DIR/stdout.log" 2>&1 &
             echo $! > "$PID_FILE"
             sleep 1
             if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
@@ -92,7 +102,7 @@ dev_start() {
             docs_dev_start
             ;;
         all)
-            dev_start new-api
+            dev_start new-api || return 1
             panel_dev_start
             docs_dev_start
             ;;
@@ -156,7 +166,7 @@ panel_dev_build() {
 }
 
 panel_dev_start() {
-    dev_ensure_infra
+    dev_ensure_infra || return 1
     ensure_dirs
     mkdir -p "$DATA_DIR/panel"
 
@@ -172,9 +182,15 @@ panel_dev_start() {
     panel_dev_build || return 1
 
     print_step "启动 panel..."
-    NEWAPI_DB_DSN="${NEWAPI_DB_DSN:-${SQL_DSN}}" \
-    MONITOR_SQLITE_PATH="$DATA_DIR/panel/monitor.db" \
-    nohup "$PANEL_BINARY" > "$LOG_DIR/panel-stdout.log" 2>&1 &
+    (
+        orig_newapi_db_dsn="${NEWAPI_DB_DSN:-}"
+        set -a
+        source ./.env.local || exit 1
+        set +a
+        export NEWAPI_DB_DSN="${orig_newapi_db_dsn:-${NEWAPI_DB_DSN:-${SQL_DSN:?}}}"
+        export MONITOR_SQLITE_PATH="$DATA_DIR/panel/monitor.db"
+        exec nohup "$PANEL_BINARY"
+    ) > "$LOG_DIR/panel-stdout.log" 2>&1 &
     echo $! > "$PANEL_PID_FILE"
     sleep 1
     if [[ -f "$PANEL_PID_FILE" ]] && kill -0 "$(cat "$PANEL_PID_FILE")" 2>/dev/null; then
@@ -342,7 +358,7 @@ dev_status() {
     # 基础设施状态
     if check_cmd docker; then
         print_step "开发基础设施："
-        docker compose -f "$DEV_COMPOSE_FILE" ps -a 2>/dev/null || print_warn "dev compose 未运行"
+        docker compose --env-file .env.local -f "$DEV_COMPOSE_FILE" ps -a 2>/dev/null || print_warn "dev compose 未运行"
         echo ""
     fi
     # new-api 状态

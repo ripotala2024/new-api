@@ -4,6 +4,7 @@ DOCS_DIR = ./docs-site
 # 单前端后只需一个端口：classic 已随上游删除，DEV_WEB_CLASSIC_PORT 不再有用。
 DEV_WEB_PORT ?= 5173
 DEV_COMPOSE_FILE = docker-compose.dev.yml
+DEV_COMPOSE = docker compose --env-file .env.local -f $(DEV_COMPOSE_FILE)
 DEV_POSTGRES_SERVICE = postgres
 DEV_API_SERVICE = new-api
 DEV_POSTGRES_DB = new-api
@@ -33,11 +34,13 @@ start-api:
 
 dev-api:
 	@echo "Starting api services (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d
+	@./dev.sh init-env
+	@$(DEV_COMPOSE) up -d
 
 dev-api-rebuild:
 	@echo "Rebuilding and starting api service (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d --build $(DEV_API_SERVICE)
+	@./dev.sh init-env
+	@$(DEV_COMPOSE) up -d --build $(DEV_API_SERVICE)
 
 dev-web:
 	@echo "Starting web frontend dev server..."
@@ -60,15 +63,15 @@ test:
 
 reset-setup:
 	@echo "Resetting local setup wizard state..."
-	@if docker compose -f $(DEV_COMPOSE_FILE) ps --services --status running | grep -qx "$(DEV_POSTGRES_SERVICE)"; then \
+	@if [ -f .env.local ] && $(DEV_COMPOSE) ps --services --status running | grep -qx "$(DEV_POSTGRES_SERVICE)"; then \
 		echo "Detected running docker dev PostgreSQL. Removing setup record and root users..."; \
-		docker compose -f $(DEV_COMPOSE_FILE) exec -T $(DEV_POSTGRES_SERVICE) \
+		$(DEV_COMPOSE) exec -T $(DEV_POSTGRES_SERVICE) \
 			psql -U $(DEV_POSTGRES_USER) -d $(DEV_POSTGRES_DB) \
 			-c 'DELETE FROM setups;' \
 			-c 'DELETE FROM users WHERE role = 100;' \
 			-c "DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');"; \
 		echo "Restarting docker dev api so setup status is recalculated..."; \
-		docker compose -f $(DEV_COMPOSE_FILE) restart $(DEV_API_SERVICE); \
+		$(DEV_COMPOSE) restart $(DEV_API_SERVICE); \
 	elif db_path="$${SQLITE_PATH:-$(DEV_SQLITE_PATH)}"; db_path="$${db_path%%\?*}"; [ -f "$$db_path" ]; then \
 		db_path="$${SQLITE_PATH:-$(DEV_SQLITE_PATH)}"; \
 		db_path="$${db_path%%\?*}"; \

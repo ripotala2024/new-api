@@ -17,6 +17,10 @@
 
 模式会持久化到 `.manage-mode` 文件，后续无需重复指定。
 
+开发入口会在首次启动时生成 `.env.local`；也可先运行 `./dev.sh init-env`。
+手动启动基础设施时使用 `docker compose --env-file .env.local -f docker-compose.infra.yml up -d`。
+完整容器化开发环境可用 `make dev`，或把上述命令的编排文件换成 `docker-compose.dev.yml`。
+
 ### 2. 启动服务
 
 ```bash
@@ -52,8 +56,8 @@
 ```
 开发基础设施：
 NAME                 IMAGE                 STATUS    PORTS
-new-api-dev-pg       postgres:15-alpine    Up        0.0.0.0:5432->5432/tcp
-new-api-dev-redis    redis:7-alpine        Up        0.0.0.0:6380->6379/tcp
+new-api-dev-pg       postgres:15-alpine    Up        127.0.0.1:5432->5432/tcp
+new-api-dev-redis    redis:7-alpine        Up        127.0.0.1:6379->6379/tcp
 
 new-api 运行中 (PID: 12345)
 ```
@@ -107,7 +111,7 @@ go build -o new-api
 
 ```bash
 # 加载环境变量
-export $(cat .env.local | xargs)
+set -a; source ./.env.local; set +a
 
 # 使用 delve 调试
 dlv debug main.go -- --log-dir ./logs
@@ -118,20 +122,13 @@ dlv debug main.go -- --log-dir ./logs
 ### 基础设施端口
 
 - **PostgreSQL**: `localhost:5432`
-- **Redis**: `localhost:6380`（避免与其他容器冲突）
+- **Redis**: `localhost:6379`
 
 ### 环境变量
 
-开发环境变量在 `.env.local` 文件中：
+`./dev.sh init-env` 在 Git 忽略的 `.env.local` 中生成独立的 PostgreSQL、Redis 口令和会话密钥。它不会打印或覆盖现有凭据。不要提交或分享该文件。
 
-```bash
-SQL_DSN=postgresql://root:123456@localhost:5432/new-api
-REDIS_CONN_STRING=redis://:@localhost:6380
-SESSION_SECRET=local-dev-secret-change-in-production
-TZ=Asia/Shanghai
-BATCH_UPDATE_ENABLED=true
-ERROR_LOG_ENABLED=true
-```
+如果沿用已有的本地 PostgreSQL 数据目录或卷，只改 `POSTGRES_PASSWORD` 不会修改数据库中的角色密码。先备份数据，在原开发容器内用 `psql` 的 `\password root` 交互式修改角色口令，使其与新文件的 `DEV_POSTGRES_PASSWORD` 一致；不要删除数据卷。Redis 口令在用新配置重建开发 Redis 容器后生效。更换 `SESSION_SECRET` 后，使用旧密钥的登录会话会失效。
 
 ### 数据库连接
 
@@ -144,7 +141,7 @@ docker exec -it new-api-dev-pg psql -U root -d new-api
 **使用 Redis CLI：**
 
 ```bash
-docker exec -it new-api-dev-redis redis-cli
+docker exec -it new-api-dev-redis redis-cli --askpass
 ```
 
 ## 构建命令
@@ -211,32 +208,32 @@ docker exec -it new-api-dev-redis redis-cli
 修改 `docker-compose.infra.yml` 中的端口映射：
 ```yaml
 ports:
-  - "5433:5432"  # 改为 5433
+  - "127.0.0.1:5433:5432"  # 改为 5433
 ```
 
 同时修改 `.env.local` 中的连接串：
 ```bash
-SQL_DSN=postgresql://root:123456@localhost:5433/new-api
+SQL_DSN=postgresql://root:${DEV_POSTGRES_PASSWORD}@127.0.0.1:5433/new-api
 ```
 
-**Redis (6380) 被占用：**
+**Redis (6379) 被占用：**
 
 修改 `docker-compose.infra.yml` 中的端口映射：
 ```yaml
 ports:
-  - "6381:6379"  # 改为 6381
+  - "127.0.0.1:6381:6379"  # 改为 6381
 ```
 
 同时修改 `.env.local` 中的连接串：
 ```bash
-REDIS_CONN_STRING=redis://:@localhost:6381
+REDIS_CONN_STRING=redis://:${DEV_REDIS_PASSWORD}@127.0.0.1:6381/0
 ```
 
 ### Q: 如何重置数据？
 
 ```bash
 # 停止服务并删除数据卷
-docker compose -f docker-compose.infra.yml down -v
+docker compose --env-file .env.local -f docker-compose.infra.yml down -v
 
 # 重新启动
 ./manage.sh start
