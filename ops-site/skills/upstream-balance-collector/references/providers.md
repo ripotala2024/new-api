@@ -34,3 +34,6 @@
 | icodeeasy | /api/user/profile；/api/user/usage/daily | CNY；cost_rmb 才是实际扣费；最近30天不保证覆盖整自然月；跨年/月和时区复核 |
 
 旧逻辑忽略刷新失败、返回当前 URL 不完整等情况亦需复核。旧结果均为候选收据；本技能不改变生产适配器实现。对于存在负值或真正零余额的站点，不因数值本身失败；只在取得明确来源后确认。
+
+## 0.2.0 独立运行补充
+`scripts/protocols.py` 提供直接 HTTP 执行的 6 个协议解析分支，按原 Go 函数迁移；两者暂并存，禁止默认认为口径完全一致。Python 分支拒绝字段缺失、Teamo 币种不一致、Kiro 部分槽位未知及 Tinsura 账面回退；Sub2API remaining 未能确定订阅语义时仅作候选。`scripts/browser/` 的 JS 从 Go 注册表生成并做一致性检查。
