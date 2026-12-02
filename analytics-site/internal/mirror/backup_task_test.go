@@ -294,25 +294,30 @@ func TestBackupTaskFailureAndStaleRetry(t *testing.T) {
 }
 
 func TestBackupTaskAuthRequiresAdminAndActionHeader(t *testing.T) {
-	s := &Server{opt: Options{Embed: EmbedConfig{Secret: strings.Repeat("a", 40)}}, mux: http.NewServeMux()}
+	s := &Server{opt: Options{Mode: "mirror"}, mux: http.NewServeMux()}
 	s.routes(fstest.MapFS{})
-	embedded, err := s.embedSession()
-	require.NoError(t, err)
+	embedded := newTestEmbedHeaders(t, s)
 	admin := &http.Cookie{Name: "analytics_session", Value: s.session()}
 	for _, tc := range []struct {
 		name, method, path string
 		cookie             *http.Cookie
+		embedded           bool
 		action             bool
 		want               int
 	}{
-		{"未登录查询", http.MethodGet, backupTaskPath, nil, false, http.StatusUnauthorized},
-		{"嵌入页查询", http.MethodGet, backupTaskPath, &http.Cookie{Name: embedCookie, Value: embedded}, false, http.StatusForbidden},
-		{"提交缺少操作头", http.MethodPost, backupTaskPath, admin, false, http.StatusForbidden},
-		{"取消缺少操作头", http.MethodPost, backupTaskPath + "/old/cancel", admin, false, http.StatusForbidden},
-		{"重试未登录", http.MethodPost, backupTaskPath + "/old/retry", nil, true, http.StatusUnauthorized},
+		{"未登录查询", http.MethodGet, backupTaskPath, nil, false, false, http.StatusUnauthorized},
+		{"嵌入页查询", http.MethodGet, backupTaskPath, nil, true, false, http.StatusForbidden},
+		{"嵌入页提交", http.MethodPost, backupTaskPath, nil, true, true, http.StatusForbidden},
+		{"嵌入页混合管理员 Cookie", http.MethodGet, backupTaskPath, admin, true, false, http.StatusForbidden},
+		{"提交缺少操作头", http.MethodPost, backupTaskPath, admin, false, false, http.StatusForbidden},
+		{"取消缺少操作头", http.MethodPost, backupTaskPath + "/old/cancel", admin, false, false, http.StatusForbidden},
+		{"重试未登录", http.MethodPost, backupTaskPath + "/old/retry", nil, false, true, http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			if tc.embedded {
+				r.Header = embedded.Clone()
+			}
 			if tc.cookie != nil {
 				r.AddCookie(tc.cookie)
 			}
@@ -322,6 +327,9 @@ func TestBackupTaskAuthRequiresAdminAndActionHeader(t *testing.T) {
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
 			assert.Equal(t, tc.want, w.Code, w.Body.String())
+			if tc.embedded {
+				assert.Contains(t, w.Body.String(), "EMBED_READ_ONLY")
+			}
 		})
 	}
 }

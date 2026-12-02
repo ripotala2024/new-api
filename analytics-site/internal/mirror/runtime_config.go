@@ -99,6 +99,7 @@ func readRuntimeConfig(dir string,lookup func(string)(string,bool))(*runtimeConf
   // 旧历史回退也不得绕过显式锁定的共享字段。
   for legacy:=range c.fields{if sharedCustomerAPIKey(legacy)==k{c.locked[legacy]=true}}
  }
+ c.locked[embedSecretKey]=true;c.locked[embedOriginKey]=true
  path:=filepath.Join(dir,runtimeConfigName)
  st,e:=os.Lstat(path)
  if errors.Is(e,os.ErrNotExist){c.active=c.effective(c.state.Current.Values);return c,nil}
@@ -136,7 +137,7 @@ func(c *runtimeConfig) validateState()error{
  return nil
 }
 func(c *runtimeConfig) effective(overrides map[string]string)map[string]string{
- out:=cloneValues(c.base);for k,v:=range overrides{if !c.locked[k]{out[k]=v}};return out
+ out:=cloneValues(c.base);for k,v:=range overrides{if !c.locked[k]{out[k]=v}};ignoreRetiredEmbed(out);return out
 }
 func(c *runtimeConfig) persist(next runtimeState)error{
  var envelope runtimeEnvelope;envelope.Format=1
@@ -182,7 +183,9 @@ func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,rest
    values[k]=*v
   }
  }
- if e:=c.validateEmbedEdit(values);e!=nil{return nil,e}
+ // Drop retired overrides on the next ordinary save/rollback; historical
+ // encrypted revisions remain readable and cannot reactivate them.
+ delete(values,embedSecretKey);delete(values,embedOriginKey)
  return values,nil
 }
 func valueGetter(v map[string]string)func(string)string{return func(k string)string{return v[k]}}

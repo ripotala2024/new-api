@@ -14,7 +14,7 @@ const modeText:Record<string,string>={hot:'保存后生效（无需重启）',re
 const locationText:Record<string,string>={default:'程序内置默认值',environment:'Deployment / Secret / Compose .env',portal:'本页保存的运行配置卷',deployment:'Deployment / ConfigMap / Secret / Compose .env',configmap:'本应用 ConfigMap'}
 // Only visibility changes; the backend remains the authority for edits.
 const commonKeys=new Set(['MIRROR_PG_DSN','SYNC_INTERVAL_SECONDS','IO_BYTES_PER_SEC','START_PAUSED','RESOURCE_STRATEGY','DUCKDB_MEMORY_MB','DUCKDB_THREADS','DUCKDB_SPILL_MB','REDIS_URL','REDIS_NAMESPACE','AUTO_WARM_ENABLED','HISTORY_WARM_DAYS','HISTORY_CACHE_TTL_SECONDS','ROLLING_CACHE_TTL_SECONDS','SELF_CACHE_TTL_SECONDS','BACKUP_TARGET','BACKUP_LOCAL_DIR','BACKUP_S3_ENDPOINT','BACKUP_S3_BUCKET','BACKUP_S3_PREFIX','BACKUP_S3_REGION','BACKUP_S3_ACCESS_KEY','BACKUP_S3_SECRET_KEY','BACKUP_S3_PATH_STYLE','CUSTOMER_API_ENABLED','CUSTOMER_API_AUTH_ORIGIN','CUSTOMER_API_SOURCE_FROM','CUSTOMER_API_MAX_LAG_SECONDS','ADMIN_PASSWORD','EMBED_SKEY_SECRET','EMBED_PARENT_ORIGIN','CURRENCY_RATE','QUOTA_PER_UNIT'].map(k=>'ANALYTICS_'+k))
-const scopeText:Record<string,string>={'embed-local-replay':'HTTPS Origin / 密钥格式与 Redis 防重放检查通过；尚未证明运管站实际签名及浏览器嵌入成功','embed-disabled':'目标配置为关闭状态，无需测试 Redis 防重放','syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
+const scopeText:Record<string,string>={'embed-source-replay':'来源 PG 鉴权字段与 Redis 防重放检查通过；真实管理员换票仍需从运管站验证','syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
 const stamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'初始版本'
 const customerSwitch='ANALYTICS_CUSTOMER_API_ENABLED'
 const switchText:Record<string,string>={'1':'启用','0':'关闭'}
@@ -123,7 +123,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
     {error&&<p role="alert" className="mx-5 mt-4 rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {testResult&&<p role="status" className="mx-5 mt-4 rounded bg-teal-50 p-3 text-sm text-teal-800">{testResult}</p>}
     {group!=='deployment'&&<div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3 text-sm"><span className="text-muted">显示 {shownFields.length} / {groupFields.length} 项 · 草稿与待生效项始终可见</span><label className="flex items-center gap-2"><input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)}/>显示高级参数</label></div>}
-    {group==='auth'&&<EmbedConfigPanel view={view} draft={draft} disabled={disabled||mixed} updateDraft={(fn:any)=>{setTestResult('');setDraft(fn)}} onTest={()=>test('embed')} Btn={Btn} Badge={Badge}/>}
+    {group==='auth'&&<EmbedConfigPanel view={view} disabled={disabled||dirty>0} onTest={()=>test('embed')} Btn={Btn} Badge={Badge}/>}
     <div className="divide-y divide-line px-5">
      {shownFields.map(f=>{
       const has=Object.prototype.hasOwnProperty.call(draft,f.key),value=has?draft[f.key]:f.value??'',isReset=has&&value===null

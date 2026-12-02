@@ -57,8 +57,12 @@ const errorNames:Obj={SYNC_INTENT_WRITE_FAILED:'同步启停状态未能持久�
 Object.assign(errorNames,backupTaskErrors,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_SOURCE_TIMEOUT:'PG 单条语句超时必须为 5–120 秒的整数',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
 Object.assign(errorNames,{BILL_BUSY:'已有账单或预览任务占用资源，请稍后重试',BILL_PREFLIGHT_STALE:'预览已过期、条件或汇率变化，请重新在线预览',INVALID_BILL:'账期、客户或金额范围无效',BILL_FUTURE_PERIOD:'账期开始日期不能晚于当前时间',BILL_UNAVAILABLE:'账单不可用，请检查覆盖范围或缩短账期'},queryJobErrors,{PG_HEALTH_MIRROR_ONLY:'演示模式没有真实 PG 数据源',PG_HEALTH_CHECK_RUNNING:'已有 PG 检测正在运行，请稍后刷新',PG_HEALTH_ADMIN_REQUIRED:'PG 检测仅限独立管理员会话',PG_MAINTENANCE_DISABLED:'PG 维护执行未开启，需在部署配置设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启',PG_MAINTENANCE_ACTIVE:'PG 维护任务执行中，请等待结束后再操作',PG_MAINTENANCE_SOURCE_CHANGED:'目标 PG 或数据来源身份变化，已拒绝操作',PG_MAINTENANCE_MULTIPLE_TARGETS:'多主机 PG DSN 不支持在线维护，请使用原脚本',PG_MAINTENANCE_JOB_CHANGED:'维护任务状态已变化，请刷新',PG_MAINTENANCE_AUDIT_FAILED:'维护审计无法写入，请检查配置卷后重启 analytics-site',INVALID_PG_MAINTENANCE_REQUEST:'维护操作确认不完整或参数无效',CATCHUP_NOT_NEEDED:'当前水位无需快速追平，或尚无完整快照',INVALID_CATCHUP_RATE:'追平限速必须为1至16 MB/s',CLOUD_BACKUP_LIST_FAILED:'云端备份列表读取失败，请检查 Bucket、Prefix、地域、签名及权限',BACKUP_RESTORE_FAILED:'恢复失败，未启用暂存目录',RESTORE_ACTIVATION_DISABLED:'未配置受控恢复目录',RESTORE_ACTIVATION_FAILED:'无法安排启用，请重新核对来源和暂存快照',RESTORE_RESTART_REQUIRED:'已有待启用目录，请先重启分析站或离线回退启用记录'})
 class ApiError extends Error{status:number;code:string;constructor(status:number,msg:string){super(errorNames[msg]||msg);this.status=status;this.code=msg}}
+let embedSessionToken=''
+function embedHeaders():Record<string,string>{
+ return embedded?{'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':embedParams.get('frame')||'','X-Analytics-Embed-Session':embedSessionToken}:{}
+}
 async function api(path:string,opts:RequestInit={}):Promise<any>{
- const res=await fetch(PREFIX+path,{credentials:'same-origin',...opts,headers:{'Content-Type':'application/json','X-Analytics-Action':'1',...opts.headers}})
+ const res=await fetch(PREFIX+path,{...opts,credentials:embedded?'omit':'same-origin',headers:{'Content-Type':'application/json','X-Analytics-Action':'1',...opts.headers,...embedHeaders()}})
  if(!res.ok){let message='HTTP '+res.status;try{const v=await res.json();message=v.reason||v.error||message}catch{}throw new ApiError(res.status,message)}
  return res.json()
 }
@@ -429,10 +433,15 @@ function App(){
    try{
     if(embedded){
      const fragment=new URLSearchParams(window.location.hash.slice(1))
-     const skey=fragment.get('skey')||embedParams.get('skey')
-     if(skey){const clean=new URL(window.location.href);clean.hash='';clean.searchParams.delete('skey');window.history.replaceState(null,'',clean.pathname+clean.search);await post('/embed/session',{skey,page:initialPage})}
+     const skey=fragment.get('skey')
+     const frame=embedParams.get('frame')||''
+     if(!skey||!frame)throw Error('请从运管站重新打开此页面')
+     const clean=new URL(window.location.href);clean.hash='';clean.searchParams.delete('skey');window.history.replaceState(null,'',clean.pathname+clean.search)
+     const exchanged=await post('/embed/session',{skey,frame,page:initialPage})
+     if(!exchanged.session||exchanged.role!=='embed-readonly')throw Error('嵌入会话交换失败')
+     embedSessionToken=exchanged.session
     }
-    await api('/me');if(!disposed)setSession(true)
+    const who=await api('/me');if(embedded&&who.role!=='embed-readonly')throw Error('嵌入会话身份无效');if(!disposed)setSession(true)
    }catch(e:any){if(!disposed){setError(e.message);setSession(false)}}
   }
   void bootstrap();return()=>{disposed=true}
@@ -571,7 +580,7 @@ function App(){
   try{const r=await api('/queries/'+query.query_id+'/error-ips?code='+encodeURIComponent(code));setModal({title:'错误分析 · '+code,kind:'ips',code,rows:r.data})}catch(e:any){setModal({title:'错误分析',kind:'error',error:e.message})}
  }
  async function errorLogs(row:Obj){const code=modal?.code;if(!query||!code)return;setModal({title:'错误日志 · '+row.ip,kind:'loading'});try{const r=await api('/queries/'+query.query_id+'/error-logs?code='+encodeURIComponent(code)+'&ip='+encodeURIComponent(row.ip));setModal({title:'错误日志 · '+row.ip,kind:'error-logs',rows:r.data,code,ip:row.ip})}catch(e:any){setModal({title:'错误日志',kind:'error',error:e.message})}}
- async function download(ranking=false){if(!query)return;interruptRetained();const ticket=++seq.current;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:'same-origin'});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}}
+ async function download(ranking=false){if(!query)return;interruptRetained();const ticket=++seq.current;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:embedded?'omit':'same-origin',headers:embedHeaders()});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}}
  async function logout(){analysisViews.current={};autoAttempt.current={};retainedTicket.current=0;seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
  if(session===null)return <div className="min-h-screen flex items-center justify-center"><Loading/></div>
  if(!session)return embedded?<div className="p-6 text-sm text-red-700">嵌入会话无效或已过期，请从运管站重新打开。{error&&<p>{error}</p>}</div>:<Login onLogin={()=>{initialized.current=false;setSession(true)}}/>

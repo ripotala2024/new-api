@@ -53,7 +53,7 @@ func(c *runtimeConfig) view()map[string]any{
  values:=c.effective(c.state.Current.Values);active:=c.active
  fields:=[]runtimeFieldView{}
  for _,f:=range runtimeFields(){
-  key:=f.Key;v,a:=values[key],active[key];pending:=v!=a
+  key:=f.Key;if retiredEmbedKey(key){continue};v,a:=values[key],active[key];pending:=v!=a
   _,saved:=c.state.Current.Values[key]
   legacy:=sharedCustomerAPIKey(key)!=""
   if legacy{
@@ -181,7 +181,6 @@ func(s *Server) runtimeConfigPreview(w http.ResponseWriter,r *http.Request){
 }
 func runtimeRequiredTests(active,desired map[string]string)[]string{
  groups:=[]string{}
- if embedPairChanged(active,desired)&&desired[embedSecretKey]!=""{groups=append(groups,"embed")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_MIRROR_PG_DSN"){groups=append(groups,"source")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_REDIS_URL","ANALYTICS_REDIS_NAMESPACE"){groups=append(groups,"cache")}
  if changedRuntimeKeys(active,desired,"ANALYTICS_BACKUP_TARGET","ANALYTICS_BACKUP_LOCAL_DIR","ANALYTICS_BACKUP_S3_ENDPOINT","ANALYTICS_BACKUP_S3_BUCKET","ANALYTICS_BACKUP_S3_PREFIX","ANALYTICS_BACKUP_S3_REGION","ANALYTICS_BACKUP_S3_ACCESS_KEY","ANALYTICS_BACKUP_S3_SECRET_KEY","ANALYTICS_BACKUP_S3_SESSION_TOKEN","ANALYTICS_BACKUP_S3_PATH_STYLE"){groups=append(groups,"backup")}

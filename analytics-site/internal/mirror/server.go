@@ -127,7 +127,6 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  }
  o.SelfRanking,err=readSelfRankingConfigFrom(customerGet,o.Mode,o.Source.LocalSite)
  if err!=nil{return o,err}
- o.Embed,err=readEmbedConfigFrom(get,o.InsecureHTTP);if err!=nil{return o,err}
  o.LogCompat,err=readLogCompatConfigFrom(customerGet,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
  o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode);if err!=nil{return o,err}
@@ -149,6 +148,10 @@ type Server struct {
 	cache        *ResultCache
 	secret       [32]byte
  embedLastAccepted atomic.Int64
+ embedIssueMu sync.Mutex
+ embedIssueWindow time.Time
+ embedIssueCount int
+ embedIssueBusy bool
 	queriesMu    sync.Mutex
 	queries      map[string]storedQuery
 	loginMu      sync.Mutex
@@ -301,10 +304,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.authenticated(r) {
+  // An explicit embedded request never inherits a standalone admin
+  // session, even if the browser happens to possess both credentials.
+  if embeddedRequested(r){
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
    if !embeddedRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
-  }
+  }else if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
 			fail(w, 403, "ACTION_HEADER_REQUIRED")
 			return
@@ -323,7 +328,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	ancestors:="'none'"
- if s.opt.Embed.ParentOrigin!=""&&(r.URL.Path=="/"||r.URL.Path=="/index.html")&&r.URL.Query().Get("embed")=="1"{ancestors=s.opt.Embed.ParentOrigin;w.Header().Del("X-Frame-Options")}
+ if parent:=s.embedFrameParent(r);parent!=""{ancestors=parent;w.Header().Del("X-Frame-Options")}
  w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors "+ancestors+"; base-uri 'self'; form-action 'self'")
 	s.mux.ServeHTTP(w, r)
 }
@@ -345,9 +350,10 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	m.HandleFunc("POST "+apiPrefix+"/login", s.login)
+ m.HandleFunc("POST "+apiPrefix+"/embed/ticket",s.issueEmbed)
  m.HandleFunc("POST "+apiPrefix+"/embed/session",s.exchangeEmbed)
 	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
-  role:="admin";if !s.authenticated(r){role="embed-readonly"}
+  role:="admin";if embeddedRequested(r){role="embed-readonly"}
 		writeJSON(w, 200, map[string]string{"role": role, "mode": s.opt.Mode})
 	}))
 	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {

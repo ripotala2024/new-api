@@ -1899,7 +1899,16 @@ def check_live_configmap(local, live):
         if not isinstance(decoded,str) or (tail and not tail.startswith('#')):
             fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
         local_data[key]=decoded
-    if not local_data or any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
+    # Historical iframe settings are inert since source-admin SK authentication.
+    # Ignore only these retired keys; retain all unrelated drift protection.
+    retired={'ANALYTICS_EMBED_SKEY_SECRET','ANALYTICS_EMBED_PARENT_ORIGIN'}
+    live_data=live.get('data',{})
+    def comparable(key,value):
+        if key=='ANALYTICS_CONFIG_LOCKED' and isinstance(value,str):
+            return {item.strip() for item in value.split(',') if item.strip() and item.strip() not in retired}
+        return value
+    active={key:value for key,value in local_data.items() if key not in retired}
+    if not active or any(comparable(key,live_data.get(key))!=comparable(key,value) for key,value in active.items()):
         fail('线上 ConfigMap 已由 Portal 修改，与本地安装文件存在差异；拒绝覆盖。只需补权限请使用 config-access，版本升级请使用 Kuboard。')
 
 

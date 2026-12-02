@@ -101,6 +101,8 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/features", s.featuresHandler)
 	s.mux.HandleFunc("GET /api/nav", s.handleNav)
  s.mux.HandleFunc("GET /analytics/embed",s.analyticsEmbed)
+ s.mux.HandleFunc("GET /analytics/embed/config",s.analyticsEmbedConfig)
+ s.mux.HandleFunc("POST /analytics/embed/config",s.analyticsEmbedConfig)
 	// 外壳会话保活：有效会话临近过期时滚动续期，失效时返回 401 供顶层处理。
 	s.mux.HandleFunc("GET /api/session/keepalive", s.handleSessionKeepalive)
 	// 退出登录：清会话 cookie 后跳登录页（带合法 cookie 才能到达，符合登录态退出语义）。

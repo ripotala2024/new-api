@@ -96,12 +96,6 @@ spec:
               name: analytics-site-mirror # render:secret
               key: ANALYTICS_BACKUP_S3_SESSION_TOKEN
               optional: true
-        - name: ANALYTICS_EMBED_SKEY_SECRET
-          valueFrom:
-            secretKeyRef:
-              name: analytics-site-mirror # render:secret
-              key: ANALYTICS_EMBED_SKEY_SECRET
-              optional: true
         resources:
           requests: {cpu: "200m", memory: "1Gi", ephemeral-storage: "128Mi"}
           limits: {cpu: "1", memory: "1Gi", ephemeral-storage: "512Mi"}
