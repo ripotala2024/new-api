@@ -359,6 +359,9 @@
         "null"
       ],
       "maxLength": 200
+    },
+    "recipe": {
+      "$ref": "recipe.schema.json"
     }
   },
   "required": [
