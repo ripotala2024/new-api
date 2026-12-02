@@ -114,10 +114,9 @@ try{
  assert.match(await liveProgress.innerText(),/500\s*行\/秒/)
  assert.ok(livePolls>=2)
  assert.ok(maxFullInFlight<=1,'periodic full status requests must not overlap')
- await page.unroute(liveStatus)
- await page.unroute(slowStatus)
+ await page.unrouteAll({behavior:'wait'})
  await page.getByTestId('bulk-job-state').getByText('已完成',{exact:true}).waitFor({timeout:30000})
  await page.getByRole('button',{name:'恢复同步',exact:true}).click()
  assert.deepEqual(errors,[])
  console.log('PASS Portal bulk import pause gate, parameter validation, confirmation, service job survives refresh, seven source rows, all four kinds and manual resume')
-}finally{await browser.close()}
+}finally{await page.unrouteAll({behavior:'ignoreErrors'});await browser.close()}

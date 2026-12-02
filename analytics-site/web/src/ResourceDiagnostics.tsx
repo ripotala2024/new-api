@@ -1,4 +1,5 @@
 import React from 'react'
+import CatchupTuning from './CatchupTuning'
 
 type Obj=Record<string,any>
 const known=(v:any)=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v))&&Number(v)>=0
@@ -68,6 +69,7 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
   {recovery&&<Section title="资源运行策略与内存回收" description="稳定优先模式将管理端和对客端冷计算串行化，缓存命中不占用计算槽。主动 GC 只回收 Go 管理的内存，原生内存效果需看匿名内存的实测变化。" testid="memory-recovery">
    <FieldGrid items={[['当前运行策略',strategyLabels[recovery.strategy]||recovery.strategy],['重型计算槽',recovery.shared_engine_slot?'全局共享 1 个':'各通道独立'],['共享槽等待任务',recovery.shared_engine_slot?integer(recovery.waiting):'—'],['普通任务当前预算',recovery.admission_blocked?'高压 · 暂缓':known(recovery.next_admin_read_budget?.memory_mb)?recovery.next_admin_read_budget.memory_mb+' MB':'—'],['主动 Go GC 次数（本次启动）',integer(recovery.gc_count)],['最近主动回收',time(Number(recovery.last_gc_at)/1000)],['GOGC',known(go.gc_percent)?integer(go.gc_percent):'—'],['回收记录持久化',recovery.storage_error?'写入失败':'正常']]}/>
    {recovery.strategy==='stable'&&<p className="text-xs text-muted">工作集 ≥50% 暂缓历史预热，≥60% 暂停新预热，≥70% 新计算先回收并有限等待，≥80% 请求取消可中断的只读查询。已进入写入发布阶段的任务不会被强制终止。资源仍不足时返回可重试的压力错误。</p>}
+   <CatchupTuning sync={status.sync} compact/>
    <div className="rounded-md border border-line px-3 py-2">
     <h5 className="mb-2 text-xs font-semibold">最近任务前后内存（最多 24 条）</h5>
     <RecoveryRows items={recovery.recent||[]}/>
