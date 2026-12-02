@@ -422,6 +422,25 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
 		nav = append(nav, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
 	}
+	// 菜单顺序是产品信息架构的一部分，不能由 feature 挂载顺序间接决定。
+	// 未登记的内部入口排在最后；当前 shellNav 已过滤掉不应展示的旧页面。
+	order := map[string]int{
+		"analytics-overview": 10, "analytics-rank": 20, "channel": 30, "analytics-bills": 40,
+		"analytics-logs": 50, "error-monitor": 60, "balance-monitor": 70,
+		"probe-intelligence": 80, "probe-availability": 90, "modeltest": 100, "benchmark": 110,
+		"logsync": 120, "sqltpl": 130, "datasource": 140, "alert": 150, "admin": 160,
+	}
+	sort.SliceStable(nav, func(i, j int) bool {
+		left, ok := order[nav[i].ID]
+		if !ok {
+			left = 999
+		}
+		right, ok := order[nav[j].ID]
+		if !ok {
+			right = 999
+		}
+		return left < right
+	})
 	return nav
 }
 
