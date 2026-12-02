@@ -49,6 +49,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		return
 	}
 	store := NewStore(db)
+	f.jobList = nil
 
 	// 判定任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
 	//
@@ -63,6 +64,12 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			Run:      func(ctx context.Context) error { return job.Tick(ctx) },
 		}}
 	}
+	// 只依赖本地库；无站点或禁用拉取也必须清理历史数据。
+	f.jobList = append(f.jobList, jobs.Job{
+		Name:     "latmon.retention",
+		Interval: time.Hour,
+		Run:      func(ctx context.Context) error { return store.PurgeExpired(ctx, time.Now().Unix()) },
+	})
 	h := NewHandler(store, deps.Stations)
 
 	r.Handle(http.MethodGet, "/api/stations", h.Stations)

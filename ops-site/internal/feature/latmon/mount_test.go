@@ -164,7 +164,8 @@ func TestMountWithoutStationsHasNoJobs(t *testing.T) {
 	require.NoError(t, ApplyMigrations(db))
 
 	mux, f := mountForTest(t, shell.Deps{LocalDB: func(string) *sql.DB { return db }})
-	assert.Empty(t, f.Jobs(), "无站点注册表时不应注册判定任务")
+	require.Len(t, f.Jobs(), 1)
+	assert.Equal(t, "latmon.retention", f.Jobs()[0].Name)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/latmon/api/stations", nil))
@@ -191,7 +192,8 @@ func TestMountRegistersJobWithFixedTick(t *testing.T) {
 		Upstream: func(string) upstream.Upstream { return nil },
 	})
 	jobs := f.Jobs()
-	require.Len(t, jobs, 1)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, "latmon.retention", jobs[1].Name)
 	assert.Equal(t, "latmon.poll", jobs[0].Name)
 	assert.EqualValues(t, TickSec, int64(jobs[0].Interval.Seconds()),
 		"Interval 必须是固定基准节拍；周期节流应在 Tick 内按配置做")

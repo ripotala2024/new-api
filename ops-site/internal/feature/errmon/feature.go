@@ -63,6 +63,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		return
 	}
 	store := NewStore(db)
+	f.jobList = nil
 
 	// 拉取任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
 	var job *PollJob
@@ -80,6 +81,12 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			Run:      func(ctx context.Context) error { return job.runOnce(ctx) },
 		}}
 	}
+	// 只依赖本地库；无站点或禁用拉取也必须清理历史数据。
+	f.jobList = append(f.jobList, jobs.Job{
+		Name:     "errmon.retention",
+		Interval: time.Hour,
+		Run:      func(ctx context.Context) error { return store.PurgeExpired(ctx, time.Now().Unix()) },
+	})
 	h := NewHandler(store, deps.Stations)
 	// 手动回溯仅在拉取任务可用（有上游 + 站点注册表）时接线，否则接口返回 503。
 	if job != nil {
@@ -89,6 +96,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		h = h.WithUpstream(deps.Upstream)
 	}
 
+	r.Handle(http.MethodGet, "/api/config", h.GetConfig)
+	r.Handle(http.MethodPut, "/api/config", h.SaveConfig)
 	r.Handle(http.MethodGet, "/api/stations", h.Stations)
 	// 计费展示配置：详情抽屉把额度换算成人民币用。
 	r.Handle(http.MethodGet, "/api/currency", h.Currency)

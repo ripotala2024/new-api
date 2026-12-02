@@ -96,7 +96,8 @@ func TestMountWithoutStationsHasNoJobs(t *testing.T) {
 	f.Mount(muxRouter{mux: mux, prefix: "/f/errmon"},
 		shell.Deps{LocalDB: func(string) *sql.DB { return db }})
 
-	assert.Empty(t, f.Jobs(), "无站点注册表时不应注册拉取任务")
+	require.Len(t, f.Jobs(), 1)
+	assert.Equal(t, "errmon.retention", f.Jobs()[0].Name)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/errmon/api/stations", nil))

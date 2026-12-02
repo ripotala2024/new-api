@@ -36,6 +36,7 @@ type Config struct {
 	WindowSec   int    `json:"window_sec"`
 	PollSec     int    `json:"poll_sec"`
 	MinSamples  int    `json:"min_samples"`
+	RetentionDays int  `json:"retention_days"`
 	UpdatedAt   int64  `json:"updated_at"`
 	UpdatedBy   string `json:"updated_by"`
 }
@@ -48,6 +49,7 @@ func DefaultConfig() Config {
 		WindowSec:   defaultWindowSec,
 		PollSec:     defaultPollSec,
 		MinSamples:  defaultMinSamples,
+		RetentionDays: 7,
 	}
 }
 
@@ -70,6 +72,9 @@ func (c Config) withDefaults() Config {
 	if c.MinSamples <= 0 {
 		c.MinSamples = d.MinSamples
 	}
+	if c.RetentionDays < 1 || c.RetentionDays > 365 {
+		c.RetentionDays = d.RetentionDays
+	}
 	return c
 }
 
@@ -77,6 +82,10 @@ func (c Config) withDefaults() Config {
 // 上限不是技术限制而是防误输：阈值 24 小时、窗口 1 天、周期 1 小时、
 // 样本数 1 万，超出这些值的配置几乎必然是多打了几个零。
 func ValidateConfig(c Config) error {
+	// 0 仅允许旧调用方省略该字段；HTTP 显式 0 会被拒绝。
+	if c.RetentionDays < 0 || c.RetentionDays > 365 {
+		return fmt.Errorf("保留天数需在 1..365 之间")
+	}
 	if c.ThresholdMs <= 0 || c.ThresholdMs > 86400000 {
 		return fmt.Errorf("延迟阈值需在 1..86400000 毫秒之间")
 	}
