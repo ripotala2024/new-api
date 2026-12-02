@@ -1,0 +1,32 @@
+{
+  "version": "1",
+  "status": "success",
+  "target_id": "fixture",
+  "account_ref": "fixture-account",
+  "site_type": "rpa",
+  "account_verified": true,
+  "source": "browser_dom",
+  "balance": 0,
+  "currency": "CNY",
+  "balance_kind": "available",
+  "today": null,
+  "week": null,
+  "month": null,
+  "total": null,
+  "windows": {},
+  "evidence": [
+    {
+      "kind": "dom",
+      "artifact_ref": "fixture-artifact",
+      "field": "balance",
+      "amount": 0,
+      "currency": "CNY",
+      "raw_excerpt": "可用余额 ¥0.00",
+      "account_verified": true
+    }
+  ],
+  "collected_at": "2026-12-02T08:00:00Z",
+  "error_code": null,
+  "human_action_required": false,
+  "recipe_ref": null
+}
