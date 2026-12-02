@@ -20,6 +20,6 @@ description: 上游余额采集专家。查询、诊断、学习和复核 Token 
 2. 有已批准的浏览器适配器时，复用原有执行器（读取 providers.md 的限制）。
 3. 仍失败或证据冲突时，使用宿主 Browser Tools 做只读观察、等待、页面内导航及结构化提取，遵守 browser.md。优先原始数据，不盲目重复。预算耗尽停止。
 4. 验证账户/币种/可用余额语义及周期；按 references/validation.md 处理。
-5. Learn 仅返回 schema 约束的候选配方；没有审批不启用、不修改源码。人工接管时停止任务，返回明确原因。
+5. Learn 在结果的可选 recipe 字段返回 recipe.schema.json 约束的候选配方（有可信候选存储时也可使用 recipe_ref）；没有审批不启用、不修改源码。人工接管时停止任务，返回明确原因。
 
 需要时按需读取 references/；不要加载或打印凭据、历史完整页面。没有授权工具时返回 tool_unavailable，而不是编造结果或要求用户提供密钥。
