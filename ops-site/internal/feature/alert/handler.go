@@ -13,17 +13,20 @@ import (
 
 // Handler alert 测试发送页：预览各类告警 markdown + 经钉钉 webhook 发测试消息。
 type Handler struct {
-	notify     notify.DingTalk                          // env 默认通知器
-	envWebhook string                                   // env webhook 原值，仅用于 hint 打码
-	destinations map[string]string                      // 兼容期的专用 webhook，仅保留脱敏状态
-	senderFor  func(url, secret string) notify.DingTalk // 按 url+secret 造临时 sender（override 用）
+	notify              notify.DingTalk                          // env 默认通知器
+	envWebhook          string                                   // env webhook 原值，仅用于 hint 打码
+	envSecretConfigured bool                                     // env secret 是否已配置（仅存布尔，不存原值）
+	destinations        map[string]string                        // 兼容期的专用 webhook，仅保留脱敏状态
+	destinationSecrets  map[string]bool                          // 专用通道 secret 是否已配置（仅存布尔，不存原值）
+	senderFor           func(url, secret string) notify.DingTalk // 按 url+secret 造临时 sender（override 用）
 }
 
 // NewHandler 构造 handler。notify 为 nil 时发送降级为不可用。
 func NewHandler(n notify.DingTalk) *Handler {
 	return &Handler{
-		notify: n,
-		destinations: make(map[string]string),
+		notify:             n,
+		destinations:       make(map[string]string),
+		destinationSecrets: make(map[string]bool),
 		senderFor: func(u, secret string) notify.DingTalk {
 			return notify.NewWebhookWithSecret(u, secret, &http.Client{Timeout: 10 * time.Second})
 		},
@@ -39,9 +42,24 @@ func (h *Handler) WithDestination(name, raw string) *Handler {
 	return h
 }
 
+// WithDestinationSecret 记录专用通道的加签密钥是否已配置（绝不保留密钥原值）。
+func (h *Handler) WithDestinationSecret(name string, configured bool) *Handler {
+	if h.destinationSecrets == nil {
+		h.destinationSecrets = make(map[string]bool)
+	}
+	h.destinationSecrets[name] = configured
+	return h
+}
+
 // WithEnvWebhook 注入 env webhook 原值（供 WebhookHint 打码展示）。
 func (h *Handler) WithEnvWebhook(raw string) *Handler {
 	h.envWebhook = raw
+	return h
+}
+
+// WithEnvSecretConfigured 记录统一通道加签密钥是否已配置（绝不保留密钥原值）。
+func (h *Handler) WithEnvSecretConfigured(configured bool) *Handler {
+	h.envSecretConfigured = configured
 	return h
 }
 
@@ -126,26 +144,87 @@ func (h *Handler) WebhookHint(w http.ResponseWriter, _ *http.Request) {
 // Status GET /f/alert/api/status → 返回统一通知中心的配置状态和通知来源。
 // 只返回是否配置及脱敏地址，不返回 webhook token 或 Secret。
 func (h *Handler) Status(w http.ResponseWriter, _ *http.Request) {
-	type destination struct {
-		Configured bool   `json:"configured"`
-		Hint       string `json:"hint,omitempty"`
-		Active     bool   `json:"active"`
-		Note       string `json:"note,omitempty"`
+	type sourceItem struct {
+		ID      string `json:"id"`
+		Title   string `json:"title"`
+		Detail  string `json:"detail"`
+		Channel string `json:"channel"`
 	}
-	shared := destination{Configured: strings.TrimSpace(h.envWebhook) != "", Hint: maskWebhook(h.envWebhook), Active: true, Note: "余额、延迟、扣费异常及测试消息使用此通道"}
-	errmon := h.destinations["errmon"]
-	billing := h.destinations["billing"]
+	type destination struct {
+		Configured       bool     `json:"configured"`
+		Hint             string   `json:"hint,omitempty"`
+		WebhookEnv       string   `json:"webhook_env"`
+		SecretEnv        string   `json:"secret_env"`
+		SecretConfigured bool     `json:"secret_configured"`
+		Active           bool     `json:"active"`
+		Note             string   `json:"note,omitempty"`
+		Fallback         string   `json:"fallback,omitempty"`
+		Purposes         []string `json:"purposes,omitempty"`
+	}
+	errmonRaw := h.destinations["errmon"]
+	billingRaw := h.destinations["billing"]
+	errmonConfigured := strings.TrimSpace(errmonRaw) != ""
+
+	sharedPurposes := []string{
+		"渠道余额（余额采集与 RPA 登录状态）",
+		"用户与令牌余额（额度不足、临期与过期）",
+		"延迟预警（按事件收敛后通知）",
+		"扣费异常（待核对记录通知）",
+		"通知中心测试消息",
+	}
+	if !errmonConfigured {
+		sharedPurposes = append(sharedPurposes, "报错事件（报错专用通道未配置时回落至此）")
+	}
+
+	shared := destination{
+		Configured:       strings.TrimSpace(h.envWebhook) != "",
+		Hint:             maskWebhook(h.envWebhook),
+		WebhookEnv:       "OPS_DINGTALK_WEBHOOK",
+		SecretEnv:        "OPS_DINGTALK_SECRET",
+		SecretConfigured: h.envSecretConfigured,
+		Active:           true,
+		Note:             "主通知通道，承载全站常规业务告警与测试发送",
+		Purposes:         sharedPurposes,
+	}
+	errmonDest := destination{
+		Configured:       errmonConfigured,
+		Hint:             maskWebhook(errmonRaw),
+		WebhookEnv:       "OPS_ERRMON_DINGTALK_WEBHOOK",
+		SecretEnv:        "OPS_ERRMON_DINGTALK_SECRET",
+		SecretConfigured: h.destinationSecrets["errmon"],
+		Active:           true,
+		Note:             "仅报错监控独立分群时使用；留空则自动回落至统一通知通道",
+		Fallback:         "未配置时自动使用统一通知通道（OPS_DINGTALK_WEBHOOK）",
+		Purposes:         []string{"报错事件（按事件收敛后通知）"},
+	}
+	billingDest := destination{
+		Configured:       strings.TrimSpace(billingRaw) != "",
+		Hint:             maskWebhook(billingRaw),
+		WebhookEnv:       "OPS_BILLINGALERT_DINGTALK_WEBHOOK",
+		SecretEnv:        "OPS_BILLINGALERT_DINGTALK_SECRET",
+		SecretConfigured: h.destinationSecrets["billing"],
+		Active:           false,
+		Note:             "历史遗留变量，当前代码已不再投递到此通道，可直接清理",
+		Fallback:         "当前扣费异常告警统一走主通道（OPS_DINGTALK_WEBHOOK）",
+		Purposes:         []string{"已停用（扣费异常已并入统一通道）"},
+	}
+
+	errmonChannel := "shared"
+	if errmonConfigured {
+		errmonChannel = "errmon"
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"shared":  shared,
-		"errmon":  destination{Configured: strings.TrimSpace(errmon) != "", Hint: maskWebhook(errmon), Active: true, Note: "已配置时仅报错监控使用；未配置时回落统一通道"},
-		"billing": destination{Configured: strings.TrimSpace(billing) != "", Hint: maskWebhook(billing), Active: false, Note: "历史兼容变量；当前扣费任务使用统一通道"},
-		"sources": []map[string]any{
-			{"id": "channel-balance", "title": "渠道余额", "detail": "余额采集与 RPA 登录状态"},
-			{"id": "user-balance", "title": "用户与令牌余额", "detail": "额度不足、令牌临期与过期"},
-			{"id": "error", "title": "报错事件", "detail": "按事件收敛后通知"},
-			{"id": "latency", "title": "延迟预警", "detail": "按事件收敛后通知"},
-			{"id": "billing", "title": "扣费异常", "detail": "待核对记录通知"},
-			{"id": "degrade", "title": "渠道降级", "detail": "功能重新上线后接入统一通道"},
+		"errmon":  errmonDest,
+		"billing": billingDest,
+		"sources": []sourceItem{
+			{ID: "channel-balance", Title: "渠道余额", Detail: "余额采集与 RPA 登录状态", Channel: "shared"},
+			{ID: "user-balance", Title: "用户与令牌余额", Detail: "额度不足、令牌临期与过期", Channel: "shared"},
+			{ID: "error", Title: "报错事件", Detail: "按事件收敛后通知", Channel: errmonChannel},
+			{ID: "latency", Title: "延迟预警", Detail: "按事件收敛后通知", Channel: "shared"},
+			{ID: "billing", Title: "扣费异常", Detail: "待核对记录通知", Channel: "shared"},
+			{ID: "degrade", Title: "渠道降级", Detail: "功能重新上线后接入统一通道", Channel: "shared"},
 		},
 	})
 }

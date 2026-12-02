@@ -17,6 +17,16 @@ export type NavGroup = {
 
 export type LinkedSite = { id: number; name: string; icon?: string; enabled?: boolean }
 
+export type MeInfo = {
+  username: string
+  real_name: string
+  role_name: string
+  is_super_admin: boolean
+  perms: Record<string, string>
+  has_linked_sites: boolean
+  has_ops_sites: boolean
+}
+
 export const linkedViewPath = '/f/datasource/view'
 
 // 移动端底部入口优先取这几个高频页面（与迁移前外壳一致）。

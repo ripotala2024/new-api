@@ -35,6 +35,7 @@ type Role struct {
 type User struct {
 	ID        int64
 	Username  string
+	RealName  string
 	RoleID    int64
 	Status    int
 	CreatedAt int64
@@ -80,9 +81,9 @@ func (s *Store) VerifyLogin(username, password string) (*User, bool) {
 	var u User
 	var hash string
 	err := s.db.QueryRow(
-		`SELECT id, username, password_hash, role_id, status, created_at, updated_at
+		`SELECT id, username, COALESCE(real_name, ''), password_hash, role_id, status, created_at, updated_at
 		 FROM ops_user WHERE username = ?`, username,
-	).Scan(&u.ID, &u.Username, &hash, &u.RoleID, &u.Status, &u.CreatedAt, &u.UpdatedAt)
+	).Scan(&u.ID, &u.Username, &u.RealName, &hash, &u.RoleID, &u.Status, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil || u.Status != 1 {
 		return nil, false
 	}
@@ -90,6 +91,50 @@ func (s *Store) VerifyLogin(username, password string) (*User, bool) {
 		return nil, false
 	}
 	return &u, true
+}
+
+// UserByUsername 按用户名返回启用用户（含角色名）；不存在或被禁用时返回 false。
+func (s *Store) UserByUsername(username string) (*UserWithRole, bool) {
+	var u UserWithRole
+	var rn sql.NullString
+	err := s.db.QueryRow(
+		`SELECT u.id, u.username, COALESCE(u.real_name, ''), u.role_id, u.status, u.created_at, u.updated_at, r.name
+		 FROM ops_user u LEFT JOIN ops_role r ON r.id = u.role_id WHERE u.username = ?`, username,
+	).Scan(&u.ID, &u.Username, &u.RealName, &u.RoleID, &u.Status, &u.CreatedAt, &u.UpdatedAt, &rn)
+	if err != nil || u.Status != 1 {
+		return nil, false
+	}
+	u.RoleName = rn.String
+	return &u, true
+}
+
+// UserPerms 一次性返回启用用户所分配角色的全部权限（feature_id -> level）。
+// userOK=false 表示用户不存在或被禁用。
+func (s *Store) UserPerms(username string) (map[string]string, bool) {
+	var roleID, status int64
+	err := s.db.QueryRow(
+		`SELECT role_id, status FROM ops_user WHERE username = ?`, username,
+	).Scan(&roleID, &status)
+	if err != nil || status != 1 {
+		return nil, false
+	}
+	rows, err := s.db.Query(`SELECT feature_id, level FROM ops_role_perm WHERE role_id = ?`, roleID)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var fid, lvl string
+		if err := rows.Scan(&fid, &lvl); err != nil {
+			return nil, false
+		}
+		out[fid] = lvl
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // PermLevel 查用户→role→perm；userOK=false 表示用户不存在或被禁用。
@@ -248,7 +293,7 @@ func (s *Store) DeleteRole(id int64) error {
 // ListUsers 返回所有用户（含角色名），按 id 升序。
 func (s *Store) ListUsers() ([]UserWithRole, error) {
 	rows, err := s.db.Query(
-		`SELECT u.id, u.username, u.role_id, u.status, u.created_at, u.updated_at, r.name
+		`SELECT u.id, u.username, COALESCE(u.real_name, ''), u.role_id, u.status, u.created_at, u.updated_at, r.name
 		 FROM ops_user u LEFT JOIN ops_role r ON r.id = u.role_id ORDER BY u.id`)
 	if err != nil {
 		return nil, err
@@ -258,7 +303,7 @@ func (s *Store) ListUsers() ([]UserWithRole, error) {
 	for rows.Next() {
 		var u UserWithRole
 		var rn sql.NullString
-		if err := rows.Scan(&u.ID, &u.Username, &u.RoleID, &u.Status,
+		if err := rows.Scan(&u.ID, &u.Username, &u.RealName, &u.RoleID, &u.Status,
 			&u.CreatedAt, &u.UpdatedAt, &rn); err != nil {
 			return nil, err
 		}
@@ -268,17 +313,22 @@ func (s *Store) ListUsers() ([]UserWithRole, error) {
 	return out, rows.Err()
 }
 
-// CreateUser 创建用户，密码 bcrypt 哈希后存储。
+// CreateUser 创建用户（real_name 为空），保持旧 3 参签名兼容。
 func (s *Store) CreateUser(username, password string, roleID int64) error {
+	return s.CreateUserWithRealName(username, "", password, roleID)
+}
+
+// CreateUserWithRealName 创建用户并保存员工真实姓名，密码 bcrypt 哈希后存储。
+func (s *Store) CreateUserWithRealName(username, realName, password string, roleID int64) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	now := time.Now().Unix()
 	_, err = s.db.Exec(
-		`INSERT INTO ops_user(username, password_hash, role_id, status, created_at, updated_at)
-		 VALUES(?,?,?,1,?,?)`,
-		username, string(hash), roleID, now, now)
+		`INSERT INTO ops_user(username, real_name, password_hash, role_id, status, created_at, updated_at)
+		 VALUES(?,?,?,?,1,?,?)`,
+		username, strings.TrimSpace(realName), string(hash), roleID, now, now)
 	if err != nil {
 		if isUniqueErr(err) {
 			return ErrDuplicate
@@ -286,6 +336,14 @@ func (s *Store) CreateUser(username, password string, roleID int64) error {
 		return err
 	}
 	return nil
+}
+
+// UpdateUserRealName 更新员工真实姓名。
+func (s *Store) UpdateUserRealName(id int64, realName string) error {
+	_, err := s.db.Exec(
+		`UPDATE ops_user SET real_name = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(realName), time.Now().Unix(), id)
+	return err
 }
 
 // SetUserRole 更新用户角色。

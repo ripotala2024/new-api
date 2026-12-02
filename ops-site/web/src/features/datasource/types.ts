@@ -119,6 +119,8 @@ export type LinkedSiteItem = {
 export type LinkedAuthState = {
   proxyable?: boolean
   has_session?: boolean
+  storage_session?: boolean
+  cookie_count?: number
   error?: boolean
 }
 

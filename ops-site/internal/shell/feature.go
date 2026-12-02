@@ -44,7 +44,10 @@ type Deps struct {
 	// detail 为操作详情 JSON 字符串（如额度调整的金额、前后余额等），
 	// r 用于提取当前登录用户、请求路径、station 参数等上下文。
 	// 功能模块调用前必须判空（Audit 可能为 nil）。
-	Audit            func(featureID, detail string, r *http.Request)
+	Audit func(featureID, detail string, r *http.Request)
+	// HasPerm 可选：校验当前请求用户是否拥有指定细粒度权限（requiredLevel 为 "read" 或 "write"）。
+	// 为 nil 时（未启用 RBAC 或单测）视为放行。
+	HasPerm          func(r *http.Request, permID, requiredLevel string) bool
 	RPACDPURL        string // RPA 余额抓取的 CDP 端点（HTTP 基址）
 	RPABookmarksPath string // Chromium 书签文件路径，空则跳过收藏夹查找
 }

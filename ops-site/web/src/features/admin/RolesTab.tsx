@@ -16,21 +16,108 @@ import {
   type RolesResponse,
 } from './types'
 
-const PERM_OPTIONS: ReadonlyArray<readonly [PermLevel, string]> = [
-  ['none', '无权限'],
-  ['read', '只读'],
-  ['write', '读写'],
-]
+const DEFAULT_LEVELS: readonly PermLevel[] = ['none', 'read', 'write']
+const DEFAULT_LABELS: Record<PermLevel, string> = {
+  none: '无权限',
+  read: '只读',
+  write: '读写',
+}
 
-function buildPermMap(features: AdminFeature[], existing: RolePerm[] | null): Record<string, PermLevel> {
-  const byFeature: Record<string, PermLevel> = {}
-  for (const f of features) byFeature[f.id] = 'none'
+const LEGACY_DATASOURCE_SUB_IDS = new Set([
+  'datasource-monitor',
+  'datasource-operate',
+  'datasource-upstream',
+  'datasource-linked',
+  'datasource-ops',
+  'datasource-monitor-sites',
+])
+
+const LEGACY_PROBE_IDS = new Set(['probe-intelligence', 'probe-availability'])
+
+type FeatureGroup = {
+  name: string
+  order: number
+  kind: 'feature' | 'linked-site' | 'ops-site'
+  items: AdminFeature[]
+}
+
+function allowedLevelsOf(feature: AdminFeature): readonly PermLevel[] {
+  return feature.levels && feature.levels.length > 0 ? feature.levels : DEFAULT_LEVELS
+}
+
+function levelLabelOf(feature: AdminFeature, level: PermLevel): string {
+  return feature.level_labels?.[level] || DEFAULT_LABELS[level]
+}
+
+// clampLevel 将目标档位钳制到该权限项实际支持的档位，避免对只读项或站点项写入非法级别。
+function clampLevel(feature: AdminFeature, target: PermLevel): PermLevel {
+  const levels = allowedLevelsOf(feature)
+  if (levels.includes(target)) return target
+  if (target === 'write' && levels.includes('read')) return 'read'
+  return 'none'
+}
+
+function buildPermMap(features: AdminFeature[], existing: RolePerm[] | null): {
+  map: Record<string, PermLevel>
+  expandedLegacy: boolean
+} {
+  const explicit: Record<string, PermLevel> = {}
+  let legacyDatasource: PermLevel | '' = ''
   for (const p of existing ?? []) {
-    if (p.level === 'read' || p.level === 'write') {
-      byFeature[p.feature_id] = p.level
+    if (p.level !== 'read' && p.level !== 'write') continue
+    if (p.feature_id === 'datasource') {
+      legacyDatasource = p.level
+      continue
+    }
+    explicit[p.feature_id] = p.level
+  }
+
+  const map: Record<string, PermLevel> = {}
+  let expandedLegacy = false
+  for (const f of features) {
+    const direct = explicit[f.id]
+    if (direct) {
+      map[f.id] = clampLevel(f, direct)
+      continue
+    }
+    if (legacyDatasource) {
+      if (LEGACY_DATASOURCE_SUB_IDS.has(f.id)) {
+        map[f.id] = clampLevel(f, legacyDatasource)
+        expandedLegacy = true
+        continue
+      }
+      if (LEGACY_PROBE_IDS.has(f.id) || f.id.startsWith('ops-site:')) {
+        map[f.id] = clampLevel(f, 'read')
+        expandedLegacy = true
+        continue
+      }
+      if (f.id.startsWith('linked-site:') && legacyDatasource === 'write') {
+        map[f.id] = clampLevel(f, 'write')
+        expandedLegacy = true
+        continue
+      }
+    }
+    map[f.id] = 'none'
+  }
+  return { map, expandedLegacy }
+}
+
+function groupFeatures(features: AdminFeature[]): FeatureGroup[] {
+  const groups = new Map<string, FeatureGroup>()
+  for (const f of features) {
+    const name = f.group || '功能权限'
+    const order = f.group_order ?? 99
+    const kind: FeatureGroup['kind'] =
+      f.kind === 'linked-site' ? 'linked-site' : f.kind === 'ops-site' ? 'ops-site' : 'feature'
+    const existing = groups.get(name)
+    if (existing) {
+      existing.items.push(f)
+      existing.order = Math.min(existing.order, order)
+    } else {
+      groups.set(name, { name, order, kind, items: [f] })
     }
   }
-  return byFeature
+  return [...groups.values()].sort((a, b) => a.order - b.order)
 }
 
 function isLoginRedirect(response: Response): boolean {
@@ -82,6 +169,7 @@ export function RolesTab() {
   const [editingRole, setEditingRole] = useState<AdminRole | null>(null)
   const [roleName, setRoleName] = useState('')
   const [permMap, setPermMap] = useState<Record<string, PermLevel>>({})
+  const [expandedLegacy, setExpandedLegacy] = useState(false)
   const [formError, setFormError] = useState('')
   const saveSub = useSubmitting()
 
@@ -98,11 +186,22 @@ export function RolesTab() {
 
   const roles = remote.data?.roles ?? []
   const features = remote.data?.features ?? []
+  const featureGroups = useMemo(() => groupFeatures(features), [features])
 
-  const featureTitleById = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const f of features) map.set(f.id, f.title)
+  const featureById = useMemo(() => {
+    const map = new Map<string, AdminFeature>()
+    for (const f of features) map.set(f.id, f)
     return map
+  }, [features])
+
+  const counts = useMemo(() => {
+    let menuCount = 0
+    let siteCount = 0
+    for (const f of features) {
+      if (f.kind === 'linked-site' || f.kind === 'ops-site') siteCount++
+      else menuCount++
+    }
+    return { menuCount, siteCount }
   }, [features])
 
   const totalAssignedUsers = useMemo(() => roles.reduce((sum, r) => sum + r.user_count, 0), [roles])
@@ -110,7 +209,9 @@ export function RolesTab() {
   function openCreate() {
     setEditingRole(null)
     setRoleName('')
-    setPermMap(buildPermMap(features, null))
+    const built = buildPermMap(features, null)
+    setPermMap(built.map)
+    setExpandedLegacy(false)
     setFormError('')
     setModalOpen(true)
   }
@@ -118,14 +219,34 @@ export function RolesTab() {
   function openEdit(role: AdminRole) {
     setEditingRole(role)
     setRoleName(role.name)
-    setPermMap(buildPermMap(features, role.perms))
+    const built = buildPermMap(features, role.perms)
+    setPermMap(built.map)
+    setExpandedLegacy(built.expandedLegacy)
     setFormError('')
     setModalOpen(true)
   }
 
-  function setAllPerms(level: PermLevel) {
+  function setGroupPerms(items: AdminFeature[], level: PermLevel) {
+    setPermMap((prev) => {
+      const next = { ...prev }
+      for (const f of items) {
+        next[f.id] = clampLevel(f, level)
+      }
+      return next
+    })
+  }
+
+  function setAllPerms(mode: 'none' | 'feature-read' | 'max') {
     const next: Record<string, PermLevel> = {}
-    for (const f of features) next[f.id] = level
+    for (const f of features) {
+      if (mode === 'none') {
+        next[f.id] = 'none'
+      } else if (mode === 'feature-read') {
+        next[f.id] = f.kind === 'linked-site' ? 'none' : clampLevel(f, 'read')
+      } else {
+        next[f.id] = clampLevel(f, 'write')
+      }
+    }
     setPermMap(next)
   }
 
@@ -219,19 +340,49 @@ export function RolesTab() {
       title: '权限概览',
       wrap: true,
       render: (row) => {
-        const list = row.perms ?? []
-        const writeItems = list.filter((p) => p.level === 'write')
-        const readItems = list.filter((p) => p.level === 'read')
-        if (writeItems.length === 0 && readItems.length === 0) {
+        const list = (row.perms ?? []).filter((p) => p.level === 'read' || p.level === 'write')
+        if (list.length === 0) {
           return <span className="text-xs text-muted">无权限</span>
         }
+        let featureWrite = 0
+        let featureRead = 0
+        let linkedCount = 0
+        let opsCount = 0
+        let hasLegacyDS = false
+        for (const p of list) {
+          if (p.feature_id === 'datasource') {
+            hasLegacyDS = true
+            if (p.level === 'write') featureWrite++
+            else featureRead++
+          } else if (p.feature_id.startsWith('linked-site:')) {
+            linkedCount++
+          } else if (p.feature_id.startsWith('ops-site:')) {
+            opsCount++
+          } else if (p.level === 'write') {
+            featureWrite++
+          } else {
+            featureRead++
+          }
+        }
         const summaryTitle = list
-          .map((p) => `${featureTitleById.get(p.feature_id) ?? p.feature_id}（${p.level === 'write' ? '读写' : '只读'}）`)
+          .map((p) => {
+            const meta = featureById.get(p.feature_id)
+            const title = meta?.title ?? (p.feature_id === 'datasource' ? '数据源设置（旧版汇总）' : p.feature_id)
+            const label = meta
+              ? levelLabelOf(meta, p.level as PermLevel)
+              : p.level === 'write'
+                ? '读写'
+                : '只读'
+            return `${title}（${label}）`
+          })
           .join('、')
         return (
           <div className="flex flex-wrap items-center gap-1.5" title={summaryTitle}>
-            {writeItems.length > 0 && <Badge tone="good">读写 {writeItems.length} 项</Badge>}
-            {readItems.length > 0 && <Badge tone="info">只读 {readItems.length} 项</Badge>}
+            {featureWrite > 0 && <Badge tone="good">功能读写 {featureWrite}</Badge>}
+            {featureRead > 0 && <Badge tone="info">功能只读 {featureRead}</Badge>}
+            {linkedCount > 0 && <Badge tone="good">关联系统 {linkedCount} 站</Badge>}
+            {opsCount > 0 && <Badge tone="info">运维系统 {opsCount} 站</Badge>}
+            {hasLegacyDS && <Badge tone="warn">含旧版汇总权限</Badge>}
           </div>
         )
       },
@@ -243,12 +394,18 @@ export function RolesTab() {
     },
   ]
 
+  const selectedCount = useMemo(
+    () => Object.values(permMap).filter((v) => v === 'read' || v === 'write').length,
+    [permMap],
+  )
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Metric label="角色总数" value={roles.length} />
         <Metric label="已分配用户" value={totalAssignedUsers} />
-        <Metric label="可授权功能项" value={features.length} />
+        <Metric label="菜单子功能项" value={counts.menuCount} />
+        <Metric label="可授权外部站点" value={counts.siteCount} />
       </div>
 
       <ErrorBanner message={remote.error} onRetry={() => void remote.reload()} />
@@ -290,9 +447,12 @@ export function RolesTab() {
           title={editingRole ? `编辑角色：${editingRole.name}` : '新建角色'}
           onClose={() => setModalOpen(false)}
           mode="form"
-          size="md"
+          size="lg"
           footer={
             <>
+              <div className="mr-auto text-xs text-muted">
+                已授予 <span className="font-semibold text-ink">{selectedCount}</span> / {features.length} 项权限
+              </div>
               <Btn onClick={() => setModalOpen(false)}>取消</Btn>
               <Btn variant="primary" disabled={saveSub.busy} onClick={() => void saveRole()}>
                 {saveSub.busy ? '保存中…' : '保存'}
@@ -300,86 +460,169 @@ export function RolesTab() {
             </>
           }
         >
-          <div className="space-y-4">
+          <div className="space-y-5">
             <ErrorBanner message={formError} onClose={() => setFormError('')} />
 
             <Input
               label="角色名 *"
               value={roleName}
-              placeholder="例如：运维、只读观察员"
+              placeholder="例如：日常运维、财务只读、灵妙客服"
               onChange={setRoleName}
             />
 
-            <div className="space-y-2">
+            {expandedLegacy && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-sky-900">
+                该角色当前保存有旧版「数据源设置」汇总权限，已自动展开映射到对应子模块与站点；调整后点击「保存」将升级为细粒度权限。
+              </div>
+            )}
+
+            <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted">功能权限矩阵（{features.length} 项）</span>
+                <div>
+                  <div className="text-xs font-semibold text-ink">按现行菜单与站点精细授权</div>
+                  <div className="mt-0.5 text-[11px] text-muted">
+                    所有菜单子功能、数据源各分类、关联系统及运维系统均可按角色独立分配
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   <Btn size="sm" onClick={() => setAllPerms('none')}>
-                    全部无权限
+                    全部清空
                   </Btn>
-                  <Btn size="sm" onClick={() => setAllPerms('read')}>
-                    全部只读
+                  <Btn size="sm" onClick={() => setAllPerms('feature-read')}>
+                    业务全只读
                   </Btn>
-                  <Btn size="sm" onClick={() => setAllPerms('write')}>
-                    全部读写
+                  <Btn size="sm" onClick={() => setAllPerms('max')}>
+                    全部满权限
                   </Btn>
                 </div>
               </div>
 
-              {features.length === 0 ? (
+              {featureGroups.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-line p-6 text-center text-xs text-muted">
                   暂无可配置的功能项
                 </div>
               ) : (
-                <div className="divide-y divide-line overflow-hidden rounded-lg border border-line">
-                  {features.map((f) => {
-                    const current = permMap[f.id] ?? 'none'
+                <div className="space-y-4">
+                  {featureGroups.map((group) => {
+                    const isSiteGroup = group.kind === 'linked-site' || group.kind === 'ops-site'
+                    const hasWriteInGroup = group.items.some((f) => allowedLevelsOf(f).includes('write'))
+                    const hasReadInGroup = group.items.some((f) => allowedLevelsOf(f).includes('read'))
+                    const activeInGroup = group.items.filter((f) => {
+                      const lvl = permMap[f.id] ?? 'none'
+                      return lvl === 'read' || lvl === 'write'
+                    }).length
+
                     return (
-                      <div
-                        key={f.id}
-                        className="flex flex-col gap-2 px-3.5 py-2.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-ink">
-                            <span>{f.title}</span>
-                            {f.id === 'datasource' && (
-                              <span className="text-xs font-normal text-muted">（含「渠道余额监控」菜单）</span>
+                      <section key={group.name} className="overflow-hidden rounded-xl border border-line bg-white">
+                        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-slate-50/80 px-3.5 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold tracking-wide text-ink">{group.name}</span>
+                            <Badge tone={activeInGroup > 0 ? 'info' : 'neutral'}>
+                              {activeInGroup} / {group.items.length}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Btn size="sm" onClick={() => setGroupPerms(group.items, 'none')}>
+                              {isSiteGroup ? '全部取消' : '本组清空'}
+                            </Btn>
+                            {isSiteGroup ? (
+                              <Btn
+                                size="sm"
+                                onClick={() =>
+                                  setGroupPerms(group.items, group.kind === 'linked-site' ? 'write' : 'read')
+                                }
+                              >
+                                全部允许
+                              </Btn>
+                            ) : (
+                              <>
+                                {hasReadInGroup && (
+                                  <Btn size="sm" onClick={() => setGroupPerms(group.items, 'read')}>
+                                    本组只读
+                                  </Btn>
+                                )}
+                                {hasWriteInGroup && (
+                                  <Btn size="sm" onClick={() => setGroupPerms(group.items, 'write')}>
+                                    本组读写
+                                  </Btn>
+                                )}
+                              </>
                             )}
                           </div>
-                          <div className="font-mono text-[11px] text-muted">{f.id}</div>
-                        </div>
+                        </header>
 
-                        <div role="radiogroup" aria-label={`${f.title} 权限`} className="flex shrink-0 items-center gap-1.5">
-                          {PERM_OPTIONS.map(([level, label]) => {
-                            const checked = current === level
+                        <div
+                          className={cx(
+                            isSiteGroup
+                              ? 'grid grid-cols-1 divide-y divide-line md:grid-cols-2 md:divide-y-0'
+                              : 'divide-y divide-line',
+                          )}
+                        >
+                          {group.items.map((f) => {
+                            const levels = allowedLevelsOf(f)
+                            const current = permMap[f.id] ?? 'none'
                             return (
-                              <label
-                                key={level}
+                              <div
+                                key={f.id}
                                 className={cx(
-                                  'inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition select-none',
-                                  checked
-                                    ? level === 'write'
-                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                      : level === 'read'
-                                        ? 'border-sky-300 bg-sky-50 text-sky-800'
-                                        : 'border-slate-300 bg-slate-100 text-ink'
-                                    : 'border-line bg-white text-muted hover:bg-slate-50',
+                                  'flex flex-col gap-2 px-3.5 py-2.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between',
+                                  isSiteGroup && 'md:border-b md:border-line md:odd:border-r',
                                 )}
                               >
-                                <input
-                                  type="radio"
-                                  name={`perm-${f.id}`}
-                                  value={level}
-                                  checked={checked}
-                                  onChange={() => setPermMap((prev) => ({ ...prev, [f.id]: level }))}
-                                  className="accent-teal-700"
-                                />
-                                {label}
-                              </label>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-ink">
+                                    <span className="truncate">{f.title}</span>
+                                    {f.enabled === false && <Badge tone="neutral">已下线</Badge>}
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-muted">
+                                    {f.description ? (
+                                      <span>{f.description}</span>
+                                    ) : (
+                                      <span className="font-mono">{f.id}</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div
+                                  role="radiogroup"
+                                  aria-label={`${f.title} 权限`}
+                                  className="flex shrink-0 items-center gap-1.5"
+                                >
+                                  {levels.map((level) => {
+                                    const checked = current === level
+                                    const label = levelLabelOf(f, level)
+                                    return (
+                                      <label
+                                        key={level}
+                                        className={cx(
+                                          'inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition select-none',
+                                          checked
+                                            ? level === 'write'
+                                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                              : level === 'read'
+                                                ? 'border-sky-300 bg-sky-50 text-sky-800'
+                                                : 'border-slate-300 bg-slate-100 text-ink'
+                                            : 'border-line bg-white text-muted hover:bg-slate-50',
+                                        )}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name={`perm-${f.id}`}
+                                          value={level}
+                                          checked={checked}
+                                          onChange={() => setPermMap((prev) => ({ ...prev, [f.id]: level }))}
+                                          className="accent-teal-700"
+                                        />
+                                        {label}
+                                      </label>
+                                    )
+                                  })}
+                                </div>
+                              </div>
                             )
                           })}
                         </div>
-                      </div>
+                      </section>
                     )
                   })}
                 </div>

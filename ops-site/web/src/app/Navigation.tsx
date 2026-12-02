@@ -1,7 +1,7 @@
 import { Fragment, type RefObject } from 'react'
 import { Icon, navIcon } from '../components/Icon'
 import { cx } from '../components/ui'
-import type { NavGroup, NavItem } from './nav'
+import type { MeInfo, NavGroup, NavItem } from './nav'
 
 // 侧栏：分析站的深色侧栏样式（bg-shell、teal 选中态与右侧竖条、分组小标题）。
 export function Sidebar({
@@ -9,6 +9,7 @@ export function Sidebar({
   activeId,
   open,
   superAdmin,
+  me,
   onNavigate,
   onLogout,
 }: {
@@ -16,9 +17,18 @@ export function Sidebar({
   activeId?: string
   open: boolean
   superAdmin: boolean
+  me: MeInfo | null
   onNavigate: (item: NavItem) => void
   onLogout: () => void
 }) {
+  const displayName = superAdmin
+    ? me?.real_name || '超级管理员'
+    : me?.real_name || me?.username || '运维账号'
+  const subLabel = superAdmin
+    ? me?.username
+      ? `超管 · ${me.username}`
+      : '超级管理员'
+    : [me?.role_name || '运维账号', me?.real_name && me?.username ? me.username : ''].filter(Boolean).join(' · ')
   return (
     <aside
       aria-label="主导航"
@@ -67,8 +77,12 @@ export function Sidebar({
       </nav>
 
       <div className="border-t border-slate-800 px-5 py-5">
-        <div className="mb-3 flex items-center gap-2 text-xs text-slate-400">
-          <Icon name="shield" size={15} /> {superAdmin ? '超级管理员' : '运维账号'}
+        <div className="mb-3 flex items-start gap-2.5 text-xs text-slate-400">
+          <Icon name="shield" size={16} className="mt-0.5 shrink-0 text-teal-400" />
+          <div className="min-w-0">
+            <div className="truncate font-medium text-slate-100">{displayName}</div>
+            {subLabel && <div className="mt-0.5 truncate text-[11px] text-slate-400">{subLabel}</div>}
+          </div>
         </div>
         <button type="button" onClick={onLogout} className="flex items-center gap-2 text-sm hover:text-white">
           <Icon name="logout" size={17} /> 退出登录

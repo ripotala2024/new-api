@@ -52,7 +52,8 @@ function parsePageKey(raw: string | null): AnalyticsPageKey {
 }
 
 export function AnalyticsEmbedPage({ route }: { route: Route }) {
-  const { navigate, refreshToken } = useApp()
+  const { navigate, levelOf, refreshToken } = useApp()
+  const canConfigOperate = Boolean(levelOf('datasource-operate'))
   const page = parsePageKey(route.query.get('page'))
   const title = pageTitles[page]
   const stationsState = useRemote('analytics-stations', (signal) => getJSON<StationsResponse>('/api/stations', { signal }))
@@ -142,9 +143,11 @@ export function AnalyticsEmbedPage({ route }: { route: Route }) {
               新窗口
             </a>
           )}
-          <Btn size="sm" icon="settings" onClick={() => navigate('/f/datasource/#operate')}>
-            配置分析站
-          </Btn>
+          {canConfigOperate && (
+            <Btn size="sm" icon="settings" onClick={() => navigate('/f/datasource/#operate')}>
+              配置分析站
+            </Btn>
+          )}
           <Btn
             size="sm"
             icon="refresh"
@@ -186,19 +189,21 @@ export function AnalyticsEmbedPage({ route }: { route: Route }) {
           <div className="space-y-3 text-sm">
             <div className="font-semibold text-ink">
               {effectiveStation
-                ? `站点「${effectiveStation.name}」尚未配置分析站嵌入地址或 SK`
+                ? `站点「${effectiveStation.name}」尚未配置分析站嵌入地址或管理员凭据`
                 : '尚未配置可用的分析站嵌入参数'}
             </div>
             <p className="text-muted">
               请前往「系统与运维 → 数据源设置 → 运营站点」编辑该站点，填写对应分析站的 HTTPS 根地址（如{' '}
               <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">https://analytics.example.com</code>
-              ）和不少于 32 字节的嵌入密钥（与分析站 <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">ANALYTICS_EMBED_SKEY_SECRET</code> 一致）。
+              ）；分析站 v2 嵌入协议会自动复用该站点的管理员 SK 与 UID 签发会话。
             </p>
-            <div>
-              <Btn variant="primary" size="sm" onClick={() => navigate('/f/datasource/#operate')}>
-                前往运营站点配置
-              </Btn>
-            </div>
+            {canConfigOperate && (
+              <div>
+                <Btn variant="primary" size="sm" onClick={() => navigate('/f/datasource/#operate')}>
+                  前往运营站点配置
+                </Btn>
+              </div>
+            )}
           </div>
         </Panel>
       )}

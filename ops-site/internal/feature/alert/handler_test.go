@@ -185,7 +185,9 @@ func TestHandler_WebhookHintMasks(t *testing.T) {
 func TestHandler_StatusMasksDestinations(t *testing.T) {
 	h := NewHandler(&spyNotify{}).
 		WithEnvWebhook("https://oapi.dingtalk.com/robot/send?access_token=shared-token-1234").
-		WithDestination("errmon", "https://oapi.dingtalk.com/robot/send?access_token=err-token-5678")
+		WithEnvSecretConfigured(true).
+		WithDestination("errmon", "https://oapi.dingtalk.com/robot/send?access_token=err-token-5678").
+		WithDestinationSecret("errmon", true)
 	rr := httptest.NewRecorder()
 	h.Status(rr, httptest.NewRequest("GET", "/api/status", nil))
 	if rr.Code != http.StatusOK {
@@ -200,8 +202,16 @@ func TestHandler_StatusMasksDestinations(t *testing.T) {
 			t.Fatalf("status leaked token body %q: %s", leaked, body)
 		}
 	}
-	if !strings.Contains(body, "channel-balance") || !strings.Contains(body, "报错事件") {
-		t.Fatalf("status should list notification sources: %s", body)
+	for _, expected := range []string{
+		"channel-balance", "报错事件",
+		"OPS_DINGTALK_WEBHOOK", "OPS_DINGTALK_SECRET",
+		"OPS_ERRMON_DINGTALK_WEBHOOK", "OPS_ERRMON_DINGTALK_SECRET",
+		"OPS_BILLINGALERT_DINGTALK_WEBHOOK", "OPS_BILLINGALERT_DINGTALK_SECRET",
+		`"secret_configured":true`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Fatalf("status missing %q: %s", expected, body)
+		}
 	}
 }
 

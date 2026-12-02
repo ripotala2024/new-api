@@ -152,7 +152,16 @@ export function AuditTab() {
       key: 'Username',
       title: '用户',
       mobile: 'primary',
-      render: (row) => <span className="font-medium text-ink">{row.Username || '—'}</span>,
+      render: (row) => {
+        const real = row.RealName?.trim()
+        if (!real) return <span className="font-medium text-ink">{row.Username || '—'}</span>
+        return (
+          <div className="leading-tight">
+            <div className="font-medium text-ink">{real}</div>
+            <div className="font-mono text-[11px] text-muted">{row.Username}</div>
+          </div>
+        )
+      },
     },
     {
       key: 'FeatureID',
@@ -302,7 +311,11 @@ export function AuditTab() {
               </div>
               <div>
                 <dt className="text-muted">用户</dt>
-                <dd className="mt-0.5 font-medium text-ink">{detailEntry.Username || '—'}</dd>
+                <dd className="mt-0.5 font-medium text-ink">
+                  {detailEntry.RealName?.trim()
+                    ? `${detailEntry.RealName}（${detailEntry.Username}）`
+                    : detailEntry.Username || '—'}
+                </dd>
               </div>
               <div>
                 <dt className="text-muted">功能</dt>

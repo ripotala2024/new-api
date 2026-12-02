@@ -5,14 +5,20 @@ export type DegradeAction = 'disable' | 'alert' | 'noop'
 export type AlertDestination = {
   configured: boolean
   hint?: string
+  webhook_env?: string
+  secret_env?: string
+  secret_configured?: boolean
   active: boolean
   note?: string
+  fallback?: string
+  purposes?: string[]
 }
 
 export type AlertSource = {
   id: string
   title: string
   detail: string
+  channel?: string
 }
 
 export type AlertStatusResponse = {

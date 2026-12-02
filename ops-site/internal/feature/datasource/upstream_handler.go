@@ -26,6 +26,7 @@ type upstreamHandler struct {
 	rpaCDPURL   string       // CDP 端点（HTTP 基址）
 	poll        upstreamPoller // 可选，Create/ImportCommit 成功后触发即时余额采集
 	consumePoll upstreamPoller // 可选，Create/ImportCommit 成功后触发即时消耗采集
+	hasPerm     func(r *http.Request, permID, requiredLevel string) bool
 }
 
 // upstreamPoller 抽象 Task 7 的 PollJob，避免本任务反向依赖尚未存在的具体类型。
@@ -36,6 +37,10 @@ type upstreamPoller interface {
 // newUpstreamHandler 构造 handler。
 func newUpstreamHandler(store *datasourcestore.Store, queryFn queryFunc) *upstreamHandler {
 	return &upstreamHandler{store: store, queryFn: queryFn}
+}
+
+func (h *upstreamHandler) withPerm(fn func(r *http.Request, permID, requiredLevel string) bool) {
+	h.hasPerm = fn
 }
 
 // withRPA 注入 rpa 抓取函数与 CDP 端点（feature.go 构造后调用），供 TestConn 对 rpa 站点走 CDP。
@@ -165,6 +170,9 @@ func dayStringUpstream(sec int64) string {
 func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	monitorView := r.URL.Query().Get("view") == "monitor"
+	if h.hasPerm != nil && !h.hasPerm(r, "datasource-upstream", "read") {
+		monitorView = true
+	}
 	var (
 		targets []datasourcestore.UpstreamTarget
 		err     error
@@ -470,6 +478,15 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// 无「数据源 · 上游站点」写权限（例如仅有「余额监控 · 渠道余额」权限）时，
+	// 仅允许按已登记 ID 刷新，禁止自定义外部 URL/SK 探测且返回打码地址。
+	monitorOnly := h.hasPerm != nil && !h.hasPerm(r, "datasource-upstream", "write")
+	if monitorOnly {
+		if req.ID <= 0 || strings.TrimSpace(req.BaseURL) != "" || strings.TrimSpace(req.SK) != "" || strings.TrimSpace(req.LoginURLPattern) != "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
 	// 空字段从库补全，并记录哪些字段用的是已保存值（供前端明示测试目标，避免"留空测的是旧值"却误以为测的是新输入）。
 	usedSavedURL := false
 	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0 || req.SiteType == "" || req.LoginURLPattern == "") {
@@ -493,16 +510,20 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	bal, err := h.testConnQuery(r.Context(), req.SiteType, req.BaseURL, req.SK, req.UserID, req.LoginURLPattern)
+	respURL := req.BaseURL
+	if monitorOnly {
+		respURL = maskBaseURL(req.BaseURL)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "error": err.Error(),
-			"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+			"base_url": respURL, "used_saved_url": usedSavedURL,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "balance": bal,
-		"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+		"base_url": respURL, "used_saved_url": usedSavedURL,
 	})
 }
 

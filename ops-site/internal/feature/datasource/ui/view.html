@@ -57,6 +57,16 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
   }
 
   var loginButton = document.getElementById("pv-login-btn");
+  function syncManualLoginPerm(sid) {
+    if (!loginButton || !window.OpsPerm) return;
+    window.OpsPerm.ready().then(function () {
+      var permID = sid ? "linked-site:" + sid : "datasource-linked";
+      var writable = window.OpsPerm.canWrite(permID);
+      loginButton.disabled = !writable;
+      loginButton.classList.toggle("ops-readonly-disabled", !writable);
+      loginButton.title = writable ? "" : "只读权限，无法执行手动登录";
+    });
+  }
   function openManualLogin() {
     var currentId = activeId || id;
     if (!currentId) return;
@@ -189,6 +199,7 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
       evictIfNeeded(sid);
     }
     showFrame(sid);
+    syncManualLoginPerm(sid);
   }
 
   // 供顶栏刷新按钮调用：强制重拉当前显示站点并绕过 HTTP 缓存（目标站点更新后取到最新内容）。
@@ -266,19 +277,12 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
     loadSite(site);
   }
 
-  // 首帧：命中长效缓存则同步建 frame，让 iframe src 在 DOM ready 当刻就赋值
-  // （上游 TTFB 实测 1.6~2.4s，早发起一个 await 的时间就是净收益）。
-  var cachedSites = window.OpsPortalSites.readCache("linked");
-  if (cachedSites && cachedSites.length) applySites(cachedSites);
-
-  // 无论是否命中缓存都后台校准一次：站点增删在本次进页即生效（TAB 由 shell-nav.js 重渲染，
-  // 本处只更新 allSites 供点击查找）。未命中缓存时这次 fetch 就是首帧数据源。
-  // fetch 内部已吞掉网络异常与非 2xx 返回 []，故无需 .catch。
+  // 始终从服务端实时拉取当前用户已授权的关联站点（同源 SQLite <5ms），
+  // 避免同浏览器切换不同角色账号时误读上一账号遗留缓存。
   window.OpsPortalSites.fetch("linked").then(function (sites) {
     if (sites.length) applySites(sites);
-    else if (!bootstrapped) showOverlay("站点服务暂不可用", "无法获取站点信息。");
+    else if (!bootstrapped) showOverlay("暂无已授权的关联站点", "当前角色未分配关联系统站点，或尚未配置上线的关联站点。");
   });
-  if (window.OpsPerm) window.OpsPerm.applyReadonly();
 })();
 </script>
 </body>

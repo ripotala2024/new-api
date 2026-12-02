@@ -6,24 +6,22 @@ import { redirectToLogin } from '../lib/api'
 import { AppContext, type AppContextValue } from './context'
 import { LegacyFrame, type LinkedFrame } from './LegacyFrame'
 import { MobileTabbar, Sidebar } from './Navigation'
-import { isSuperAdmin, linkedViewPath, normalizeGroups, preferredMobileIds, type LinkedSite, type NavGroup, type NavItem } from './nav'
+import { isSuperAdmin, linkedViewPath, normalizeGroups, preferredMobileIds, type LinkedSite, type MeInfo, type NavGroup, type NavItem } from './nav'
 import { findNativePage } from './pages'
 import { decodeRoute, parseRoute, routeHash, type Route } from './route'
 
 const keepaliveIntervalMs = 5 * 60 * 1000
 
-function matchNavItem(items: NavItem[], route: Route) {
+function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, hasOpsSites: boolean) {
   if (route.path === linkedViewPath) {
     const existing = items.find((item) => item.id === 'linked-sites')
     if (existing) return existing
-    const ds = items.find((item) => item.id === 'datasource')
-    if (ds) return { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: ds.level }
+    if (hasLinkedSites) return { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: 'read' }
   }
   if (route.path === '/f/datasource/ops-view') {
     const existing = items.find((item) => item.id === 'ops-sites')
     if (existing) return existing
-    const ds = items.find((item) => item.id === 'datasource')
-    if (ds) return { id: 'ops-sites', title: '运维系统', path: '/f/datasource/ops-view', level: ds.level }
+    if (hasOpsSites) return { id: 'ops-sites', title: '运维系统', path: '/f/datasource/ops-view', level: 'read' }
   }
   let nativeId: string | undefined
   if (route.path === '/f/mhome/monitor') {
@@ -75,6 +73,7 @@ function useSessionKeepalive() {
 
 export function App() {
   const [groups, setGroups] = useState<NavGroup[]>([])
+  const [me, setMe] = useState<MeInfo | null>(null)
   const [rawRoute, setRawRoute] = useState(() => decodeRoute())
   const [navLoading, setNavLoading] = useState(true)
   const [navError, setNavError] = useState('')
@@ -88,20 +87,25 @@ export function App() {
   useSessionKeepalive()
 
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
+  const hasLinkedSites = Boolean(me?.has_linked_sites)
+  const hasOpsSites = Boolean(me?.has_ops_sites) || items.some((item) => item.id === 'ops-sites')
   const requestedRoute = useMemo(() => parseRoute(rawRoute), [rawRoute])
-  const matchedItem = matchNavItem(items, requestedRoute)
-  // hash 为空或不可访问时落到第一个可访问的导航项（S-3）。
-  const activeItem = matchedItem || items[0]
+  const matchedItem = matchNavItem(items, requestedRoute, hasLinkedSites, hasOpsSites)
+  // hash 为空或不可访问时落到第一个可访问的导航项；若仅分配了关联系统则直接进入关联系统视图。
+  const fallbackLinkedItem = useMemo<NavItem | undefined>(
+    () => (hasLinkedSites ? { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: 'read' } : undefined),
+    [hasLinkedSites],
+  )
+  const activeItem = matchedItem || items[0] || fallbackLinkedItem
   const route = matchedItem || !activeItem ? requestedRoute : parseRoute(activeItem.path)
   const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
 
   const isLinkedView = activeItem?.id === 'linked-sites'
-  const hasDatasource = items.some((item) => item.id === 'datasource')
-  const showLinkedTabs = hasDatasource && activeItem?.id !== 'ops-sites' && linkedSites.length > 0
+  const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0
   const requestedSite = isLinkedView ? route.query.get('id') ?? '' : ''
   const selectedSite = isLinkedView ? requestedSite || String(linkedSites[0]?.id ?? '') : ''
-  const superAdmin = isSuperAdmin(groups)
+  const superAdmin = me ? me.is_super_admin : isSuperAdmin(groups)
 
   const navigate = useCallback((path: string) => {
     const hash = routeHash(path)
@@ -124,9 +128,12 @@ export function App() {
 
   const loadLinkedSites = useCallback(
     async (signal?: AbortSignal) => {
-      if (!hasDatasource) return
+      if (!hasLinkedSites) {
+        setLinkedSites([])
+        return
+      }
       try {
-        const res = await fetch('/f/datasource/api/linked/sites?category=linked', { signal })
+        const res = await fetch('/f/datasource/api/linked/sites?category=linked', { credentials: 'same-origin', signal })
         const data = res.ok && !res.redirected ? ((await res.json()) as { sites?: LinkedSite[] }) : {}
         if (!signal?.aborted) {
           setLinkedSites(Array.isArray(data.sites) ? data.sites.filter((site) => site.enabled !== false) : [])
@@ -135,7 +142,7 @@ export function App() {
         if (!signal?.aborted) setLinkedSites([])
       }
     },
-    [hasDatasource],
+    [hasLinkedSites],
   )
 
   useEffect(() => {
@@ -148,13 +155,19 @@ export function App() {
     setNavLoading(true)
     setNavError('')
     try {
-      const response = await fetch('/api/nav', { credentials: 'same-origin' })
-      if (response.status === 401 || response.redirected) {
+      const [navResp, meResp] = await Promise.all([
+        fetch('/api/nav', { credentials: 'same-origin' }),
+        fetch('/api/me', { credentials: 'same-origin' }),
+      ])
+      if (navResp.status === 401 || navResp.redirected || meResp.status === 401 || meResp.redirected) {
         redirectToLogin()
         return
       }
-      if (!response.ok) throw new Error(`接口返回 ${response.status}`)
-      setGroups(normalizeGroups((await response.json()) as NavGroup[]))
+      if (!navResp.ok) throw new Error(`导航接口返回 ${navResp.status}`)
+      const navData = (await navResp.json()) as NavGroup[]
+      const meData = meResp.ok ? ((await meResp.json()) as MeInfo) : null
+      setGroups(normalizeGroups(navData))
+      setMe(meData)
     } catch (error) {
       setNavError(error instanceof Error ? error.message : '导航加载失败')
     } finally {
@@ -180,11 +193,18 @@ export function App() {
     return preferred.length >= 2 ? preferred.slice(0, 4) : items.slice(0, 4)
   }, [items])
 
-  const levelOf = useCallback((navId: string) => items.find((item) => item.id === navId)?.level ?? '', [items])
+  const levelOf = useCallback(
+    (permId: string) => {
+      const fromMe = me?.perms?.[permId]
+      if (fromMe) return fromMe
+      return items.find((item) => item.id === permId)?.level ?? ''
+    },
+    [me, items],
+  )
 
   const contextValue = useMemo<AppContextValue>(
-    () => ({ route, navigate, levelOf, refreshToken }),
-    [route, navigate, levelOf, refreshToken],
+    () => ({ route, navigate, levelOf, me, refreshToken }),
+    [route, navigate, levelOf, me, refreshToken],
   )
 
   function refreshContent() {
@@ -202,10 +222,16 @@ export function App() {
   }
 
   function logout() {
+    try {
+      window.localStorage.removeItem('ops-portal-sites:linked')
+      window.localStorage.removeItem('ops-portal-sites:ops')
+    } catch {
+      // 隐私模式下忽略存储清理异常
+    }
     fetch('/logout', { method: 'POST', credentials: 'same-origin' }).finally(() => window.location.assign('/login'))
   }
 
-  if (navLoading && groups.length === 0) {
+  if (navLoading && groups.length === 0 && !me) {
     return (
       <div className="flex min-h-screen items-center justify-center gap-2 bg-[#f3f6fa] text-sm text-muted">
         <span className="size-4 animate-spin rounded-full border-2 border-slate-300 border-t-accent" />
@@ -242,6 +268,7 @@ export function App() {
             activeId={activeItem?.id}
             open={drawerOpen}
             superAdmin={superAdmin}
+            me={me}
             onNavigate={(item) => navigate(item.path)}
             onLogout={logout}
           />

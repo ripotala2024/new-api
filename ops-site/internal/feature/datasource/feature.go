@@ -54,9 +54,11 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		} else {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
+			lh.withPerm(deps.HasPerm)
 			ph = newLinkedProxyHandler(store, deps.Logger)
 			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
+			uh.withPerm(deps.HasPerm)
 			uh.withRPA(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
 				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 			}, deps.RPACDPURL)

@@ -14,6 +14,7 @@ import {
   Select,
   Skeleton,
   Textarea,
+  cx,
 } from '../../components/ui'
 import { describeError, getJSON, sendJSON } from '../../lib/api'
 import { formatDateTimeSeconds } from '../../lib/format'
@@ -54,6 +55,19 @@ const DEGRADE_ACTION_OPTIONS: ReadonlyArray<readonly [DegradeAction, string]> = 
 ]
 
 const DEFAULT_CUSTOM_MARKDOWN = '### 测试消息\n\n这是一条来自 ops-site 的测试告警。'
+
+type ChannelTabKey = 'shared' | 'errmon' | 'billing'
+
+type ChannelTabItem = {
+  key: ChannelTabKey
+  tabLabel: string
+  title: string
+  roleTag: string
+  webhookEnv: string
+  secretEnv: string
+  destination: AlertDestination
+  sources: Array<{ id: string; title: string; detail: string }>
+}
 
 function maskWebhookForLog(raw: string) {
   const trimmed = raw.trim()
@@ -153,31 +167,126 @@ function MarkdownPreview({ markdown }: { markdown: string }) {
   return <div className="space-y-1 text-sm leading-7 break-words">{blocks}</div>
 }
 
-function DestinationRow({
+function DestinationCard({
   title,
-  envKey,
+  roleTag,
+  webhookEnv,
+  secretEnv,
   destination,
+  sources,
 }: {
   title: string
-  envKey: string
+  roleTag: string
+  webhookEnv: string
+  secretEnv: string
   destination: AlertDestination
+  sources: Array<{ id: string; title: string; detail: string }>
 }) {
+  const actualWebhookEnv = destination.webhook_env || webhookEnv
+  const actualSecretEnv = destination.secret_env || secretEnv
+  const isDeprecated = !destination.active
+
   return (
-    <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-slate-50/60 p-3.5 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-ink">{title}</span>
-          <Badge tone={destination.configured ? 'good' : 'neutral'}>{destination.configured ? '已配置' : '未配置'}</Badge>
-          {!destination.active && <Badge tone="warn">历史兼容</Badge>}
+    <div
+      className={
+        isDeprecated
+          ? 'flex flex-col gap-3 rounded-xl border border-dashed border-amber-300/80 bg-amber-50/35 p-4'
+          : 'flex flex-col gap-3 rounded-xl border border-line bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+      }
+    >
+      {/* 标题与状态 */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-ink">{title}</span>
+            <Badge tone={isDeprecated ? 'warn' : 'info'}>{roleTag}</Badge>
+            {isDeprecated ? (
+              <Badge tone="warn">历史变量 · 不生效</Badge>
+            ) : destination.configured ? (
+              <Badge tone="good">已生效</Badge>
+            ) : (
+              <Badge tone="neutral">未配置</Badge>
+            )}
+          </div>
+          {destination.note && <p className="text-xs text-muted">{destination.note}</p>}
         </div>
-        <div className="font-mono text-xs text-muted">{envKey}</div>
-        {destination.note && <p className="text-xs text-muted">{destination.note}</p>}
       </div>
-      {destination.hint && (
-        <code className="max-w-full self-start rounded-md border border-line bg-white px-2.5 py-1 font-mono text-[11px] break-all text-ink sm:max-w-[52%]">
-          {destination.hint}
-        </code>
-      )}
+
+      {/* 成对环境变量对照表（Webhook + Secret） */}
+      <div className="grid grid-cols-1 gap-2 rounded-lg border border-line/80 bg-slate-50/70 p-3 md:grid-cols-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-medium text-muted">参数 1 · Webhook 地址</span>
+            <Badge tone={destination.configured ? 'good' : 'neutral'}>
+              {destination.configured ? '已配置' : '未配置'}
+            </Badge>
+          </div>
+          <code className="block rounded border border-line bg-white px-2 py-1 font-mono text-xs font-medium break-all text-ink">
+            {actualWebhookEnv}
+          </code>
+          {destination.hint ? (
+            <div className="font-mono text-[11px] break-all text-muted" title={destination.hint}>
+              当前值：{destination.hint}
+            </div>
+          ) : (
+            <div className="text-[11px] text-muted">
+              {isDeprecated ? '无需配置，建议从部署环境变量中清理' : '填入钉钉群机器人 Webhook（https://oapi.dingtalk.com/...）'}
+            </div>
+          )}
+        </div>
+
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-medium text-muted">参数 2 · 加签密钥 Secret</span>
+            <Badge tone={destination.secret_configured ? 'good' : 'neutral'}>
+              {destination.secret_configured ? '已配置' : '未配置'}
+            </Badge>
+          </div>
+          <code className="block rounded border border-line bg-white px-2 py-1 font-mono text-xs font-medium break-all text-ink">
+            {actualSecretEnv}
+          </code>
+          <div className="text-[11px] text-muted">
+            {isDeprecated
+              ? '与上方 Webhook 成对的历史变量，当前不会生效'
+              : '机器人安全设置选「加签」时必填（SEC 开头）；不加签可留空'}
+          </div>
+        </div>
+      </div>
+
+      {/* 用途与承接的告警来源 */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-muted">
+          {isDeprecated ? '生效说明' : '负责推送的告警'}
+        </div>
+        {sources.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {sources.map((src) => (
+              <span
+                key={src.id}
+                title={src.detail}
+                className="inline-flex items-center gap-1 rounded-md border border-line bg-slate-50 px-2 py-1 text-xs text-ink"
+              >
+                <span className="font-medium">{src.title}</span>
+                <span className="text-[11px] text-muted">· {src.detail}</span>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {(destination.purposes ?? []).map((item) => (
+              <span
+                key={item}
+                className="inline-flex items-center rounded-md border border-line bg-slate-50 px-2 py-1 text-xs text-muted"
+              >
+                {item}
+              </span>
+            ))}
+          </div>
+        )}
+        {destination.fallback && (
+          <p className="text-[11px] text-muted">回退规则：{destination.fallback}</p>
+        )}
+      </div>
     </div>
   )
 }
@@ -190,6 +299,7 @@ export function AlertPage() {
   const statusRemote = useRemote('alert-status', (signal) => getJSON<AlertStatusResponse>(`${API}/status`, { signal }))
   const hintRemote = useRemote('alert-webhook-hint', (signal) => getJSON<WebhookHintResponse>(`${API}/webhook-hint`, { signal }))
 
+  const [activeChannel, setActiveChannel] = useState<ChannelTabKey>('shared')
   const [kind, setKind] = useState<AlertKind>('balance')
   const [balanceTarget, setBalanceTarget] = useState('国内站')
   const [balanceValue, setBalanceValue] = useState('3.50')
@@ -330,6 +440,43 @@ export function AlertPage() {
         : '未配置 env webhook，请填写'
 
   const statusData = statusRemote.data
+  const channelTabs = useMemo<ChannelTabItem[]>(() => {
+    if (!statusData) return []
+    const allSources = statusData.sources ?? []
+    return [
+      {
+        key: 'shared',
+        tabLabel: '统一通知通道',
+        title: '统一通知通道',
+        roleTag: '主通道',
+        webhookEnv: 'OPS_DINGTALK_WEBHOOK',
+        secretEnv: 'OPS_DINGTALK_SECRET',
+        destination: statusData.shared,
+        sources: allSources.filter((s) => (s.channel ?? 'shared') === 'shared'),
+      },
+      {
+        key: 'errmon',
+        tabLabel: '报错监控专用',
+        title: '报错监控专用通道',
+        roleTag: '可选分群',
+        webhookEnv: 'OPS_ERRMON_DINGTALK_WEBHOOK',
+        secretEnv: 'OPS_ERRMON_DINGTALK_SECRET',
+        destination: statusData.errmon,
+        sources: allSources.filter((s) => s.channel === 'errmon' || s.id === 'error'),
+      },
+      {
+        key: 'billing',
+        tabLabel: '扣费异常（历史）',
+        title: '扣费异常历史通道',
+        roleTag: '历史遗留',
+        webhookEnv: 'OPS_BILLINGALERT_DINGTALK_WEBHOOK',
+        secretEnv: 'OPS_BILLINGALERT_DINGTALK_SECRET',
+        destination: statusData.billing,
+        sources: [],
+      },
+    ]
+  }, [statusData])
+  const selectedChannel = channelTabs.find((item) => item.key === activeChannel) ?? channelTabs[0]
 
   return (
     <>
@@ -345,7 +492,7 @@ export function AlertPage() {
       )}
 
       <Panel
-        title="通知通道"
+        title="钉钉通知通道与环境变量对照"
         extra={
           <Btn
             size="sm"
@@ -360,7 +507,9 @@ export function AlertPage() {
         }
         bodyClassName="space-y-4 p-5"
       >
-        <p className="text-xs text-muted">新部署使用 OPS_DINGTALK_WEBHOOK；历史专用通道仅作兼容显示。</p>
+        <p className="text-xs leading-relaxed text-muted">
+          钉钉通道通过部署环境变量（<code>.env</code> / K8s Env）成对配置，修改后重启生效。每个通道均由「Webhook 地址」与「加签密钥 Secret」两个参数组成；切换下方通道标签查看各自参数与负责推送的业务告警。
+        </p>
 
         <ErrorBanner
           message={statusRemote.error && `通知状态读取失败：${statusRemote.error}`}
@@ -369,32 +518,65 @@ export function AlertPage() {
 
         {statusRemote.loading && !statusData ? (
           <Skeleton rows={3} className="p-0" />
-        ) : statusData ? (
-          <>
-            <div className="space-y-2.5">
-              <DestinationRow title="统一通道" envKey="OPS_DINGTALK_WEBHOOK" destination={statusData.shared} />
-              <DestinationRow title="报错兼容通道" envKey="OPS_ERRMON_DINGTALK_WEBHOOK" destination={statusData.errmon} />
-              <DestinationRow
-                title="扣费兼容通道"
-                envKey="OPS_BILLINGALERT_DINGTALK_WEBHOOK"
-                destination={statusData.billing}
-              />
+        ) : selectedChannel ? (
+          <div className="space-y-3">
+            <div
+              role="tablist"
+              aria-label="钉钉通知通道"
+              className="flex flex-wrap gap-1.5 border-b border-line pb-3"
+            >
+              {channelTabs.map((item) => {
+                const active = item.key === selectedChannel.key
+                const deprecated = !item.destination.active
+                const configured = item.destination.configured
+                const dotClass = deprecated
+                  ? 'bg-amber-400'
+                  : configured
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-300'
+                const stateText = deprecated ? '停用' : configured ? '已生效' : '未配置'
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setActiveChannel(item.key)}
+                    className={cx(
+                      'inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition',
+                      active
+                        ? 'border-accent bg-accent/8 text-accent shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                        : 'border-line bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-ink',
+                    )}
+                  >
+                    <span className={cx('size-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+                    <span>{item.tabLabel}</span>
+                    <span
+                      className={cx(
+                        'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                        deprecated
+                          ? 'bg-amber-100 text-amber-800'
+                          : configured
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-100 text-slate-500',
+                      )}
+                    >
+                      {stateText}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
 
-            {(statusData.sources ?? []).length > 0 && (
-              <div className="space-y-2 pt-2">
-                <h4 className="text-xs font-semibold tracking-wide text-muted uppercase">已接入通知来源</h4>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {(statusData.sources ?? []).map((source) => (
-                    <div key={source.id} className="rounded-lg border border-line bg-white px-3.5 py-2.5">
-                      <div className="text-sm font-semibold text-ink">{source.title}</div>
-                      <div className="mt-1 text-xs text-muted">{source.detail}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
+            <DestinationCard
+              title={selectedChannel.title}
+              roleTag={selectedChannel.roleTag}
+              webhookEnv={selectedChannel.webhookEnv}
+              secretEnv={selectedChannel.secretEnv}
+              destination={selectedChannel.destination}
+              sources={selectedChannel.sources}
+            />
+          </div>
         ) : null}
       </Panel>
 

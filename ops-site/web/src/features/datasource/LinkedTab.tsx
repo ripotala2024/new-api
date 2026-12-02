@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useApp } from '../../app/context'
 import { DataTable, type Column } from '../../components/DataTable'
 import { useFeedback } from '../../components/Feedback'
 import { Modal } from '../../components/Overlay'
@@ -8,6 +9,72 @@ import { useRemote, useSubmitting } from '../../lib/useRemote'
 import { READONLY_TITLE, type LinkedAuthState, type LinkedSiteItem } from './types'
 
 const API = '/f/datasource/api/linked'
+
+const STORAGE_AUTH_KEY_RE =
+  /(?:^|[_-])(adminapikey|apikey|api_key|access_token|auth_token|id_token|refresh_token|session_token|token|jwt|auth|session|user|uid|secret|credential)(?:$|[_-])/i
+const STORAGE_PREF_KEY_RE =
+  /(?:^|[_-])(theme|lang|locale|i18n|sidebar|view|pagesize|privacy|mode|collapsed|palette|font|layout|sort|filter)(?:$|[_-])/i
+const EMPTY_STORAGE_VALUES = new Set(['', 'null', 'undefined', 'false', '{}', '[]', '""'])
+
+function storagePrefixForSite(siteId: number): string {
+  return `__p${siteId}_`
+}
+
+// 检查指定关联站点是否在反代命名空间 Storage 中保存了有效登录凭据（兼容 JPV 等走 localStorage + Header 鉴权的站点）。
+function detectLocalStorageSession(siteId: number): boolean {
+  const prefix = storagePrefixForSite(siteId)
+  const stores: Storage[] = []
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) stores.push(window.localStorage)
+  } catch {
+    // 隐私模式或禁用存储时跳过
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) stores.push(window.sessionStorage)
+  } catch {
+    // 隐私模式或禁用存储时跳过
+  }
+  for (const store of stores) {
+    for (let i = 0; i < store.length; i++) {
+      const fullKey = store.key(i)
+      if (!fullKey || !fullKey.startsWith(prefix)) continue
+      const rawKey = fullKey.slice(prefix.length)
+      if (!rawKey || STORAGE_PREF_KEY_RE.test(rawKey) || !STORAGE_AUTH_KEY_RE.test(rawKey)) continue
+      const val = (store.getItem(fullKey) ?? '').trim()
+      if (!EMPTY_STORAGE_VALUES.has(val.toLowerCase())) return true
+    }
+  }
+  return false
+}
+
+// 清除指定关联站点在反代命名空间下的全部 localStorage / sessionStorage 键值。
+function clearLocalStorageSession(siteId: number): number {
+  const prefix = storagePrefixForSite(siteId)
+  let removed = 0
+  const stores: Storage[] = []
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) stores.push(window.localStorage)
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) stores.push(window.sessionStorage)
+  } catch {
+    // ignore
+  }
+  for (const store of stores) {
+    const matched: string[] = []
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i)
+      if (k && k.startsWith(prefix)) matched.push(k)
+    }
+    for (const k of matched) {
+      store.removeItem(k)
+      removed++
+    }
+  }
+  return removed
+}
 
 const REGION_OPTIONS = [
   ['', '（未标注）'],
@@ -32,6 +99,7 @@ function emptyForm(): LinkedForm {
 }
 
 export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; canWrite: boolean }) {
+  const { levelOf } = useApp()
   const { toast, confirm } = useFeedback()
   const isOps = category === 'ops'
   const title = isOps ? '运维系统站点' : '关联系统站点'
@@ -46,7 +114,7 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
   const [formError, setFormError] = useState('')
   const saveSub = useSubmitting()
 
-  const listURL = isOps ? `${API}/sites?category=ops` : `${API}/sites?category=linked`
+  const listURL = isOps ? `${API}/sites?category=ops&scope=manage` : `${API}/sites?category=linked&scope=manage`
   const remote = useRemote(`datasource-linked-${category}`, (signal) =>
     getJSON<{ sites?: LinkedSiteItem[] }>(listURL, { signal }).then((res) => res.sites ?? []),
   )
@@ -71,7 +139,11 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
               signal,
             })
             if (!res.ok) return [site.id, { error: true }]
-            return [site.id, (await res.json()) as LinkedAuthState]
+            const state = (await res.json()) as LinkedAuthState
+            if (state.proxyable && !state.has_session && detectLocalStorageSession(site.id)) {
+              return [site.id, { ...state, has_session: true, storage_session: true }]
+            }
+            return [site.id, state]
           } catch {
             return [site.id, { error: true }]
           }
@@ -187,13 +259,14 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
   async function clearSiteSession(site: LinkedSiteItem) {
     const ok = await confirm({
       title: '清除代登录会话',
-      message: `确认清除「${site.name}」在 OPS Site 中保存的会话 Cookie？`,
+      message: `确认清除「${site.name}」在 OPS Site 中保存的会话 Cookie 与本地登录令牌？`,
       confirmText: '清除',
       danger: true,
     })
     if (!ok) return
     try {
       await sendJSON('POST', `/f/datasource/proxy/${encodeURIComponent(site.id)}/__ops/auth-clear`)
+      clearLocalStorageSession(site.id)
       toast(`已清除：${site.name}`, { type: 'ok' })
       await loadAuthStates(rows)
     } catch (error) {
@@ -250,12 +323,14 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
       mobile: 'secondary',
       render: (row) => {
         const state = authStates[row.id]
+        const canLoginSite = canWrite && levelOf(`linked-site:${row.id}`) === 'write'
+        const loginDisabledTitle = !canWrite ? READONLY_TITLE : !canLoginSite ? '需同时在角色中授权该关联站点访问权限' : undefined
         if (!state) return <Badge tone="neutral">检查中…</Badge>
         if (state.error) {
           return (
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge tone="warn">状态未知</Badge>
-              <Btn size="sm" disabled={!canWrite} title={!canWrite ? READONLY_TITLE : undefined} onClick={() => openSiteLogin(row)}>
+              <Btn size="sm" disabled={!canLoginSite} title={loginDisabledTitle} onClick={() => openSiteLogin(row)}>
                 登录
               </Btn>
             </div>
@@ -267,7 +342,7 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
               <span title="直连站点的 Cookie 由目标系统管理">
                 <Badge tone="info">直连站点</Badge>
               </span>
-              <Btn size="sm" disabled={!canWrite} title={!canWrite ? READONLY_TITLE : undefined} onClick={() => openSiteLogin(row)}>
+              <Btn size="sm" disabled={!canLoginSite} title={loginDisabledTitle} onClick={() => openSiteLogin(row)}>
                 打开登录
               </Btn>
             </div>
@@ -276,7 +351,7 @@ export function LinkedTab({ category, canWrite }: { category: 'linked' | 'ops'; 
         return (
           <div className="flex flex-wrap items-center gap-1.5">
             {state.has_session ? <Badge tone="good">🟢 已保存会话</Badge> : <Badge tone="neutral">⚪ 未登录</Badge>}
-            <Btn size="sm" disabled={!canWrite} title={!canWrite ? READONLY_TITLE : undefined} onClick={() => openSiteLogin(row)}>
+            <Btn size="sm" disabled={!canLoginSite} title={loginDisabledTitle} onClick={() => openSiteLogin(row)}>
               {state.has_session ? '重新登录' : '手动登录'}
             </Btn>
             {state.has_session && (

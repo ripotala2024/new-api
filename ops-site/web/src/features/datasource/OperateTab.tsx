@@ -137,7 +137,7 @@ export function OperateTab({ canWrite }: { canWrite: boolean }) {
 
   const defaultStation = rows.find((s) => s.is_default)
   const okCount = rows.filter((s) => testResults[s.id]?.ok).length
-  const analyticsReadyCount = rows.filter((s) => Boolean(s.analytics_url && s.has_analytics_sk)).length
+  const analyticsReadyCount = rows.filter((s) => Boolean(s.analytics_url)).length
 
   function openAdd() {
     setEditing(null)
@@ -467,25 +467,16 @@ export function OperateTab({ canWrite }: { canWrite: boolean }) {
       mobile: 'secondary',
       wrap: true,
       render: (row) => {
-        const ready = Boolean(row.analytics_url && row.has_analytics_sk)
-        if (!row.analytics_url && !row.has_analytics_sk) {
+        if (!row.analytics_url) {
           return <Badge tone="neutral">未配置</Badge>
         }
         return (
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge tone={ready ? 'good' : 'warn'}>{ready ? '已就绪' : '配置不完整'}</Badge>
-              {row.has_analytics_sk ? (
-                <code className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px]">{row.analytics_sk_masked}</code>
-              ) : (
-                <span className="text-xs text-amber-700">缺 SK</span>
-              )}
+              <Badge tone="good">已就绪</Badge>
+              <span className="text-[11px] text-muted">复用管理员 SK</span>
             </div>
-            {row.analytics_url ? (
-              <div className="font-mono text-[11px] text-muted break-all">{row.analytics_url}</div>
-            ) : (
-              <div className="text-xs text-amber-700">缺分析站地址</div>
-            )}
+            <div className="font-mono text-[11px] text-muted break-all">{row.analytics_url}</div>
           </div>
         )
       },
@@ -751,7 +742,7 @@ export function OperateTab({ canWrite }: { canWrite: boolean }) {
               <div>
                 <div className="text-sm font-semibold text-ink">分析站嵌入配置</div>
                 <p className="mt-0.5 text-xs text-muted">
-                  配置该站点对应分析站的 HTTPS 根地址与共享嵌入密钥后，即可在「经营总览 / 分类排行 / 账单中心 / 日志查询」切换查看该站数据。
+                  只需配置该站点对应分析站的 HTTPS 根地址，v2 嵌入协议会自动复用上方运营站点的管理员 SK 与 UID 换票，无需再配置独立嵌入密钥。
                 </p>
               </div>
               <Input
@@ -762,40 +753,22 @@ export function OperateTab({ canWrite }: { canWrite: boolean }) {
               />
               {editing?.has_analytics_sk && form.analyticsSkMode === 'keep' ? (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-muted">分析站嵌入 SK</div>
+                  <div className="text-xs font-medium text-muted">旧版嵌入 SK（v2 已废弃，可随时清除）</div>
                   <div className="flex flex-wrap items-center gap-2">
                     <code className="rounded bg-white px-2 py-1 text-xs border border-line">{editing.analytics_sk_masked}</code>
-                    <Btn size="sm" onClick={() => setForm((f) => ({ ...f, analyticsSkMode: 'change', analytics_sk: '' }))}>
-                      更换 SK
-                    </Btn>
                     <Btn size="sm" variant="danger" onClick={() => setForm((f) => ({ ...f, analyticsSkMode: 'clear', analytics_sk: '' }))}>
-                      清除 SK
+                      清除旧 SK
                     </Btn>
                   </div>
                 </div>
               ) : editing?.has_analytics_sk && form.analyticsSkMode === 'clear' ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <span>保存后将清除该站点的分析站嵌入 SK。</span>
+                  <span>保存后将清除该站点遗留的旧版嵌入 SK。</span>
                   <Btn size="sm" onClick={() => setForm((f) => ({ ...f, analyticsSkMode: 'keep', analytics_sk: '' }))}>
                     撤销清除
                   </Btn>
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  <Input
-                    label="分析站嵌入 SK（可选，≥32 字节）"
-                    type="password"
-                    value={form.analytics_sk}
-                    placeholder="需与对应分析站 ANALYTICS_EMBED_SKEY_SECRET 一致（静态 AES 加密存储）"
-                    onChange={(v) => setForm((f) => ({ ...f, analytics_sk: v }))}
-                  />
-                  {editing?.has_analytics_sk && (
-                    <Btn size="sm" onClick={() => setForm((f) => ({ ...f, analyticsSkMode: 'keep', analytics_sk: '' }))}>
-                      取消更换，保持不变
-                    </Btn>
-                  )}
-                </div>
-              )}
+              ) : null}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

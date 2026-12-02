@@ -24,8 +24,11 @@ func (f *Feature) Title() string { return "通知中心" }
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = NewHandler(deps.Notify).
 		WithEnvWebhook(os.Getenv("OPS_DINGTALK_WEBHOOK")).
+		WithEnvSecretConfigured(os.Getenv("OPS_DINGTALK_SECRET") != "").
 		WithDestination("errmon", os.Getenv("OPS_ERRMON_DINGTALK_WEBHOOK")).
-		WithDestination("billing", os.Getenv("OPS_BILLINGALERT_DINGTALK_WEBHOOK"))
+		WithDestinationSecret("errmon", os.Getenv("OPS_ERRMON_DINGTALK_SECRET") != "").
+		WithDestination("billing", os.Getenv("OPS_BILLINGALERT_DINGTALK_WEBHOOK")).
+		WithDestinationSecret("billing", os.Getenv("OPS_BILLINGALERT_DINGTALK_SECRET") != "")
 	r.Handle(http.MethodPost, "/api/preview", f.h.Preview)
 	r.Handle(http.MethodPost, "/api/send", f.h.Send)
 	r.Handle(http.MethodGet, "/api/webhook-hint", f.h.WebhookHint)

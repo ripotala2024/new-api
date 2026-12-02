@@ -31,7 +31,8 @@ function matchesKind(site: MonitorSite, kind: Kind) {
 }
 
 export function ProbeMonitorPage({ route }: { route: Route }) {
-  const { navigate } = useApp()
+  const { navigate, levelOf } = useApp()
+  const canConfigSites = Boolean(levelOf('datasource-monitor-sites'))
   const kind: Kind = route.query.get('kind') === 'availability' ? 'availability' : 'intelligence'
   const sites = useRemote('monitor-sites', (signal) => getJSON<{ sites?: MonitorSite[] }>('/f/datasource/api/monitor-sites', { signal }))
   const enabledSites = (sites.data?.sites || []).filter((site) => site.enabled !== false)
@@ -78,9 +79,11 @@ export function ProbeMonitorPage({ route }: { route: Route }) {
               新窗口
             </a>
           )}
-          <Btn size="sm" icon="settings" onClick={() => navigate('/f/datasource/#monitor-sites')}>
-            配置站点
-          </Btn>
+          {canConfigSites && (
+            <Btn size="sm" icon="settings" onClick={() => navigate('/f/datasource/#monitor-sites')}>
+              配置站点
+            </Btn>
+          )}
           <Btn size="sm" icon="refresh" onClick={() => void sites.reload()}>
             刷新站点
           </Btn>
@@ -97,10 +100,12 @@ export function ProbeMonitorPage({ route }: { route: Route }) {
         </Panel>
       ) : (
         <Panel bodyClassName="p-6 text-sm text-muted">
-          尚未登记匹配的监测站点，请到「系统与运维 → 数据源设置 → 监控站点」新增并启用站点。
-          <button type="button" className="ml-2 text-accent hover:underline" onClick={() => navigate('/f/datasource/#monitor-sites')}>
-            去登记
-          </button>
+          尚未登记匹配的监测站点，请联系管理员或在「系统与运维 → 数据源设置 → 监控站点」新增并启用站点。
+          {canConfigSites && (
+            <button type="button" className="ml-2 text-accent hover:underline" onClick={() => navigate('/f/datasource/#monitor-sites')}>
+              去登记
+            </button>
+          )}
         </Panel>
       )}
     </>

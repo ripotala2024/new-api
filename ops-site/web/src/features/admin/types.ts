@@ -6,6 +6,7 @@ export type AdminTabKey = 'users' | 'roles' | 'audit'
 export type AdminUser = {
   ID: number
   Username: string
+  RealName: string
   RoleID: number
   Status: number
   CreatedAt: number
@@ -32,12 +33,21 @@ export type AdminRole = {
 export type AdminFeature = {
   id: string
   title: string
+  group?: string
+  group_order?: number
+  description?: string
+  levels?: PermLevel[]
+  level_labels?: Partial<Record<PermLevel, string>>
+  kind?: 'feature' | 'linked-site' | 'ops-site' | string
+  site_id?: number
+  enabled?: boolean
 }
 
 // 后端 authz.AuditEntry 无 json tag，字段按 Go 导出名 PascalCase 序列化。
 export type AuditEntry = {
   TS: number
   Username: string
+  RealName: string
   FeatureID: string
   Method: string
   Path: string

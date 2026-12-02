@@ -2,7 +2,9 @@
 package station
 
 import (
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -29,22 +31,42 @@ func (s Station) LatmonEnabled() bool { return !s.LatmonDisabled }
 func (s Station) ErrmonEnabled() bool { return !s.ErrmonDisabled }
 
 // NormalizeAnalyticsOrigin 校验并规范化分析站 origin（要求 https://host[:port]，无路径、查询串、fragment 与 userinfo）。
+// 与分析站 v2 嵌入协议 embedOrigin 保持完全一致，防止 CSP frame-ancestors 注入与端口/大小写差异。
 func NormalizeAnalyticsOrigin(raw string) (*url.URL, bool) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
+	if trimmed == "" || len(trimmed) > 512 || strings.ContainsAny(trimmed, " \t\r\n;,'\"*\\") {
 		return nil, false
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" ||
-		u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
 		return nil, false
 	}
-	return u, true
+	host := strings.ToLower(u.Hostname())
+	if net.ParseIP(host) == nil {
+		for _, c := range host {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+				return nil, false
+			}
+		}
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, false
+		}
+		if n != 443 {
+			host += ":" + strconv.Itoa(n)
+		}
+	}
+	return &url.URL{Scheme: "https", Host: host}, true
 }
 
-// HasAnalytics 判断该站点是否已配置可用的分析站嵌入地址与 ≥32 字节签名密钥。
+// HasAnalytics 判断该站点是否已配置可用的分析站嵌入地址与可复用的管理员凭据（v2 协议不再要求单独配置旧版嵌入 SK）。
 func (s Station) HasAnalytics() bool {
-	if len(s.AnalyticsSK) < 32 {
+	if strings.TrimSpace(s.SK) == "" || s.UID <= 0 {
 		return false
 	}
 	_, ok := NormalizeAnalyticsOrigin(s.AnalyticsURL)

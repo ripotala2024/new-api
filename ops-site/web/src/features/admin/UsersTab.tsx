@@ -10,8 +10,14 @@ import { ADMIN_API, type AdminRole, type AdminUser, type RolesResponse, type Use
 
 type UserForm = {
   username: string
+  realName: string
   password: string
   roleId: string
+}
+
+function formatUserLabel(user: Pick<AdminUser, 'Username' | 'RealName'>): string {
+  const real = user.RealName?.trim()
+  return real ? `${real}（${user.Username}）` : user.Username
 }
 
 export function UsersTab() {
@@ -21,7 +27,7 @@ export function UsersTab() {
   // 新建 / 编辑用户弹窗状态
   const [userModalOpen, setUserModalOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<AdminUser | null>(null)
-  const [form, setForm] = useState<UserForm>({ username: '', password: '', roleId: '' })
+  const [form, setForm] = useState<UserForm>({ username: '', realName: '', password: '', roleId: '' })
   const [formError, setFormError] = useState('')
   const saveSub = useSubmitting()
 
@@ -61,6 +67,7 @@ export function UsersTab() {
     setEditingUser(null)
     setForm({
       username: '',
+      realName: '',
       password: '',
       roleId: roles[0] ? String(roles[0].id) : '',
     })
@@ -72,6 +79,7 @@ export function UsersTab() {
     setEditingUser(user)
     setForm({
       username: user.Username,
+      realName: user.RealName || '',
       password: '',
       roleId: user.RoleID > 0 ? String(user.RoleID) : roles[0] ? String(roles[0].id) : '',
     })
@@ -88,6 +96,7 @@ export function UsersTab() {
   async function saveUser() {
     setFormError('')
     const username = form.username.trim()
+    const realName = form.realName.trim()
     const password = form.password
     const roleId = Number.parseInt(form.roleId, 10)
 
@@ -109,16 +118,22 @@ export function UsersTab() {
     }
 
     await saveSub.run(async () => {
-      let roleUpdated = false
+      let partiallyUpdated = false
       try {
         if (editingUser) {
-          await sendJSON('POST', `${ADMIN_API}/users/role`, { id: editingUser.ID, role_id: roleId })
-          roleUpdated = true
+          if (realName !== (editingUser.RealName || '').trim()) {
+            await sendJSON('POST', `${ADMIN_API}/users/real-name`, { id: editingUser.ID, real_name: realName })
+            partiallyUpdated = true
+          }
+          if (roleId !== editingUser.RoleID) {
+            await sendJSON('POST', `${ADMIN_API}/users/role`, { id: editingUser.ID, role_id: roleId })
+            partiallyUpdated = true
+          }
           if (password) {
             await sendJSON('POST', `${ADMIN_API}/users/password`, { id: editingUser.ID, password })
           }
         } else {
-          await sendJSON('POST', `${ADMIN_API}/users`, { username, password, role_id: roleId })
+          await sendJSON('POST', `${ADMIN_API}/users`, { username, real_name: realName, password, role_id: roleId })
         }
         setUserModalOpen(false)
         setEditingUser(null)
@@ -127,7 +142,7 @@ export function UsersTab() {
       } catch (error) {
         const msg = describeError(error)
         if (msg) setFormError(msg)
-        if (roleUpdated) void remote.reload()
+        if (partiallyUpdated) void remote.reload()
       }
     })
   }
@@ -163,7 +178,7 @@ export function UsersTab() {
     const label = nextStatus === 1 ? '启用' : '禁用'
     const ok = await confirm({
       title: `${label}用户`,
-      message: `确定要${label}用户「${user.Username}」吗？${nextStatus === 0 ? '禁用后该用户将无法继续访问系统。' : ''}`,
+      message: `确定要${label}用户「${formatUserLabel(user)}」吗？${nextStatus === 0 ? '禁用后该用户将无法继续访问系统。' : ''}`,
       confirmText: label,
       danger: nextStatus === 0,
     })
@@ -185,7 +200,7 @@ export function UsersTab() {
     if (busyUserId !== null) return
     const ok = await confirm({
       title: '删除用户',
-      message: `确定删除用户「${user.Username}」？此操作不可恢复。`,
+      message: `确定删除用户「${formatUserLabel(user)}」？此操作不可恢复。`,
       confirmText: '删除',
       danger: true,
     })
@@ -206,10 +221,21 @@ export function UsersTab() {
   const columns: Column<AdminUser>[] = [
     { key: 'ID', title: 'ID', width: '72px' },
     {
+      key: 'RealName',
+      title: '真实姓名',
+      mobile: 'primary',
+      render: (row) =>
+        row.RealName?.trim() ? (
+          <span className="font-medium text-ink">{row.RealName}</span>
+        ) : (
+          <span className="text-xs text-muted">未填写</span>
+        ),
+    },
+    {
       key: 'Username',
       title: '用户名',
-      mobile: 'primary',
-      render: (row) => <span className="font-medium text-ink">{row.Username}</span>,
+      mobile: 'secondary',
+      render: (row) => <span className="font-mono text-xs text-slate-700">{row.Username}</span>,
     },
     {
       key: 'RoleName',
@@ -281,7 +307,7 @@ export function UsersTab() {
 
       {userModalOpen && (
         <Modal
-          title={editingUser ? `编辑用户：${editingUser.Username}` : '新建用户'}
+          title={editingUser ? `编辑用户：${formatUserLabel(editingUser)}` : '新建用户'}
           onClose={() => setUserModalOpen(false)}
           mode="form"
           size="sm"
@@ -304,11 +330,18 @@ export function UsersTab() {
               onChange={(v) => setForm((f) => ({ ...f, username: v }))}
             />
             <Input
+              label="真实姓名"
+              value={form.realName}
+              placeholder="输入员工真实姓名（如：张三）"
+              hint="用于在用户列表、审计日志及侧栏中标识员工真实身份"
+              onChange={(v) => setForm((f) => ({ ...f, realName: v }))}
+            />
+            <Input
               label={editingUser ? '新密码（可选，≥6位）' : '密码（≥6位） *'}
               type="password"
               value={form.password}
               placeholder={editingUser ? '留空则不修改密码' : '至少 6 位字符'}
-              hint={editingUser ? '留空表示仅更新角色，不改动当前密码' : undefined}
+              hint={editingUser ? '留空表示仅更新姓名或角色，不改动当前密码' : undefined}
               onChange={(v) => setForm((f) => ({ ...f, password: v }))}
             />
             <Select
@@ -324,7 +357,7 @@ export function UsersTab() {
 
       {pwTarget && (
         <Modal
-          title={`重置密码：${pwTarget.Username}`}
+          title={`重置密码：${formatUserLabel(pwTarget)}`}
           onClose={() => setPwTarget(null)}
           mode="form"
           size="sm"

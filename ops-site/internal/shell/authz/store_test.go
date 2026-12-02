@@ -174,3 +174,52 @@ func TestDuplicateUsername(t *testing.T) {
 	err := s.CreateUser("alice", "pw2", roles[0].ID)
 	assert.ErrorIs(t, err, ErrDuplicate)
 }
+
+func TestUserRealNamePermsAndAuditJoin(t *testing.T) {
+	s := newTestStore(t)
+	roleID, err := s.CreateRole("运营专员", []Perm{
+		{"analytics-overview", LevelRead},
+		{"linked-site:1", LevelWrite},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, s.CreateUserWithRealName("zhangsan", "  张三  ", "pass1234", roleID))
+
+	u, ok := s.VerifyLogin("zhangsan", "pass1234")
+	require.True(t, ok)
+	assert.Equal(t, "张三", u.RealName)
+
+	info, found := s.UserByUsername("zhangsan")
+	require.True(t, found)
+	assert.Equal(t, "张三", info.RealName)
+	assert.Equal(t, "运营专员", info.RoleName)
+
+	perms, permsOK := s.UserPerms("zhangsan")
+	require.True(t, permsOK)
+	assert.Equal(t, LevelRead, perms["analytics-overview"])
+	assert.Equal(t, LevelWrite, perms["linked-site:1"])
+
+	// 修改真实姓名并校验审计列表联表返回最新姓名
+	require.NoError(t, s.UpdateUserRealName(info.ID, "张小三"))
+	users, err := s.ListUsers()
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	assert.Equal(t, "张小三", users[0].RealName)
+
+	require.NoError(t, s.WriteAudit(AuditEntry{
+		Username:   "zhangsan",
+		FeatureID:  "linked-site:1",
+		Method:     "POST",
+		Path:       "/f/datasource/proxy/1/api/test",
+		StatusCode: 200,
+	}))
+	entries, err := s.ListAudit(AuditFilter{Username: "zhangsan", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "张小三", entries[0].RealName)
+
+	// 禁用账号后 UserPerms 返回 false
+	require.NoError(t, s.SetUserStatus(info.ID, 0))
+	_, permsOK = s.UserPerms("zhangsan")
+	assert.False(t, permsOK)
+}

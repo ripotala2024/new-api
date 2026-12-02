@@ -40,6 +40,7 @@ var featureGroup = map[string]string{
 	"balance-monitor":    groupMonitor,
 	"probe-intelligence": groupTest,
 	"probe-availability": groupTest,
+	"ops-sites":          groupOps,
 	"admin":              groupOps,
 }
 
