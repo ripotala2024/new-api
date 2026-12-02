@@ -59,15 +59,15 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	// 旧 logaggr 隐藏；analytics 入口、余额监控和监测站入口按新的四组信息架构返回。
+	// 旧 logaggr 隐藏；入口按产品信息架构固定排序。
 	if len(groups) != 4 {
 		t.Fatalf("groups len = %d, want 4", len(groups))
 	}
-	if groups[0].Group != "渠道与运营" || groups[0].Items[0].ID != "channel" {
-		t.Errorf("groups[0] = %+v, want 渠道与运营/channel", groups[0])
+	if groups[0].Group != "渠道与运营" || groups[0].Items[0].ID != "analytics-overview" {
+		t.Errorf("groups[0] = %+v, want 渠道与运营/analytics-overview", groups[0])
 	}
-	if groups[1].Group != "日志与监控" || groups[1].Items[0].ID != "balance-monitor" {
-		t.Errorf("groups[1] = %+v, want 日志与监控/balance-monitor", groups[1])
+	if groups[1].Group != "日志与监控" || groups[1].Items[0].ID != "analytics-logs" {
+		t.Errorf("groups[1] = %+v, want 日志与监控/analytics-logs", groups[1])
 	}
 	if groups[2].Group != "系统与运维" || groups[2].Items[0].ID != "datasource" {
 		t.Errorf("groups[2] = %+v, want 系统与运维/datasource", groups[2])
@@ -75,6 +75,21 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if groups[3].Group != "测试与监测" || groups[3].Items[0].ID != "probe-intelligence" {
 		t.Errorf("groups[3] = %+v, want 测试与监测/probe-intelligence", groups[3])
 	}
+	assert.Equal(t, []string{"analytics-overview", "analytics-rank", "channel", "analytics-bills"}, navIDs(groups[0].Items))
+	assert.Equal(t, []string{"analytics-logs", "error-monitor", "balance-monitor"}, navIDs(groups[1].Items))
+	assert.Equal(t, []string{"probe-intelligence", "probe-availability"}, navIDs(groups[3].Items))
+}
+
+func navIDs(items []struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Path  string `json:"path"`
+}) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.ID)
+	}
+	return out
 }
 
 // TestNav_BalanceMonitorVirtualItemInMonitorGroup 验证 datasource 可见时，日志与监控组含余额监控入口。
