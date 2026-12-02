@@ -1,11 +1,19 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>告警测试 · ops-site</title>
+<title>通知中心 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head><body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="alert">
 <main class="ops-main">
-  <div class="ops-page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div>
+  <div class="ops-page-sub">统一查看钉钉通知通道，预览并发送测试消息；各监控页继续负责阈值、收敛和处置。</div>
+  <div class="ops-card" style="padding:18px 20px;margin-bottom:14px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
+      <div><strong>通知通道</strong><div class="note" style="margin-top:4px;">新部署使用 OPS_DINGTALK_WEBHOOK；历史专用通道仅作兼容显示。</div></div>
+      <button class="ops-btn" onclick="loadStatus()">刷新状态</button>
+    </div>
+    <div id="status" class="note">加载中…</div>
+    <div id="sources" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-top:12px;"></div>
+  </div>
   <div class="ops-card" style="padding:18px 20px;"><div class="layout">
     <div>
       <div class="field"><label>告警类型</label>
@@ -41,11 +49,11 @@
 
       <div class="field">
         <label>钉钉 Webhook（留空用 env 默认）</label>
-        <input id="webhook" type="url" placeholder="加载中…" value="https://oapi.dingtalk.com/robot/send?access_token=d21018a870839f3751ea5e1236c590ed50a8c97dac6c40f38f6977a2065e2059">
+        <input id="webhook" type="url" placeholder="加载中…">
       </div>
       <div class="field">
         <label>加签密钥 Secret（BOT 启用「加签」时必填，SEC 开头）</label>
-        <input id="secret" type="text" placeholder="留空表示 BOT 未启用加签" value="SECc70058f38275b7d67582a19c92017a1d31d383559cd6ced6d0964c7aca40428b">
+        <input id="secret" type="text" placeholder="留空表示 BOT 未启用加签">
       </div>
       <div class="actions">
         <button class="ops-btn ops-btn-primary" onclick="send()" data-ops-write>发送测试消息</button>
@@ -123,6 +131,17 @@ async function loadHint(){
     el.placeholder=d.hint?('env 默认：'+d.hint):'未配置 env webhook，请填写';
   }catch(e){document.getElementById('webhook').placeholder='钉钉 webhook（留空用默认）';}
 }
+async function loadStatus(){
+  const status=document.getElementById('status');
+  const sources=document.getElementById('sources');
+  try{
+    const r=await fetch(PREFIX+'/api/status');
+    const d=await r.json();
+    const rows=[['统一通道','OPS_DINGTALK_WEBHOOK',d.shared],['报错兼容通道','OPS_ERRMON_DINGTALK_WEBHOOK',d.errmon],['扣费兼容通道','OPS_BILLINGALERT_DINGTALK_WEBHOOK',d.billing]];
+    status.innerHTML=rows.map(x=>'<div style="margin:5px 0;"><strong>'+x[0]+'</strong> <span class="ops-badge '+(x[2].configured?'ops-badge-green':'ops-badge-gray')+'">'+(x[2].configured?'已配置':'未配置')+'</span>'+(x[2].hint?' <code>'+esc2(x[2].hint)+'</code>':'')+'<div style="color:var(--fg-muted);font-size:12px;">'+x[1]+'</div></div>').join('');
+    sources.innerHTML=(d.sources||[]).map(x=>'<div class="ops-card" style="padding:10px 12px;"><strong>'+esc2(x.title)+'</strong><div class="note" style="margin-top:3px;">'+esc2(x.detail)+'</div></div>').join('');
+  }catch(e){status.textContent='通知状态读取失败';}
+}
 function toast(msg,ok){
   const t=document.getElementById('toast');t.textContent=msg;t.className='ops-toast show '+(ok?'ok':'err');
   clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2200);
@@ -143,6 +162,6 @@ function renderMd(md){
 function esc2(s){
   return s.replace(/<(?!\/?strong>)/g,'&lt;');
 }
-onKind();preview();loadHint();
+onKind();preview();loadHint();loadStatus();
 if (window.OpsPerm) OpsPerm.applyReadonly();
 </script></body></html>
