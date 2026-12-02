@@ -177,3 +177,36 @@ func TestHandler_WebhookHintMasks(t *testing.T) {
 		t.Errorf("hint 不应暴露 token 主体, got %q", resp.Hint)
 	}
 }
+
+func TestHandler_StatusMasksDestinations(t *testing.T) {
+	h := NewHandler(&spyNotify{}).
+		WithEnvWebhook("https://oapi.dingtalk.com/robot/send?access_token=shared-token-1234").
+		WithDestination("errmon", "https://oapi.dingtalk.com/robot/send?access_token=err-token-5678")
+	rr := httptest.NewRecorder()
+	h.Status(rr, httptest.NewRequest("GET", "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "1234") || !strings.Contains(body, "5678") {
+		t.Fatalf("status should keep token suffixes: %s", body)
+	}
+	for _, leaked := range []string{"shared-token-", "err-token-"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("status leaked token body %q: %s", leaked, body)
+		}
+	}
+	if !strings.Contains(body, "channel-balance") || !strings.Contains(body, "报错事件") {
+		t.Fatalf("status should list notification sources: %s", body)
+	}
+}
+
+func TestHandler_SendWithoutNotifierReturnsUnavailable(t *testing.T) {
+	h := NewHandler(nil)
+	rr := httptest.NewRecorder()
+	h.Send(rr, httptest.NewRequest("POST", "/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### x"}`)))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("want 503, got %d", rr.Code)
+	}
+}
