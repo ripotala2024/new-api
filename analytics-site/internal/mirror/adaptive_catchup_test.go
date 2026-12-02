@@ -3,6 +3,8 @@ package mirror
 import (
  "testing"
  "time"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/config"
 )
 
 func boostSample(current,anon string)ResourceSample{
@@ -60,4 +62,36 @@ func TestCatchupUnknownFailureAndCaps(t *testing.T){
  c.reset()
  p=c.plan(now,"quick:a","quick","scan",24*3600,5000,b,goodSample)
  if p.Tier!=0{t.Fatal("reset inherited boost")}
+}
+
+func TestCatchupCumulativeGrowthAndPageGuard(t *testing.T){
+ var c catchupController
+ now:=time.Unix(1700000000,0);b:=EngineBudget{MemoryMB:400,Threads:1,SpillMB:256}
+ sample:=boostSample("150000000","130000000")
+ p:=c.plan(now,"ordinary","ordinary","scan",12*3600,5000,b,sample)
+ for i:=0;i<12;i++{now=now.Add(time.Second);c.observe(now,sample)}
+ c.result(now,p,true,memoryObservationFrom(sample),memoryObservationFrom(boostSample("170000000","150000000")))
+ p=c.plan(now,"ordinary","ordinary","scan",12*3600,5000,b,sample)
+ c.result(now,p,true,memoryObservationFrom(boostSample("170000000","150000000")),memoryObservationFrom(boostSample("190000000","170000000")))
+ p=c.plan(now,"ordinary","ordinary","scan",12*3600,5000,b,sample)
+ if p.Tier!=0{t.Fatal("small cumulative increases incorrectly earned a boost")}
+ p.BatchRows=3000
+ rows,e:=c.restrictRows(now,p,3000,boostSample("600000000","550000000"))
+ if e!=nil||rows>1000{t.Fatalf("headroom loss did not shrink subsequent page: %d %v",rows,e)}
+ rows,e=c.restrictRows(now,p,rows,boostSample("700000000","650000000"))
+ if e!=nil||rows>500{t.Fatalf("pressure did not shrink subsequent page: %d %v",rows,e)}
+ if _,e=c.restrictRows(now,p,rows,boostSample("800000000","780000000"));e!=errResourcePressure{t.Fatal(e)}
+}
+
+func TestAdaptiveWarmPriorityHonorsPausedIntent(t *testing.T){
+ store,e:=NewStore(t.TempDir(),400,0);if e!=nil{t.Fatal(e)}
+ s:=NewSyncer(store,Source{},config.Config{},30)
+ configureResourceStores(store,nil,newMemoryRecovery(store.Root,strategyStable))
+ m:=store.Current();m.ID="fixture";m.DataAsOf=time.Now().Unix()-12*3600
+ srv:=&Server{store:store,syncer:s}
+ if srv.autoCatchupLag(m)<6*3600||srv.autoWarmBlockReason(m)!="WARM_CATCHUP_PRIORITY"{t.Fatal("severe active backlog did not defer automatic warm")}
+ if !s.RequestPause(){t.Fatal("pause rejected")}
+ if srv.autoCatchupLag(m)!=0{t.Fatal("paused service treated as automatically catching up")}
+ m.DataAsOf=time.Now().Unix()-30
+ if !s.Resume()||srv.autoCatchupLag(m)>=3600{t.Fatal("caught-up service still treated as severe backlog")}
 }

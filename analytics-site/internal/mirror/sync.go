@@ -187,7 +187,7 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
  if before!=nil{before()}
 	defer func(){
   s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix()
-  result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error())}else{s.status.LastError=""}
+  result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error());if s.Store.stableResources(){s.Store.recovery.catchup.reset()}}else{s.status.LastError=""}
   rows:=s.status.Rows;if err!=nil{rows=0}
   s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:rows,SnapshotID:m.ID,Result:result,Error:s.status.LastError})
   if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
@@ -220,7 +220,20 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
  }
  // Do not collect further pages while existing anonymous memory is already
  // high; the uncommitted batch/cursor is discarded and retried next round.
- checkPressure:=func()error{if s.Store.stableResources()&&memoryPressureLevel(resourceSample())>=2{return errResourcePressure};return ctx.Err()}
+ checkPressure:=func()error{
+  if e:=ctx.Err();e!=nil{return e}
+  if s.Store.stableResources(){
+   sample:=resourceSample()
+   rows,e:=s.Store.recovery.catchup.restrictRows(time.Now(),tuning,batchSize,sample)
+   if e!=nil{return e}
+   if rows<batchSize{
+    batchSize=rows;tuning.BatchRows=rows;tuning.Tier=0;tuning.Reason="pressure_downshift"
+    tuning.MemoryMB=min(tuning.MemoryMB,256);if memoryPressureLevel(sample)>=1{tuning.MemoryMB=min(tuning.MemoryMB,192)}
+    tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+   }
+  }
+  return nil
+ }
  for _,kind:=range kinds{
   if e:=checkPressure();e!=nil{return old,e}
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
@@ -642,7 +655,10 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
      if ctx.Err()!=nil{return false,ctx.Err()}
      if !retryableSourceRead(e)||sourceRetries>=4{return false,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
      sourceRetries++;if effective>1{effective=(effective+1)/2}
-     if adaptive{retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()}
+     if adaptive{
+      retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()
+      tuning.Tier=0;tuning.BatchRows=effective;tuning.MemoryMB=min(tuning.MemoryMB,256);tuning.Admitted=false;tuning.Reason="batch_failed";tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+     }
      s.mu.Lock();st:=&s.status.Bulk;st.SourceRetries++;st.EffectiveBatch=effective;st.Phase="source_retry";st.SourceRetryReason=e.Error();st.Rate=0;s.mu.Unlock()
      releaseAttempt()
      timer:=time.NewTimer(time.Duration(1<<(sourceRetries-1))*time.Second)
@@ -679,7 +695,10 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    if e!=nil{
     if (!resourceRetryable(e)&&!errors.Is(e,errResourcePressure))||effective<=1||retries>=5||ctx.Err()!=nil{return false,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
     effective=(effective+1)/2;retries++
-    if adaptive{retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()}
+    if adaptive{
+      retryLimit=min(retryLimit,effective);s.Store.recovery.catchup.reset()
+      tuning.Tier=0;tuning.BatchRows=effective;tuning.MemoryMB=min(tuning.MemoryMB,256);tuning.Admitted=false;tuning.Reason="batch_failed";tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
+     }
     s.mu.Lock();s.status.Bulk.Retries++;s.status.Bulk.EffectiveBatch=effective;s.status.Bulk.Phase="retry";s.mu.Unlock()
     page.Rows=nil;page.Positions=nil;batches=nil
     releaseAttempt()

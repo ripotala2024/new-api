@@ -55,12 +55,14 @@ func strategyReadBudget(strategy resourceStrategy,b EngineBudget,r ResourceSampl
 func(s *Store) awaitResourceAdmission(ctx context.Context)(ResourceSample,error){
  sample:=resourceSample()
  if !s.stableResources(){return sample,ctx.Err()}
+ s.recovery.catchup.observe(time.Now(),sample)
  if memoryPressureLevel(sample)<2{return sample,ctx.Err()}
  s.recovery.tryRecover("admission",s.resourceLane,"waiting",memoryObservationFrom(sample),true)
  deadline:=time.NewTimer(5*time.Second);defer deadline.Stop()
  ticker:=time.NewTicker(250*time.Millisecond);defer ticker.Stop()
  for {
   sample=resourceSample()
+  s.recovery.catchup.observe(time.Now(),sample)
   if memoryPressureLevel(sample)<2{return sample,ctx.Err()}
   select{
   case <-ctx.Done():return sample,ctx.Err()

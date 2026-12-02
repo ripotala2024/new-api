@@ -31,6 +31,8 @@ type catchupController struct {
  tier,good int
  epoch uint64
  healthySince,lastSample,lastGood time.Time
+ anchorValid bool
+ anchorAnon,anchorWorking uint64
  last ResourceSample
 }
 const catchupHealthyWindow=10*time.Second
@@ -55,7 +57,7 @@ func catchupHealth(r ResourceSample)(ratio *float64,known,healthy bool){
  return ratio,known,known&&*ratio<.40&&*psi<1
 }
 func(c *catchupController) resetLocked(){
- c.tier,c.good=0,0;c.epoch++;c.healthySince=time.Time{};c.lastGood=time.Time{}
+ c.tier,c.good=0,0;c.epoch++;c.healthySince=time.Time{};c.lastGood=time.Time{};c.anchorValid=false
 }
 func(c *catchupController) reset(){c.mu.Lock();defer c.mu.Unlock();c.key="";c.resetLocked()}
 func(c *catchupController) observeLocked(now time.Time,r ResourceSample){
@@ -65,7 +67,7 @@ func(c *catchupController) observeLocked(now time.Time,r ResourceSample){
  if events||!known||*ratio>=.50||memoryPressureLevel(r)>=1||above(pressureAvg10(r.MemoryPressure,"full"),1){
   c.resetLocked()
  }else if !healthy{
-  c.healthySince=time.Time{};c.good=0;c.lastGood=time.Time{}
+  c.healthySince=time.Time{};c.good=0;c.lastGood=time.Time{};c.anchorValid=false
  }
  if healthy&&!events{
   if c.healthySince.IsZero()||now.Sub(c.lastSample)>3*time.Second||now.Before(c.lastSample){
@@ -127,6 +129,18 @@ func(c *catchupController) admit(now time.Time,p CatchupTuning,b EngineBudget,r 
  if memoryPressureLevel(r)>=1{b.MemoryMB=min(b.MemoryMB,192)}
  return b,nil
 }
+// Ordinary sync may collect several PG pages before one publication. Recheck
+// the same lease before each page, only reducing (never enlarging) its cap.
+func(c *catchupController) restrictRows(now time.Time,p CatchupTuning,rows int,r ResourceSample)(int,error){
+ c.mu.Lock();defer c.mu.Unlock()
+ c.observeLocked(now,r)
+ level:=memoryPressureLevel(r)
+ if level>=2{return 0,errResourcePressure}
+ ratio,known,_:=catchupHealth(r)
+ if !known||level>=1{return min(rows,500),nil}
+ if p.epoch!=c.epoch||p.key!=c.key||c.tier<p.Tier||*ratio>=.50||above(pressureAvg10(r.MemoryPressure,"full"),1){return min(rows,1000),nil}
+ return rows,nil
+}
 func(c *catchupController) result(now time.Time,p CatchupTuning,ok bool,before,after memoryObservation){
  c.mu.Lock();defer c.mu.Unlock()
  if p.key!=c.key||p.epoch!=c.epoch{return}
@@ -136,6 +150,10 @@ func(c *catchupController) result(now time.Time,p CatchupTuning,ok bool,before,a
  if !ok||!healthy(before)||!healthy(after)||memoryIncrease(before.Anonymous,after.Anonymous,catchupGrowthAllowance)||memoryIncrease(before.WorkingSet,after.WorkingSet,catchupGrowthAllowance){
   c.resetLocked();return
  }
+ // Bound cumulative drift as well as a single task's retained memory.
+ if !c.anchorValid{c.anchorAnon=*before.Anonymous;c.anchorWorking=*before.WorkingSet;c.anchorValid=true}
+ if memoryIncrease(&c.anchorAnon,after.Anonymous,catchupGrowthAllowance)||memoryIncrease(&c.anchorWorking,after.WorkingSet,catchupGrowthAllowance){c.resetLocked();return}
+ c.anchorAnon=min(c.anchorAnon,*after.Anonymous);c.anchorWorking=min(c.anchorWorking,*after.WorkingSet)
  c.good=min(c.good+1,catchupHealthyBatches);c.lastGood=now
 }
 
