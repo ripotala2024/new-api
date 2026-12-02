@@ -60,10 +60,12 @@ def parse(site, obj, expected):
             raise CollectError("currency_mismatch")
         field = "balance" if obj.get("balance") is not None else "remaining"
         amount = raw = number(obj.get(field))
-        if field == "remaining" or obj.get("mode") == "subscription":
-            kind = "subscription_remaining"
+        if field == "remaining":
+            kind = "subscription_remaining" if obj.get("mode") == "subscription" else "unknown"
+        elif obj.get("mode") == "subscription":
+            kind = "unknown"
     elif site == "kimi":
-        if obj.get("code") != 0 or obj.get("status") is not True or not isinstance(obj.get("data"), dict):
+        if type(obj.get("code")) is not int or obj.get("code") != 0 or obj.get("status") is not True or not isinstance(obj.get("data"), dict):
             raise CollectError("data_missing")
         field = "data.available_balance"
         amount = raw = number(obj["data"].get("available_balance"), 10**7)
