@@ -1025,9 +1025,12 @@ func (s *Server) runWarm(ctx context.Context) {
   policy:=s.cache.Policy()
   if !policy.AutoWarm||time.Now().Before(nextAuto){continue}
   nextAuto=time.Now().Add(20*time.Second)
-  if rollingTurns>=3&&s.warmGuard.historicalAllowed()&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0;continue}
+  lag:=s.autoCatchupLag(m)
+  if lag>=6*3600{continue}
+  historyAllowed:=lag<3600&&s.warmGuard.historicalAllowed()
+  if rollingTurns>=3&&historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0;continue}
   if s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling){rollingTurns=min(3,rollingTurns+1);continue}
-  if s.warmGuard.historicalAllowed()&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0}
+  if historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0}
  }
 }
 func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil,"dev")}

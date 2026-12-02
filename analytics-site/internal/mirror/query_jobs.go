@@ -362,7 +362,11 @@ func(s *Server) warmBlockReason(m Manifest)string{
  return ""
 }
 func(s *Server) canAutoWarm(m Manifest)bool{
- return s.cache.Policy().AutoWarm&&s.warmBlockReason(m)==""
+ return s.cache.Policy().AutoWarm&&s.autoWarmBlockReason(m)==""
+}
+func(s *Server) autoWarmBlockReason(m Manifest)string{
+ if s.autoCatchupLag(m)>=6*3600{return "WARM_CATCHUP_PRIORITY"}
+ return s.warmBlockReason(m)
 }
 var warmPresets=[]string{"today","yesterday","7d","30d","60d"}
 func warmQuery(m Manifest,preset string)(Query,error){
@@ -393,7 +397,7 @@ func(s *Server) preaggregateStatus(w http.ResponseWriter,r *http.Request){
   }
   hot=append(hot,row)
  }
- writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List(),"warm_policy":map[string]any{"auto_enabled":s.cache.Policy().AutoWarm,"days":s.cache.Policy().WarmDays,"history_ttl":s.cache.Policy().HistoryTTL,"rolling_ttl":s.cache.Policy().RollingTTL,"blocked_reason":s.warmBlockReason(m)},"daily_warm":s.warmControl.view(),"auto_warm":s.warmControl.autoView()})
+ writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List(),"warm_policy":map[string]any{"auto_enabled":s.cache.Policy().AutoWarm,"days":s.cache.Policy().WarmDays,"history_ttl":s.cache.Policy().HistoryTTL,"rolling_ttl":s.cache.Policy().RollingTTL,"blocked_reason":s.autoWarmBlockReason(m),"history_deferred":s.autoCatchupLag(m)>=3600},"daily_warm":s.warmControl.view(),"auto_warm":s.warmControl.autoView()})
 }
 func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}

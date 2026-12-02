@@ -212,6 +212,7 @@ func(s *Server)runWarmGuard(ctx context.Context){
     if customer!=""{activity+=" + customer/"+customer}
    }
    sample:=resourceSample()
+   if s.store.stableResources(){s.store.recovery.catchup.observe(time.Now(),sample)}
    if s.warmGuard.observe(time.Now(),sample,activity){s.jobs.stopWarm()}
    if s.store.stableResources()&&memoryPressureLevel(sample)>=3{
     s.store.cancelReadForPressure()

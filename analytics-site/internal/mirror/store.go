@@ -274,7 +274,7 @@ func dropIncoming(ctx context.Context,db *sql.DB)error{
  for _,name:=range []string{"normalized","incoming"}{if _,e:=db.ExecContext(ctx,"DROP TABLE "+name);e!=nil{return e}}
  return nil
 }
-type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming}
+type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming; AdaptiveCatchup *CatchupTuning; OnAdmitted func(EngineBudget)}
 func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
  gateStarted:=time.Now()
  if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
@@ -291,7 +291,9 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
   strategy:=strategyBalanced;if s.recovery!=nil{strategy=s.recovery.strategy}
   // Explicit maintenance requests retain their validated budgets but obey
   // the same pressure admission; ordinary sync takes the smaller cap.
-  if len(options)==0{opt.Budget,err=strategyReadBudget(strategy,opt.Budget,sample);if err!=nil{return s.Current(),err}}
+  if opt.AdaptiveCatchup!=nil&&s.stableResources(){
+   opt.Budget,err=s.recovery.catchup.admit(time.Now(),*opt.AdaptiveCatchup,opt.Budget,sample);if err!=nil{return s.Current(),err}
+  }else if len(options)==0{opt.Budget,err=strategyReadBudget(strategy,opt.Budget,sample);if err!=nil{return s.Current(),err}}
  }
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)
@@ -305,6 +307,7 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
 	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence,RestoreTrustedUntil:prior.RestoreTrustedUntil,RestoreTrustedFrom:prior.RestoreTrustedFrom}
 	phaseStarted:=time.Now()
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
+ if opt.OnAdmitted!=nil{opt.OnAdmitted(opt.Budget)}
  recordBulkDuration(opt.Timing,"engine",phaseStarted)
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)

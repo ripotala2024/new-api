@@ -53,6 +53,7 @@ type memoryRecoveryDisk struct{
 }
 type memoryRecovery struct{
  strategy resourceStrategy
+ catchup catchupController
  path string
  waiters atomic.Int64
  gcMu sync.Mutex
