@@ -69,15 +69,15 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if groups[1].Group != "日志与监控" || groups[1].Items[0].ID != "analytics-logs" {
 		t.Errorf("groups[1] = %+v, want 日志与监控/analytics-logs", groups[1])
 	}
-	if groups[2].Group != "系统与运维" || groups[2].Items[0].ID != "datasource" {
-		t.Errorf("groups[2] = %+v, want 系统与运维/datasource", groups[2])
+	if groups[2].Group != "测试与监测" || groups[2].Items[0].ID != "probe-intelligence" {
+		t.Errorf("groups[2] = %+v, want 测试与监测/probe-intelligence", groups[2])
 	}
-	if groups[3].Group != "测试与监测" || groups[3].Items[0].ID != "probe-intelligence" {
-		t.Errorf("groups[3] = %+v, want 测试与监测/probe-intelligence", groups[3])
+	if groups[3].Group != "系统与运维" || groups[3].Items[0].ID != "datasource" {
+		t.Errorf("groups[3] = %+v, want 系统与运维/datasource", groups[3])
 	}
 	assert.Equal(t, []string{"analytics-overview", "analytics-rank", "channel", "analytics-bills"}, navIDs(groups[0].Items))
 	assert.Equal(t, []string{"analytics-logs", "error-monitor", "balance-monitor"}, navIDs(groups[1].Items))
-	assert.Equal(t, []string{"probe-intelligence", "probe-availability"}, navIDs(groups[3].Items))
+	assert.Equal(t, []string{"probe-intelligence", "probe-availability"}, navIDs(groups[2].Items))
 }
 
 func navIDs(items []struct {
