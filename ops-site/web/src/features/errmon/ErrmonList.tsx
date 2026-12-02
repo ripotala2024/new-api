@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type SetStateAction } from 'react'
 import { useApp, useCanWrite } from '../../app/context'
+import { useFeedback } from '../../components/Feedback'
+import { Modal } from '../../components/Overlay'
 import { Icon } from '../../components/Icon'
 import { MobileSubnav, errorSubnav } from '../../components/MobileSubnav'
 import { Badge, Btn, Empty, ErrorBanner, Field, Metric, PageHeader, Pager, Panel, Segmented, Select, Skeleton } from '../../components/ui'
-import { getJSON, withQuery } from '../../lib/api'
+import { describeError, getJSON, sendJSON, withQuery } from '../../lib/api'
 import { useNarrow } from '../../lib/useMediaQuery'
-import { useRemote } from '../../lib/useRemote'
+import { useRemote, useSubmitting } from '../../lib/useRemote'
 import { API, NAV_ID, PAGE_SIZE, READONLY_TITLE, detailRoute } from './api'
 import { dtToSec, fmtShort } from './format'
 import { Duration, HandleModal, LiveBadge, ReadonlyNote, StatusBadge, useReopenEvent } from './shared'
@@ -245,6 +247,52 @@ function EventCard({
   )
 }
 
+function RetentionModal({ days, canWrite, onClose, onSaved }: { days: number; canWrite: boolean; onClose: () => void; onSaved: () => void }) {
+  const [draft, setDraft] = useState(String(days))
+  const [error, setError] = useState('')
+  const submit = useSubmitting()
+  const feedback = useFeedback()
+
+  async function save() {
+    const value = Number(draft)
+    if (!Number.isInteger(value) || value < 1 || value > 365) {
+      setError('保留天数需在 1–365 之间')
+      return
+    }
+    if (value < days && !(await feedback.confirm({
+      title: '缩短数据保留期',
+      message: '下一次自动清理将永久删除超出新保留期的本地历史报错日志和已过期事件，确认保存？',
+      confirmText: '确认保存',
+      danger: true,
+    }))) return
+    await submit.run(async () => {
+      setError('')
+      try {
+        await sendJSON('PUT', `${API}/config`, { retention_days: value })
+        feedback.toast('保留期已保存，下次清理生效', { type: 'ok' })
+        onSaved()
+      } catch (err) {
+        setError(describeError(err))
+      }
+    })
+  }
+
+  return (
+    <Modal title="报错监控 · 数据保留" size="sm" onClose={onClose} footer={<>
+      <Btn onClick={onClose}>取消</Btn>
+      <Btn variant="primary" disabled={!canWrite || submit.busy} onClick={() => void save()}>{submit.busy ? '保存中…' : '保存'}</Btn>
+    </>}>
+      <div className="space-y-3">
+        <Field label="本地日志保留天数（1–365）">
+          <input className={inputClass} type="number" min={1} max={365} step={1} value={draft} onChange={(event) => setDraft(event.target.value)} />
+        </Field>
+        <p className="text-xs leading-relaxed text-muted">默认 7 天。服务启动及每小时自动清理，仍有有效日志的事件保留。不影响源站或扣费异常的数据。</p>
+        {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+      </div>
+    </Modal>
+  )
+}
+
 export function ErrmonList({
   state,
   onChange,
@@ -263,6 +311,8 @@ export function ErrmonList({
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [handleId, setHandleId] = useState<number | null>(null)
   const { form, query } = state
+  const [retentionOpen, setRetentionOpen] = useState(false)
+  const retention = useRemote('errmon-retention', (signal) => getJSON<{ retention_days: number }>(`${API}/config`, { signal }))
 
   // 业务站列表用 errmon 自己的接口（不含主站）；失败时静默，只保留「全部」。
   const stations = useRemote('errmon-stations', (signal) => getJSON<{ stations: Station[] | null }>(`${API}/stations`, { signal }))
@@ -395,6 +445,16 @@ export function ErrmonList({
         />
       )}
       {!canWrite && <ReadonlyNote />}
+      <section className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white px-4 py-3">
+        <span className="text-sm font-semibold">数据保留</span>
+        <span className="flex-1 text-sm text-muted">{retention.data ? `最近 ${retention.data.retention_days} 天 · 每小时自动清理` : retention.error ? '配置读取失败' : '加载中…'}</span>
+        {retention.error && <Btn size="sm" onClick={() => void retention.reload()}>重试</Btn>}
+        <Btn size="sm" icon="settings" disabled={!canWrite || !retention.data} title={!canWrite ? READONLY_TITLE : undefined} onClick={() => setRetentionOpen(true)}>保留期设置</Btn>
+      </section>
+      {retentionOpen && retention.data && <RetentionModal days={retention.data.retention_days} canWrite={canWrite} onClose={() => setRetentionOpen(false)} onSaved={() => {
+        setRetentionOpen(false)
+        void retention.reload()
+      }} />}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Metric label="未处理事件" value={ov ? ov.unhandled : '-'} tone="bad" small="仍在接收新报错日志" />

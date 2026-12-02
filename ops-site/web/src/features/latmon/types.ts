@@ -10,6 +10,7 @@ export type Config = {
   window_sec: number
   poll_sec: number
   min_samples: number
+  retention_days: number
   updated_at: number
   updated_by: string
 }

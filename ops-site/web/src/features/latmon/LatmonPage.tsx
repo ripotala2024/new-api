@@ -202,7 +202,7 @@ function FilterInput({
   )
 }
 
-type ConfigForm = { threshold: string; ratio: string; window: string; poll: string; minSamples: string }
+type ConfigForm = { threshold: string; ratio: string; window: string; poll: string; minSamples: string; retention: string }
 
 const configFields: ReadonlyArray<{ key: keyof ConfigForm; label: string; unit: string; min: number; max?: number }> = [
   { key: 'threshold', label: '延迟阈值', unit: '秒', min: 1 },
@@ -210,6 +210,7 @@ const configFields: ReadonlyArray<{ key: keyof ConfigForm; label: string; unit: 
   { key: 'window', label: '判定窗口', unit: '分钟', min: 1 },
   { key: 'poll', label: '轮询周期', unit: '秒', min: 10, max: 3600 },
   { key: 'minSamples', label: '最小样本数', unit: '次（窗口内调用不足此数不判定）', min: 1, max: 10000 },
+  { key: 'retention', label: '本地数据保留期', unit: '天（每小时自动清理）', min: 1, max: 365 },
 ]
 
 // 秒/分钟回填保留到千分之一，原样保存能还原成同一个毫秒/秒值（旧页取整回填会把 1500ms 存成 2000ms）。
@@ -226,6 +227,7 @@ function ConfigModal({ config, canWrite, onClose, onSaved }: { config: Config; c
     window: unitValue(config.window_sec, 60),
     poll: String(config.poll_sec),
     minSamples: String(config.min_samples),
+    retention: String(config.retention_days ?? 7),
   }))
   const [error, setError] = useState('')
 
@@ -238,11 +240,22 @@ function ConfigModal({ config, canWrite, onClose, onSaved }: { config: Config; c
       window_sec: Math.round(Number(form.window) * 60),
       poll_sec: Number(form.poll),
       min_samples: Number(form.minSamples),
+      retention_days: Number(form.retention),
     }
     if (!Object.values(body).every((value) => Number.isInteger(value) && value > 0)) {
       setError('所有字段均需填写正整数')
       return
     }
+    if (body.retention_days > 365) {
+      setError('保留天数需在 1–365 之间')
+      return
+    }
+    if (body.retention_days < (config.retention_days ?? 7) && !(await feedback.confirm({
+      title: '缩短数据保留期',
+      message: '下一次自动清理将永久删除超出保留期的本地延迟样本及过期事件，确认保存？',
+      confirmText: '确认保存',
+      danger: true,
+    }))) return
     await submit.run(async () => {
       setError('')
       try {
@@ -257,7 +270,7 @@ function ConfigModal({ config, canWrite, onClose, onSaved }: { config: Config; c
 
   return (
     <Modal
-      title="修改判定规则"
+      title="判定规则与数据保留"
       onClose={onClose}
       size="sm"
       footer={
@@ -557,7 +570,7 @@ export function LatmonPage({ route, embedded = false, canWriteOverride }: { rout
   } else if (cfg) {
     summary =
       `近 ${windowLabel(cfg.window_sec)}内，同一渠道+模型的调用中延迟 ≥ ${formatLatency(cfg.threshold_ms)} 的占比 ` +
-      `超过 ${cfg.ratio_pct}% 即建事件（窗口内至少 ${cfg.min_samples} 次调用才判定，每 ${cfg.poll_sec} 秒检查一次）`
+      `超过 ${cfg.ratio_pct}% 即建事件（窗口内至少 ${cfg.min_samples} 次调用才判定，每 ${cfg.poll_sec} 秒检查一次） · 保留 ${cfg.retention_days ?? 7} 天`
   }
 
   const columns: Column<LatEvent>[] = [
@@ -646,7 +659,7 @@ export function LatmonPage({ route, embedded = false, canWriteOverride }: { rout
         {/* 规则是一整句话，窄屏单独占一行，宽屏居中段自适应换行，不截断。 */}
         <span className="order-last basis-full text-sm leading-relaxed text-muted sm:order-none sm:min-w-[12rem] sm:flex-1 sm:basis-auto">{summary}</span>
         <Btn size="sm" variant="primary" className="ml-auto" disabled={!canWrite || !cfg} title={configTitle} onClick={() => setConfigOpen(true)}>
-          修改规则
+          规则与保留期
         </Btn>
       </section>
 
