@@ -54,6 +54,12 @@ def extract(config, timeout):
     if entry["file"] != adapter + ".js":
         raise CollectError("forbidden")
     code = (DIR / entry["file"]).read_text(encoding="utf-8").strip()
+    # Fixed scripts sometimes call a separate, known API origin. An operator
+    # must explicitly approve every literal backend origin before eval.
+    # This is a preflight, not a substitute for network egress enforcement.
+    required = set(re.findall(r"https?://[A-Za-z0-9.-]+(?::[0-9]+)?", code))
+    if not required.issubset(config["allowed_origins"]):
+        raise CollectError("forbidden")
     deadline = time.monotonic() + timeout
     # Require dedicated profile already at the configured balance page.
     # Do not navigate or switch a shared/unknown profile.
@@ -61,6 +67,7 @@ def extract(config, timeout):
         "if (/\\/(login|signin|sign-in|auth)(\\/|$)/i.test(location.pathname)) "
         "return JSON.stringify({ok:false,err:'auth_expired'});"
         "if (location.origin !== " + json.dumps(origin(base)) + " || "
+        "location.search !== '' || "
         "location.pathname.replace(/\\/$/,'') !== " + json.dumps(urlsplit(base).path.rstrip("/")) + " || "
         "location.hash !== " + json.dumps(("#" + urlsplit(base).fragment) if urlsplit(base).fragment else "") + ") "
         "return JSON.stringify({ok:false,err:'forbidden'});"
@@ -82,7 +89,7 @@ def extract(config, timeout):
         "(async()=>{" + guard + "try{let r=await (" + code + ");"
         "if(typeof r==='string')r=JSON.parse(r);"
         "if(!r||r.ok!==true){let e=r&&r.err;return JSON.stringify({ok:false,err:"
-        "e==='no-token'||e==='auth-expired'?'auth_expired':e==='no-balance'?'data_missing':'adapter_failed'});}"
+        "e==='no-token'||e==='no-user'||e==='auth-expired'?'auth_expired':e==='no-balance'?'data_missing':'adapter_failed'});}"
         # Never return raw upstream payloads or legacy error strings.
         "let out={ok:true};for(let k of ['value','today','week','month','total'])out[k]=typeof r[k]==='number'&&Number.isFinite(r[k])?r[k]:null;"
         "return JSON.stringify(out);"
@@ -101,7 +108,7 @@ def extract(config, timeout):
                         observations[field] = float(number(result[field]))
                     except CollectError:
                         pass
-            return (float(value) if value != 0 else None), observations
+            return float(value), observations
         except CollectError as error:
             last = error
             if error.code != "data_missing" or attempt == 2 or deadline-time.monotonic() < 0.75:
