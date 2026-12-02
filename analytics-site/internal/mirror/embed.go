@@ -1,6 +1,7 @@
 package mirror
 
 import (
+ "context"
  "crypto/hmac"
  "crypto/rand"
  "crypto/sha256"
@@ -8,64 +9,139 @@ import (
  "encoding/hex"
  "encoding/json"
  "errors"
+ "net"
  "net/http"
  "net/url"
- "os"
  "strconv"
  "strings"
  "time"
 )
 
-const embedCookie="analytics_embed_session"
-const embedAudience="analytics-embed-v1"
+// Retained only as a source compatibility type; former deployment signing
+// secrets and parent origins are no longer used or accepted for authentication.
 type EmbedConfig struct{Secret,ParentOrigin string}
-type embedClaims struct{
- Audience string `json:"aud"`
- Subject string `json:"sub"`
+
+const embedSessionHeader="X-Analytics-Embed-Session"
+const embedFrameHeader="X-Analytics-Embed-Frame"
+const embedSessionTTL=30*time.Minute
+const embedTicketTTL=90*time.Second
+
+type embedClaims struct {
  Page string `json:"page"`
+ Parent string `json:"parent"`
  Nonce string `json:"nonce"`
+ UserID int64 `json:"uid"`
  Expires int64 `json:"exp"`
 }
 func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"}
-func readEmbedConfig(insecure bool)(EmbedConfig,error){return readEmbedConfigFrom(os.Getenv,insecure)}
-func readEmbedConfigFrom(get func(string)string,insecure bool)(EmbedConfig,error){
- c:=EmbedConfig{Secret:get("ANALYTICS_EMBED_SKEY_SECRET"),ParentOrigin:strings.TrimSuffix(get("ANALYTICS_EMBED_PARENT_ORIGIN"),"/")}
- if c.Secret==""&&c.ParentOrigin==""{return c,nil}
- u,e:=url.Parse(c.ParentOrigin)
- if len(c.Secret)<32||insecure||e!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||strings.ContainsAny(c.ParentOrigin," \t\r\n;,'\""){return EmbedConfig{},errors.New("embedding requires a dedicated >=32-byte secret, HTTPS parent origin and secure HTTP cookies")}
- return c,nil
+
+// Only a canonical HTTPS origin can be interpolated into frame-ancestors.
+// No paths, credentials, wildcards, whitespace, or CSP delimiters.
+func embedOrigin(raw string)(string,bool){
+ if raw==""||len(raw)>512||strings.ContainsAny(raw," \t\r\n;,'\"*\\"){return "",false}
+ u,e:=url.Parse(strings.TrimSuffix(raw,"/"))
+ if e!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawPath!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||u.Opaque!=""{return "",false}
+ host:=strings.ToLower(u.Hostname())
+ if net.ParseIP(host)==nil{
+  for _,c:=range host{if !(c>='a'&&c<='z'||c>='0'&&c<='9'||c=='.'||c=='-'){return "",false}}
+ }else if strings.Contains(host,":"){host="["+host+"]"}
+ port:=u.Port()
+ if port!=""{n,e:=strconv.Atoi(port);if e!=nil||n<1||n>65535{return "",false};if n!=443{host+=":"+strconv.Itoa(n)}}
+ return "https://"+host,true
 }
-func verifyEmbedTicket(raw string,c EmbedConfig,now time.Time)(embedClaims,error){
- var claims embedClaims
- invalid:=errors.New("invalid or expired embed SKey")
- if len(c.Secret)<32||len(raw)>4096{return claims,invalid}
- body,sig,ok:=strings.Cut(raw,".");if !ok{return claims,invalid}
- given,e:=base64.RawURLEncoding.DecodeString(sig);if e!=nil{return claims,invalid}
- mac:=hmac.New(sha256.New,[]byte(c.Secret));mac.Write([]byte(embedAudience+"|"+body))
- if !hmac.Equal(given,mac.Sum(nil)){return claims,invalid}
- b,e:=base64.RawURLEncoding.DecodeString(body)
- if e!=nil||json.Unmarshal(b,&claims)!=nil||claims.Audience!=embedAudience||claims.Subject==""||len(claims.Subject)>256||!embedPage(claims.Page)||claims.Expires<=now.Unix()||claims.Expires>now.Add(2*time.Minute).Unix(){return claims,invalid}
- nonce,e:=hex.DecodeString(claims.Nonce);if e!=nil||len(nonce)!=16{return claims,invalid}
- return claims,nil
+func(s *Server) embedAvailable()bool{return s.opt.Mode=="mirror"&&!s.opt.InsecureHTTP}
+func(s *Server) signEmbed(kind string,c embedClaims)(string,error){
+ raw,e:=json.Marshal(c);if e!=nil{return "",e}
+ body:=base64.RawURLEncoding.EncodeToString(raw)
+ mac:=hmac.New(sha256.New,s.secret[:]);mac.Write([]byte("analytics-embed-v2|"+kind+"|"+body))
+ return body+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)),nil
 }
-func(s *Server) embedSession() (string,error){
- var nonce [16]byte;if _,e:=rand.Read(nonce[:]);e!=nil{return "",e}
- value:=strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(),10)+"."+hex.EncodeToString(nonce[:])
- h:=hmac.New(sha256.New,s.secret[:]);h.Write([]byte("embed-session-v1|"+value))
- return value+"."+base64.RawURLEncoding.EncodeToString(h.Sum(nil)),nil
+func(s *Server) verifyEmbed(kind,raw string,now time.Time)(c embedClaims,ok bool){
+ if len(raw)>4096||raw==""{return c,false}
+ body,sig,found:=strings.Cut(raw,".");if !found{return c,false}
+ b,e:=base64.RawURLEncoding.DecodeString(sig);if e!=nil{return c,false}
+ mac:=hmac.New(sha256.New,s.secret[:]);mac.Write([]byte("analytics-embed-v2|"+kind+"|"+body))
+ if !hmac.Equal(b,mac.Sum(nil)){return c,false}
+ data,e:=base64.RawURLEncoding.DecodeString(body);if e!=nil||json.Unmarshal(data,&c)!=nil{return c,false}
+ parent,valid:=embedOrigin(c.Parent);nonce,nerr:=hex.DecodeString(c.Nonce)
+ return c,valid&&parent==c.Parent&&nerr==nil&&len(nonce)==16&&c.UserID>0&&embedPage(c.Page)&&c.Expires>now.Unix()
 }
+func sameEmbed(a,b embedClaims)bool{return a.Page==b.Page&&a.Parent==b.Parent&&a.Nonce==b.Nonce&&a.UserID==b.UserID}
+
+// Existing management access token, never an inference token. Check against
+// this warehouse's fixed source using a parameterized, read-only query.
+// Do not SELECT or return the token, do not mirror it, and suppress PG errors.
+// Send only a domain-separated digest as the PG parameter, not the bearer token.
+func(s Source) embedAdmin(ctx context.Context,uid int64,token string)(bool,error){
+ ctx,cancel:=context.WithTimeout(context.WithValue(ctx,sourceTimeoutKey{},5),5*time.Second);defer cancel()
+ conn,e:=s.connect(ctx);if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
+ defer conn.Close(context.Background())
+ var ok bool
+ digest:=sha256.Sum256([]byte("analytics-admin-sk-v1|"+token))
+ e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:]).Scan(&ok)
+ if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
+ return ok,nil
+}
+func validEmbedCredential(raw,uidRaw string)(string,int64,bool){
+ token:=strings.TrimPrefix(raw,"Bearer ")
+ uid,e:=strconv.ParseInt(uidRaw,10,64)
+ return token,uid,e==nil&&uid>0&&strings.HasPrefix(raw,"Bearer ")&&len(token)>=16&&len(token)<=256&&!strings.ContainsAny(token," \t\r\n")
+}
+func(s *Server) admitEmbedIssue(now time.Time)bool{
+ s.embedIssueMu.Lock();defer s.embedIssueMu.Unlock()
+ if s.embedIssueWindow.IsZero()||now.Sub(s.embedIssueWindow)>=time.Minute{s.embedIssueWindow=now;s.embedIssueCount=0}
+ if s.embedIssueBusy||s.embedIssueCount>=60{return false}
+ s.embedIssueBusy=true;s.embedIssueCount++;return true
+}
+func(s *Server) releaseEmbedIssue(){s.embedIssueMu.Lock();s.embedIssueBusy=false;s.embedIssueMu.Unlock()}
+
+// Called server-to-server by ops-site with its existing registered station
+// SK + UID. No client-supplied authentication endpoint, no shared embed key.
+func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
+ if !s.embedAvailable(){fail(w,403,"EMBED_SECURE_MIRROR_REQUIRED");return}
+ if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
+ token,uid,valid:=validEmbedCredential(r.Header.Get("Authorization"),r.Header.Get("New-Api-User"))
+ if !valid{fail(w,401,"EMBED_ADMIN_REQUIRED");return}
+ var b struct{Page string `json:"page"`;ParentOrigin string `json:"parent_origin"`}
+ if decode(w,r,&b)!=nil||!embedPage(b.Page){fail(w,400,"INVALID_EMBED_TICKET");return}
+ parent,ok:=embedOrigin(b.ParentOrigin);if !ok{fail(w,400,"INVALID_EMBED_PARENT");return}
+ if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
+ // A source binding change requires an independently reviewed restart.
+ if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
+ allowed,e:=s.opt.Source.embedAdmin(r.Context(),uid,token)
+ if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
+ if !allowed{fail(w,403,"EMBED_ADMIN_REQUIRED");return}
+ if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+ if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ var nonce [16]byte;if _,e=rand.Read(nonce[:]);e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ now:=time.Now()
+ frame:=embedClaims{Page:b.Page,Parent:parent,Nonce:hex.EncodeToString(nonce[:]),UserID:uid,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
+ ticket:=frame;ticket.Expires=now.Add(embedTicketTTL).Unix()
+ frameRaw,e:=s.signEmbed("frame",frame);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ ticketRaw,e:=s.signEmbed("ticket",ticket);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ writeJSON(w,200,map[string]string{"frame":frameRaw,"ticket":ticketRaw})
+}
+
+// Only a server-signed, scoped frame grant may relax frame-ancestors.
+// The grant itself contains no data access credential and is safe in the URL.
+func(s *Server) embedFrameParent(r *http.Request)string{
+ if !s.embedAvailable()||(r.URL.Path!="/"&&r.URL.Path!="/index.html")||r.URL.Query().Get("embed")!="1"{return ""}
+ frame,ok:=s.verifyEmbed("frame",r.URL.Query().Get("frame"),time.Now())
+ if !ok||frame.Page!=r.URL.Query().Get("page"){return ""}
+ return frame.Parent
+}
+func embeddedRequested(r *http.Request)bool{return r.Header.Get("X-Analytics-Embed")!=""||r.Header.Get(embedSessionHeader)!=""||r.Header.Get(embedFrameHeader)!=""}
 func(s *Server) embeddedAuthenticated(r *http.Request)bool{
- if s.opt.Embed.Secret==""{return false}
- c,e:=r.Cookie(embedCookie);if e!=nil{return false}
- p:=strings.Split(c.Value,".");if len(p)!=3{return false}
- expiry,e:=strconv.ParseInt(p[0],10,64);if e!=nil||expiry<=time.Now().Unix(){return false}
- given,e:=base64.RawURLEncoding.DecodeString(p[2]);if e!=nil{return false}
- h:=hmac.New(sha256.New,s.secret[:]);h.Write([]byte("embed-session-v1|"+p[0]+"."+p[1]))
- return hmac.Equal(given,h.Sum(nil))
+ if !s.embedAvailable(){return false}
+ now:=time.Now()
+ frame,ok:=s.verifyEmbed("frame",r.Header.Get(embedFrameHeader),now);if !ok{return false}
+ session,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),now)
+ return ok&&sameEmbed(frame,session)&&session.Expires<=frame.Expires
 }
-// Embedded sessions may only use the three read-only analytical workspaces.
-// The POST operations create/release query handles, never mutate warehouse,
-// settings, backups or globally cancel shared jobs.
+
+// Embedded sessions have read-only operational access, never independent
+// admin configuration/backup/sync permissions. Query handles are temporary.
 func embeddedRouteAllowed(r *http.Request)bool{
  p:=r.URL.Path
  switch r.Method{
@@ -79,20 +155,24 @@ func embeddedRouteAllowed(r *http.Request)bool{
  return false
 }
 func(s *Server) exchangeEmbed(w http.ResponseWriter,r *http.Request){
- if s.opt.Embed.Secret==""{fail(w,404,"EMBED_DISABLED");return}
+ if !s.embedAvailable(){fail(w,403,"EMBED_SECURE_MIRROR_REQUIRED");return}
  if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
- var b struct{SKey string `json:"skey"`;Page string `json:"page"`}
+ var b struct{SKey string `json:"skey"`;Frame string `json:"frame"`;Page string `json:"page"`}
  if decode(w,r,&b)!=nil{fail(w,400,"INVALID_EMBED_TICKET");return}
- claims,e:=verifyEmbedTicket(b.SKey,s.opt.Embed,time.Now())
- if e!=nil||claims.Page!=b.Page{fail(w,401,"INVALID_EMBED_TICKET");return}
- // Redis failure is fail-closed; replay protection spans process restarts.
- // The nonce is in a distinct namespace, not the query result cache keyspace.
+ now:=time.Now()
+ frame,ok:=s.verifyEmbed("frame",b.Frame,now)
+ ticket,valid:=s.verifyEmbed("ticket",b.SKey,now)
+ if !ok||!valid||!sameEmbed(frame,ticket)||frame.Page!=b.Page||ticket.Expires>frame.Expires{fail(w,401,"INVALID_EMBED_TICKET");return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
- ok,e:=s.cache.client.SetNX(r.Context(),s.cache.prefix+"embed-nonce:"+claims.Nonce,"1",3*time.Minute).Result()
+ // Redis is fail-closed; the ticket is single use, with a bounded TTL.
+ ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+ used,e:=s.cache.client.SetNX(ctx,s.cache.prefix+"embed-nonce-v2:"+ticket.Nonce,"1",3*time.Minute).Result()
  if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
- if !ok{fail(w,401,"EMBED_TICKET_USED");return}
- value,e:=s.embedSession();if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
- http.SetCookie(w,&http.Cookie{Name:embedCookie,Value:value,Path:"/",HttpOnly:true,Secure:true,SameSite:http.SameSiteNoneMode,MaxAge:7200})
- s.embedLastAccepted.Store(time.Now().Unix())
- writeJSON(w,200,map[string]string{"role":"embed-readonly","page":claims.Page})
+ if !used{fail(w,401,"EMBED_TICKET_USED");return}
+ session:=frame;session.Expires=min(frame.Expires,now.Add(embedSessionTTL).Unix())
+ value,e:=s.signEmbed("session",session);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ // The short-lived read-only token lives in iframe JS memory, never in
+ // cookies, storage, query parameters or the ops-site session.
+ s.embedLastAccepted.Store(now.Unix())
+ writeJSON(w,200,map[string]string{"role":"embed-readonly","page":frame.Page,"session":value})
 }

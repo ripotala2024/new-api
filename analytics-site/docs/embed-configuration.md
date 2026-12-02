@@ -1,16 +1,13 @@
-# 运管站嵌入会话在线配置
+# 运管站嵌入会话：复用运营站点管理员 SK
 
-分析站「系统设置 → 鉴权与集成 → 嵌入会话配置」。没有新增独立的持久化 enable 环境变量：只有签名密钥与 HTTPS Origin 均有效才启用；关闭以同一配置事务保存两个空值。保持原部署变量兼容。重启后生效。
+新版分析站在 HTTPS 镜像模式中默认提供嵌入认证入口，无独立开关、共享签名密钥或固定父站 Origin。旧 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN 及旧锁列表、加密历史仅为兼容读取，不再参与认证。旧票据失效，升级两站后重新打开运营页。
 
-## 既有 K3s / 手工安装模板的首次授权
-现有安装模板默认锁定 ANALYTICS_EMBED_SKEY_SECRET、ANALYTICS_EMBED_PARENT_ORIGIN。本次不改安装分发包，也不解除任何现有锁。部署管理员在 Kuboard 本实例 ConfigMap 的 ANALYTICS_CONFIG_LOCKED 中仅移除这两个键（保留其余），确保 ANALYTICS_CONFIG_MASTER_KEY 原有值有效、ANALYTICS_INSECURE_HTTP=0，保存并重启。无需修改 ServiceAccount/Role 或授权 Secret API。任一键被锁定时在线修改整个嵌入配置均拒绝；重新锁定并重启后部署值优先。默认空配置解锁后仍关闭；已有部署值或曾被锁遮蔽的 Portal 覆盖值可能生效。若界面检测到被锁定遮蔽的历史配置，应先由部署管理员核实并清理旧值，不直接解锁。不要更换已有配置加密主密钥。无主密钥或不安全 Cookie 模式不能在线管理。
+## 认证链路
 
-## 启用与验收
-1. 两站应只通过受控 HTTPS 入口访问。运管站 Origin 必须是 scheme + host + optional port，不含路径、query、fragment、账号密码。
-2. 开启嵌入，填入运管站 Origin；浏览器通过 Web Crypto 生成 32 随机字节的十六进制专用签名密钥，也可输入已有密钥。复制新密钥到运管站 Secret（OPS_ANALYTICS_EMBED_SKEY_SECRET）；运管站 ConfigMap 设置 OPS_ANALYTICS_EMBED_URL 为分析站 HTTPS Origin。
-3. 检查配置与 Redis 防重放（一次 NX 成功、再次 NX 拒绝，短 TTL 隔离探针，不写业务数据，不发起任意 HTTP 请求）。使用原配置预览、确认保存流程；启用/换密钥保存前再次检查 Redis；配置 AES-256-GCM 加密，旧密钥不回显。关闭不依赖 Redis。
-4. 在安全时机重启两个服务，从运管站超级管理员入口打开经营总览、日志查询或分类排行；刷新分析站设置，可看到当前进程最后一次成功验签/防重放/发放会话的时间。该证据不代表浏览器 Cookie/iframe 已成功渲染；不得将本地检查当作对端联通成功。重启清除进程证据。
-5. 默认关闭；不变更对客权限或已有只读路由白名单。不扩大可公开访问的来源。账单中心由并行 PR #34 负责；当前账单创建/取消/作废/删除/制品下载是独立权限边界，不能仅为显示入口而将整套 /bills API 加入嵌入白名单。
+运管站超级管理员登录后，按已登记运营站点选择对应分析站 HTTPS 地址；服务端使用该站既有管理 Access Token（SK）和 UID 调用分析站 /api/analytics/v1/embed/ticket。分析站以自己的固定只读 PG 来源、参数化 SELECT EXISTS 核验 users.id、access_token、status、role(10/100)、deleted_at 和 username。普通令牌、禁用/删除用户、非管理员和其他站点凭据均拒绝。仅用于原本具有全站日志/排行读取权限的管理身份，不支持站点受限的运管站用户。不会 SELECT 或返回 SK，不存入分析快照、不发给浏览器；需确保 HTTPS 反代不记录 Authorization 头，PG 不记录绑定参数。源端不可用或无相应字段权限则拒绝。不同站点若人为复用同一 SK/UID，须由管理员确保站点对应关系。
 
-## 验证
-覆盖成对配置、部署锁、缺少加密主密钥、HTTPS、安全 Cookie、保存和重启、密钥掩码、Redis NX 探针、禁用。真实跨站签名/浏览器验证仍需实际部署配置。
+分析站随机进程签名密钥分别签发 frame grant（仅决定允许的父页面）、90秒一次性 ticket、30分钟只读 session。frame 通过 URL query 绑定精确 HTTPS 父 Origin 与页面，ticket 仅在 fragment；Redis SET NX 防重放，交换后仅在 iframe JS 内存持有 session，不依赖第三方 Cookie。嵌入请求显式传递 frame/session 头，不可借已有独立管理员 Cookie 提权。普通页面仍 frame-ancestors none，签发失败不开放 iframe。页面完整重载、进程重启或会话到期需从运管站重新打开；SK 撤销在下一次签发时生效，已有只读会话最长30分钟。独立管理员登录不变。演示或非安全 HTTP 模式不签发嵌入会话。
+
+## 运维
+
+只需在运管站配置运营站点与分析站的 HTTPS 地址绑定；无需为嵌入生成、保存或同步任何新密钥，不需改分析站 K3s 锁。分析站设置中的鉴权与集成只显示状态和 PG/Redis 检查结果。真正跨站换票时间为诊断证据，不等同于已验证实际浏览器渲染。原账单中心权限由并行菜单改造单独验收，本方案不扩大账单写入或制品下载权限。

@@ -131,41 +131,20 @@ test('设置中心使用说明默认折叠，展开后可见',async t=>{
  assert.deepEqual(errors,[])
 })
 
-test('嵌入会话配置仅保存完整配对，部署锁明确提示且新密钥不回显',async t=>{
+test('默认管理员 SK 嵌入只展示诊断，不再要求密钥及部署解锁',async t=>{
  const {page,errors}=await openPortal(t,false)
- const secret='ANALYTICS_EMBED_SKEY_SECRET',origin='ANALYTICS_EMBED_PARENT_ORIGIN'
- const pairFields=locked=>[
-  {key:secret,group:'auth',label:'SKey 签名密钥',apply:'restart',kind:'text',secret:true,configured:false,active_configured:false,source:locked?'deployment':'default',locked,pending:false,editable:!locked},
-  {key:origin,group:'auth',label:'允许嵌入的 HTTPS Origin',apply:'restart',kind:'text',secret:false,value:'',active_value:'',configured:false,active_configured:false,source:locked?'deployment':'default',locked,pending:false,editable:!locked},
- ]
- let locked=true
- const config=()=>({...legacyConfig,encrypted:true,fields:pairFields(locked),embed:{active_enabled:false,saved_enabled:false,active_origin:'',saved_origin:'',locked,encrypted:true,secure_cookies:true,pending:false}})
- await page.route('**/api/analytics/v1/admin/config',route=>route.fulfill({json:config()}))
- let checked,preview
- await page.route('**/api/analytics/v1/admin/config/test',route=>{checked=route.request().postDataJSON();return route.fulfill({json:{ok:true,scope:'embed-local-replay'}})})
- await page.route('**/api/analytics/v1/admin/config/preview',route=>{preview=route.request().postDataJSON();return route.fulfill({json:{version:3,restart_required:true,changes:[],active_changes:[],tests_required:['embed']}})})
+ const config={...legacyConfig,encrypted:false,fields:[],embed:{available:true,secure_cookies:true,authentication:'source-admin-sk'}}
+ await page.route('**/api/analytics/v1/admin/config',route=>route.fulfill({json:config}))
+ let checked
+ await page.route('**/api/analytics/v1/admin/config/test',route=>{checked=route.request().postDataJSON();return route.fulfill({json:{ok:true,scope:'embed-source-replay'}})})
  await page.locator('aside').getByRole('button',{name:'系统设置',exact:true}).click()
  await page.getByRole('navigation',{name:'配置分类'}).getByRole('button',{name:'鉴权与集成',exact:true}).click()
  const panel=page.getByTestId('embed-config-panel')
- const toggle=panel.getByRole('checkbox',{name:'启用嵌入会话'})
- assert.ok(await toggle.isDisabled())
- await panel.getByText('部署层已锁定嵌入配置。',{exact:true}).waitFor()
- locked=false
- await page.getByRole('button',{name:'刷新',exact:true}).last().click()
- await toggle.check()
- await panel.getByLabel('运管站 HTTPS Origin').fill('https://ops.example.test')
- await panel.getByRole('button',{name:'生成新密钥',exact:true}).click()
- const input=panel.getByLabel('新 SKey 签名密钥')
- const generated=await input.inputValue()
- assert.match(generated,/^[a-f0-9]{64}$/)
- assert.equal(await input.getAttribute('type'),'password')
- await panel.getByRole('button',{name:'检查配置与 Redis 防重放',exact:true}).click()
- await page.getByText('HTTPS Origin / 密钥格式与 Redis 防重放检查通过；尚未证明运管站实际签名及浏览器嵌入成功',{exact:true}).waitFor()
- assert.deepEqual(checked.changes,{[origin]:'https://ops.example.test',[secret]:generated})
+ await panel.getByText('默认可用',{exact:true}).waitFor()
+ assert.equal(await panel.locator('input').count(),0)
+ await panel.getByRole('button',{name:'检查来源认证与 Redis 防重放'}).click()
+ await page.getByText('来源 PG 鉴权字段与 Redis 防重放检查通过；真实管理员换票仍需从运管站验证',{exact:true}).waitFor()
  assert.equal(checked.test_group,'embed')
- await page.getByRole('button',{name:'预览并保存（2）',exact:true}).click()
- await page.getByRole('dialog',{name:'确认配置变更'}).waitFor()
- assert.deepEqual(preview.changes,{[origin]:'https://ops.example.test',[secret]:generated})
- assert.ok(!(await page.getByRole('dialog',{name:'确认配置变更'}).innerText()).includes(generated))
+ assert.deepEqual(checked.changes,{})
  assert.deepEqual(errors,[])
 })
