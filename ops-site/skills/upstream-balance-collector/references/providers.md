@@ -1,6 +1,6 @@
 # 现有协议与浏览器适配器（初始知识）
 
-源头固定为仓库 main f26fca54cc3aa3eef1c3c53cf12c0207036eebd2；生产源码位于 ops-site/internal/feature/datasource/。此清单表示已有代码，不等于本技能已在真实账户验证。确定性执行入口复用原有函数及 adapter，不另抄一套查询实现。所有授权信息由可信执行器注入。
+源头固定为仓库 main f26fca54cc3aa3eef1c3c53cf12c0207036eebd2；生产源码位于 ops-site/internal/feature/datasource/。此清单表示已有代码，不等于本技能已在真实账户验证。独立 Python 入口迁移原 Go 协议函数，浏览器 JS 从原 registry 自动导出；兼容 Go 入口仍保留。协议解析暂为双实现，以回归测试控制差异。所有授权信息由可信执行器注入。
 
 ## 协议（6 项）
 
@@ -36,4 +36,4 @@
 旧逻辑忽略刷新失败、返回当前 URL 不完整等情况亦需复核。旧结果均为候选收据；本技能不改变生产适配器实现。对于存在负值或真正零余额的站点，不因数值本身失败；只在取得明确来源后确认。
 
 ## 0.2.0 独立运行补充
-`scripts/protocols.py` 提供直接 HTTP 执行的 6 个协议解析分支，按原 Go 函数迁移；两者暂并存，禁止默认认为口径完全一致。Python 分支拒绝字段缺失、Teamo 币种不一致、Kiro 部分槽位未知及 Tinsura 账面回退；Sub2API remaining 未能确定订阅语义时仅作候选。`scripts/browser/` 的 JS 从 Go 注册表生成并做一致性检查。
+`scripts/protocols.py` 提供直接 HTTP 执行的 6 个协议解析分支，按原 Go 函数迁移；两者暂并存，禁止默认认为口径完全一致。Python 分支拒绝字段缺失、Teamo 币种不一致、Kiro 部分槽位未知及 Tinsura 账面回退；Sub2API remaining 在 unrestricted 钱包模式下可确认余额，在 subscription 模式下标为订阅剩余额度；未能确定语义时仅作候选。`scripts/browser/` 的 JS 从 Go 注册表生成并做一致性检查。
