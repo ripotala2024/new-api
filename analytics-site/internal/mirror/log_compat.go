@@ -8,6 +8,7 @@ import (
  "net/http"
  "net/url"
  "os"
+ "sort"
  "strconv"
  "strings"
  "time"
@@ -48,9 +49,21 @@ func logCompatWindow(c SelfRankingConfig,m Manifest,p logCompatRequest,now time.
  q=Query{Category:"common",SnapshotID:m.ID,Filters:p.Filters}
  if m.ID==""||m.Bulk!=nil||m.DataAsOf<=m.CoverageStart{return q,false,errSelfCoverage}
  start,end:=p.Start,p.End
- if start==0||start<c.SourceFrom{start=c.SourceFrom}
+ if start==0{
+  start=c.SourceFrom
+  if m.CoverageStart>start{start=m.CoverageStart}
+ }else if start<c.SourceFrom{
+  start=c.SourceFrom
+ }
  if (end>0&&end<start)||start>now.Unix(){return q,true,nil}
- if end==0||end>=now.Unix(){if now.Unix()-m.DataAsOf>int64(c.MaxLagSeconds){return q,false,errSelfStale};end=m.DataAsOf-1}else if end>=m.DataAsOf{return q,false,errSelfCoverage}
+ if end==0||end>=m.DataAsOf{
+  if now.Unix()-m.DataAsOf>int64(c.MaxLagSeconds){
+   if end==0||end>=now.Unix(){return q,false,errSelfStale}
+   return q,false,errSelfCoverage
+  }
+  end=m.DataAsOf-1
+ }
+ if p.Start==0&&end>=start&&end-start>=366*86400{start=end-(366*86400-1)}
  if start<m.CoverageStart||end<start||end-start>=366*86400{return q,false,errSelfCoverage}
  q.Start,q.End=start,end+1
  if _,e:=plan(q);e!=nil{return q,false,e}
@@ -81,14 +94,72 @@ func legacyLogWire(r Record)Record{
  raw,_:=json.Marshal(d);out["other"]=string(raw)
  return out
 }
+type logCompatIdentity struct{site string;sourceID int64}
+
+func logCompatFilterColumns(q Query,hasRequestID bool)string{
+ cols:=logFilterColumns(q)
+ if hasRequestID&&q.Filters["request_id"]==""{cols+=",request_id"}
+ return cols
+}
+
+func buildIdentityPredicate(ids []logCompatIdentity)string{
+ bySite:=map[string][]string{}
+ sites:=make([]string,0,4)
+ for _,id:=range ids{
+  if _,ok:=bySite[id.site];!ok{sites=append(sites,id.site)}
+  bySite[id.site]=append(bySite[id.site],strconv.FormatInt(id.sourceID,10))
+ }
+ sort.Strings(sites)
+ clauses:=make([]string,0,len(sites))
+ for _,site:=range sites{
+  clauses=append(clauses,"(site="+quote(site)+" AND source_id IN ("+strings.Join(bySite[site],",")+"))")
+ }
+ return strings.Join(clauses," OR ")
+}
+
+func(s *Store) logCompatDayIdentities(ctx context.Context,db *sql.DB,m Manifest,q Query,d logDayRange,narrowCols,candidate string,candArgs []any)([]logCompatIdentity,error){
+ var collect func(int,int)([]logCompatIdentity,error)
+ collect=func(parts,bucket int)([]logCompatIdentity,error){
+  if e:=ctx.Err();e!=nil{return nil,e}
+  narrow:=s.projectedRelation(m,"common",d.start,d.end,false,parts,bucket,narrowCols)
+  rows,e:=db.QueryContext(ctx,"SELECT DISTINCT site,source_id FROM "+narrow+" WHERE "+candidate,candArgs...)
+  if e==nil{
+   defer rows.Close()
+   var out []logCompatIdentity
+   for rows.Next(){
+    var id logCompatIdentity
+    if scanErr:=rows.Scan(&id.site,&id.sourceID);scanErr!=nil{return nil,scanErr}
+    out=append(out,id)
+   }
+   return out,rows.Err()
+  }
+  if ctx.Err()!=nil{return nil,ctx.Err()}
+  if parts>=maxLogCountSegments||!resourceRetryable(e){return nil,e}
+  left,e:=collect(parts*2,bucket);if e!=nil{return nil,e}
+  right,e:=collect(parts*2,bucket+parts);if e!=nil{return nil,e}
+  return append(left,right...),nil
+ }
+ raw,e:=collect(1,0);if e!=nil||len(raw)==0{return nil,e}
+ sort.Slice(raw,func(i,j int)bool{
+  if raw[i].site!=raw[j].site{return raw[i].site<raw[j].site}
+  return raw[i].sourceID<raw[j].sourceID
+ })
+ dedup:=raw[:0]
+ for _,id:=range raw{
+  if len(dedup)==0||dedup[len(dedup)-1]!=id{dedup=append(dedup,id)}
+ }
+ return dedup,nil
+}
+
 func(s *Store) logCompatList(ctx context.Context,m Manifest,q Query,p logCompatRequest)(out logCompatPage,err error){
  out=logCompatPage{Page:p.Page,PageSize:p.PageSize}
  offset:=int64(p.Page-1)*int64(p.PageSize)
+ narrowCols:=logCompatFilterColumns(q,p.RequestID!="")
+ const identityBatchSize=200
  err=s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
   for _,d:=range logDays(m,q){
    if e:=ctx.Err();e!=nil{return e}
    plan,e:=dayLogPlan(q,d);if e!=nil{return e}
-   base:=s.projectedRelation(m,"common",d.start,d.end,false,1,0,listColumns+",detail")
    // The normalized key is only a candidate filter, never the exact
    // source identity. Unknown legacy provenance cannot be guessed.
    candidate:=plan.Predicate;args:=append([]any{},plan.Args...)
@@ -97,21 +168,56 @@ func(s *Store) logCompatList(ctx context.Context,m Manifest,q Query,p logCompatR
     candidate+=" AND request_id=?";args=append(args,strings.TrimSpace(p.RequestID))
     match+=" AND ("+legacyIDExpr+")=?";matchArgs=append(matchArgs,p.RequestID)
    }
+   // Narrow scan avoids loading wide detail/content columns for non-matching rows.
+   identities,e:=s.logCompatDayIdentities(ctx,db,m,q,d,narrowCols,candidate,args)
+   if e!=nil{return e}
+   if len(identities)==0{continue}
    // Filter candidate rows after latest revision selection, count unknown
    // provenance separately. Never return a misleading empty match.
-   var unknown,count int64
-   sqlText:="SELECT count(*) FILTER(WHERE NOT ("+legacyKnownExpr+")),count(*) FILTER(WHERE "+match+") FROM "+base+" WHERE "+candidate
+   var dayCount int64
    countArgs:=append(append([]any{},matchArgs...),args...)
-   if e=db.QueryRowContext(ctx,sqlText,countArgs...).Scan(&unknown,&count);e!=nil{return e}
-   if unknown>0{return errSelfIdentityUnknown}
-   out.Total+=count
-   if offset>=count{offset-=count;continue}
+   for startIdx:=0;startIdx<len(identities);startIdx+=identityBatchSize{
+    endIdx:=startIdx+identityBatchSize;if endIdx>len(identities){endIdx=len(identities)}
+    base:=s.projectedIdentityRelation(m,"common",d.start,d.end,false,1,0,listColumns+",detail",buildIdentityPredicate(identities[startIdx:endIdx]))
+    var unknown,chunkCount int64
+    sqlText:="SELECT count(*) FILTER(WHERE NOT ("+legacyKnownExpr+")),count(*) FILTER(WHERE "+match+") FROM "+base+" WHERE "+candidate
+    if e=db.QueryRowContext(ctx,sqlText,countArgs...).Scan(&unknown,&chunkCount);e!=nil{return e}
+    if unknown>0{return errSelfIdentityUnknown}
+    dayCount+=chunkCount
+   }
+   out.Total+=dayCount
+   if offset>=dayCount{offset-=dayCount;continue}
    if len(out.Items)>=p.PageSize{continue}
    limit:=p.PageSize-len(out.Items)
-   args=append(args,matchArgs...);args=append(args,limit,offset)
-   rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail,"+legacyIDExpr+" AS legacy_id FROM "+base+" WHERE "+candidate+" AND "+match+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",limit,args...)
-   if e!=nil{return e}
-   for _,r:=range rows{out.Items=append(out.Items,legacyLogWire(r))}
+   if len(identities)<=identityBatchSize{
+    base:=s.projectedIdentityRelation(m,"common",d.start,d.end,false,1,0,listColumns+",detail",buildIdentityPredicate(identities))
+    fetchArgs:=append(append([]any{},args...),matchArgs...)
+    fetchArgs=append(fetchArgs,limit,offset)
+    rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail,"+legacyIDExpr+" AS legacy_id FROM "+base+" WHERE "+candidate+" AND "+match+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",limit,fetchArgs...)
+    if e!=nil{return e}
+    for _,r:=range rows{out.Items=append(out.Items,legacyLogWire(r))}
+    offset=0
+    continue
+   }
+   need:=int(offset)+limit
+   var matched []Record
+   for startIdx:=0;startIdx<len(identities);startIdx+=identityBatchSize{
+    endIdx:=startIdx+identityBatchSize;if endIdx>len(identities){endIdx=len(identities)}
+    base:=s.projectedIdentityRelation(m,"common",d.start,d.end,false,1,0,listColumns+",detail",buildIdentityPredicate(identities[startIdx:endIdx]))
+    fetchArgs:=append(append([]any{},args...),matchArgs...)
+    fetchArgs=append(fetchArgs,need)
+    rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail,"+legacyIDExpr+" AS legacy_id FROM "+base+" WHERE "+candidate+" AND "+match+" ORDER BY created_at DESC,id DESC LIMIT ?",need,fetchArgs...)
+    if e!=nil{return e}
+    matched=append(matched,rows...)
+   }
+   sort.Slice(matched,func(i,j int)bool{
+    ci,cj:=intValue(matched[i]["created_at"]),intValue(matched[j]["created_at"])
+    if ci!=cj{return ci>cj}
+    return intValue(matched[i]["id"])>intValue(matched[j]["id"])
+   })
+   startPos:=int(offset)
+   endPos:=startPos+limit;if endPos>len(matched){endPos=len(matched)}
+   for _,r:=range matched[startPos:endPos]{out.Items=append(out.Items,legacyLogWire(r))}
    offset=0
   }
   return nil
