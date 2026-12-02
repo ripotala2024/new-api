@@ -1,32 +1,59 @@
 # 上游余额采集专家 / upstream-balance-collector
 
-版本：0.1.0（独立验证版）。来源基线：new-api main f26fca54cc3aa3eef1c3c53cf12c0207036eebd2。
+版本：0.2.0（脚本优先、独立验证版）。来源：ops-site 当前 6 种协议及 11 个 RPA 适配器。
 
-本技能继承 ops-site 6 种协议及 11 个 RPA 适配器，不新增 MCP 或自建 Agent。宿主负责提供模型、浏览器及可信执行工具。第一阶段不改变生产轮询、数据库、告警及登录态。
+## 运行方式
 
-## Octop 安装
-1. 在专用 Octop 用户/专家的 Skill 管理界面导入本目录（若版本支持 ZIP 导入，ZIP 根目录为 upstream-balance-collector/，包含 SKILL.md 和其余文件；或按部署版本的 workspace skill 安装方式放置）。启用官方 octop-browser Skill/工具；不要共享运营账号和通用专家的 profile。
-2. 设置受信任的站点 ID、账户引用、独立 profile、允许 origin、币种和预算；人工在该 profile 完成登录。不得把密码或 Token 写进技能。
-3. 将确定性采集候选执行器部署在可信独立进程，由运维/未来调度器使用。它复用原有 Go provider 和 RPA adapter；**不是直接供模型调用的 shell 工具**。只在网络与浏览器权限隔离后接入专家。未配置该入口时，专家使用宿主只读浏览器，协议查询返回 tool_unavailable。禁止将有凭据的进程环境或文件系统挂载给 AI。
-4. 先提交 schemas/request.schema.json 约定的任务，检查 JSON 与证据；首批只做对照测试，不写入生产余额。Octop 实际版本、安装 UI、权限工具、证据引用与调用网关需要部署方验证。
+**已知站点由调度器直接调用 scripts/query.py，不启动 LLM。** 只有返回 failed、候选数据待复核或异常时，才按业务策略启动 Octop 专家；认证/验证码交人工。已有 Go 候选入口继续作为旧链路的兼容参考，本阶段不接入生产调度、数据库及告警。
 
-## 确定性执行入口（可选）
-在仓库 ops-site/ 执行：
+- scripts/protocols.py：标准库 HTTP 执行器，包含 6 个成熟协议的独立解析分支；根据原 Go 实现迁移并修正缺失值、币种、口径歧义，目标环境不需要 Go 编译器。
+- scripts/browser/*.js：从 Go 注册表原样生成的 11 个浏览器脚本，manifest.json 管理刷新策略；不手工维护两份 JS。
+- scripts/browser_query.py：调用已安装的 octop-browser CLI 的固定脚本执行入口，复用独立 profile；不自研 MCP，不启动另一套 RPA 服务。初版要求人工预先打开准确余额页；非目标 origin/页面停止，禁止任意脚本。
+- scripts/validate_result.py：离线语义预检；外部业务程序仍需验证证据来源、账户绑定与历史异常。
+
+## 独立部署及快速查询
+
+Python 3.11+；协议查询只用标准库，浏览器查询另外需要宿主已安装并验证兼容的 octop-browser CLI。解压 Skill ZIP 后可列出已支持的站点：
+
 ```sh
-go build -o balance-skill-query ./cmd/balance-skill-query
-go test ./internal/feature/datasource -run '^TestSkill'
-go test ./cmd/balance-skill-query
+python3 scripts/query.py --list
 ```
-输入为受信任的 operator config（stdin），协议密钥由执行进程环境 BALANCE_SKILL_TOKEN 注入，不能由模型传入。配置字段详见 cmd/balance-skill-query/main.go；仅输出脱敏候选 JSON。RPA 不使用该密钥，复用指定 CDP 及已知 adapter。所有候选都需独立确认；不把旧适配器的成功当成财务级验证。旧查询仍有缺失值、窗口、账户身份等限制，见 providers.md。
 
-## 样例（非真实账户）
+可信调度器把 operator config 经 stdin 交给执行器。密钥仅由独立可信进程的 BALANCE_SKILL_TOKEN 环境变量注入，不进入模型、配置 JSON、命令行或日志。执行器及其工作目录、凭据、网络权限不能直接暴露给通用专家的 Bash；管理员必须先设置站点、账号、只读权限、独立 profile 和出口限制。
+
+示例 operator config（非真实站点）：
+
 ```json
-{"version":"1","mode":"query","target_id":"test-station","account_ref":"operator-account-1","site_type":"rpa","adapter":"deepseek","base_url":"https://example.com/usage","allowed_origins":["https://example.com"],"profile":"test-station-1","expected_currency":"CNY","fields":["balance","today","month"],"timeout_seconds":120}
+{"target_id":"test-station","account_ref":"test-account","site_type":"sub2api","base_url":"https://example.com","allowed_origins":["https://example.com"],"expected_currency":"USD","account_binding_verified":false,"timeout_seconds":30}
 ```
 
-## 验收
-- schemas 与 examples 中的契约；tests/check_contract.py 为离线覆盖、样例及安全约束检查（Python 3 标准库）。 
-- Go 候选执行器的离线测试，以及既有 provider/RPA 回归测试。
-- 真实环境必须独立验证登录态复用、账户隔离、不同币种和周期、失效/验证码、错误页面提示注入、网络出口控制及证据真实性。无真实环境验证不得自动入库或启用新配方。
+```sh
+# 由可信 Secret 管理器向执行进程注入 BALANCE_SKILL_TOKEN。
+# evidence 目录须预先创建，限制访问权限。
+python3 scripts/query.py --evidence-dir /path/to/private/evidence < operator-config.json
+```
 
-官方能力参考：[Octop API](https://github.com/TencentCloud/Octop/blob/main/docs/api.md)、[Octop Browser Skill](https://github.com/TencentCloud/octop-browser/blob/main/skills/octop-browser/SKILL.md)。
+new-api 另需 user_id；kiro 的币种是 CREDIT；kimi 使用固定官方 API origin。浏览器站点 site_type=rpa、adapter 为 manifest 中的名字、profile 为预先绑定的独立 Octop profile；不能设置协议 Token。base_url 是该 profile 已打开的准确余额页，允许 SPA fragment，不允许查询参数。
+
+退出码：0=success（协议字段明确、可信运营侧已核验绑定且成功保存脱敏证据）；3=candidate（待核验，不能自动入库）；4=failed/human_required（JSON 内区分错误）；2=配置/执行错误。不要用退出码代替业务字段检查。HTTP 超时与浏览器执行预算已设，调用方还必须设置总任务硬超时。HTTP 禁止重定向；浏览器跨域网络访问仍需宿主出口规则。旧 RPA 脚本仅返回候选金额，其他消费观察值以 receipt 证据保留，未核实的窗口不写入消费字段。当前并非所有 RPA 都可无 AI 确认；后续需对每站补齐原始证据及账户绑定后逐站启用自动通过。
+
+## Octop 专家安装
+
+在专用 Octop 用户/专家的技能管理界面导入本 ZIP（实际安装入口以部署版本为准），启用官方 octop-browser 工具。专家接收 schema 定义的业务请求及可信执行器脱敏输出；已知站点的正常轮询由调度方直接调用脚本，无需先启动专家。AI 不接触 operator config、Token、受信任脚本修改权或通用任意 JS。登录过期等转人工。实际 Octop 实例的工具权限、profile 访问及专家网关调用需要现场验证。
+
+## 源码同步、测试及打包
+
+以下命令在仓库 ops-site/ 下执行。修改 Go RPA 注册表后重新生成 JS；打包前检查生成产物必须完全一致：
+
+```sh
+S=skills/upstream-balance-collector
+python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa_adapter.go
+python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa_adapter.go --check
+python3 "$S/tests/check_contract.py"
+python3 "$S/tests/test_script_runner.py"
+python3 "$S/scripts/package_skill.py" --source internal/feature/datasource/rpa_adapter.go --output /tmp/upstream-balance-collector.zip
+```
+
+ZIP 包含 SKILL.md、references、schemas、Python 执行器及全部 JS，不包含账号、配置、日志、缓存、编译产物或测试数据。协议 Python 分支目前与生产 Go 实现并存（部署独立性优先），必须保持协议回归测试及口径同步；后续评估统一共享实现。真实登录态、余额证据、口径与 Octop 兼容性未验收前，禁止切换生产采集。
+
+官方参考：[Octop Browser](https://github.com/TencentCloud/octop-browser)、[官方 Skill](https://github.com/TencentCloud/octop-browser/blob/main/skills/octop-browser/SKILL.md)。
