@@ -1,10 +1,9 @@
 """Portable deterministic protocol collector. No model, third-party SDK or browser."""
 import json
-import math
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 
 PATHS = {"new-api": "/api/user/self", "sub2api": "/v1/usage",
          "kimi": "/v1/users/me/balance", "teamo": "/v1/billing/balance",
@@ -34,10 +33,10 @@ def number(value, limit=10**9, strings=False, integer=False):
         raise CollectError("data_missing")
     try:
         d = Decimal(str(value))
-        if not d.is_finite() or abs(d) > Decimal(limit) or (integer and d != d.to_integral_value()):
+        if not d.is_finite() or d.copy_abs() > Decimal(limit) or (integer and d != d.to_integral_value()):
             raise ValueError()
         return d
-    except (InvalidOperation, ValueError, OverflowError):
+    except (DecimalException, ValueError, OverflowError):
         raise CollectError("unverified") from None
 
 def parse(site, obj, expected):
