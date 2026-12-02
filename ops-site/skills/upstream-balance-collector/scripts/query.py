@@ -73,10 +73,13 @@ def run(c, token="", evidence_dir=None):
         if c["site_type"] == "rpa":
             if token:
                 raise CollectError("forbidden")
-            value = browser_query(c, timeout)
+            value, observations = browser_query(c, timeout)
             result.update(source="legacy_rpa",balance=value)
             result["evidence"].append(dict(kind="receipt",artifact_ref=None,field="balance",amount=value,
                                            currency=None,raw_excerpt=None,account_verified=False))
+            for field, amount in observations.items():
+                result["evidence"].append(dict(kind="receipt",artifact_ref=None,field=field,amount=amount,
+                                               currency=None,raw_excerpt="legacy field; window unverified",account_verified=False))
         else:
             value, currency, kind, excerpt = protocol_query(c,token,timeout)
             result.update(source="approved_protocol",balance=value,currency=currency,balance_kind=kind)
@@ -84,7 +87,7 @@ def run(c, token="", evidence_dir=None):
             # Account binding is an operator attestation, never a model-provided flag.
             proof = dict(kind="api",artifact_ref=None,field="balance",amount=value,currency=currency,
                          raw_excerpt=excerpt,account_verified=verified)
-            if verified and evidence_dir:
+            if verified and evidence_dir and kind != "unknown":
                 document = dict(target_id=c["target_id"],account_ref=c["account_ref"],site_type=c["site_type"],
                                 collected_at=dt.datetime.now(dt.timezone.utc).isoformat(),evidence=proof)
                 proof["artifact_ref"] = receipt(evidence_dir,document)
@@ -111,7 +114,7 @@ def main():
         result = run(c, os.environ.get("BALANCE_SKILL_TOKEN",""), args.evidence_dir)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
         return 0 if result["status"] == "success" else 3 if result["status"] == "candidate" else 4
-    except (CollectError, ValueError, TypeError, KeyError, OSError):
+    except (CollectError, ValueError, TypeError, KeyError, OSError, AttributeError):
         print("collector configuration or execution failed",file=sys.stderr)
         return 2
 
