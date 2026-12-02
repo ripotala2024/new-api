@@ -236,7 +236,7 @@ func(s *Server) commitRuntime(ctx context.Context,req runtimeEdit)error{
  // under Syncer.mu before persisting.
  acquireCtx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
  if e=s.store.acquire(acquireCtx);e!=nil{return errBulkBusy};defer s.store.release()
- if s.selfStore!=nil{if e=s.selfStore.acquire(acquireCtx);e!=nil{return errBulkBusy};defer s.selfStore.release()}
+ if s.selfStore!=nil&&s.selfStore.gate!=s.store.gate{if e=s.selfStore.acquire(acquireCtx);e!=nil{return errBulkBusy};defer s.selfStore.release()}
  s.syncer.mu.Lock();defer s.syncer.mu.Unlock()
  if s.syncer.status.Running||s.store.Current().Bulk!=nil{return errBulkBusy}
  if e=c.persist(c.next(values));e!=nil{return e}

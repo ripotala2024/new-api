@@ -35,6 +35,7 @@ const apiPrefix = "/api/analytics/v1"
 type Options struct {
 	Mode, Root, Listen, RedisURL, RedisNamespace, AdminPassword string
  EnvironmentName string
+ ResourceStrategy resourceStrategy
 	Source                                                      Source
 	InsecureHTTP                                                bool
 	InitialDays, HistoryDays                                    int
@@ -69,6 +70,8 @@ func envIntFrom(get func(string)string,name string, fallback, min, max int) (int
 func ReadOptions()(Options,error){return readOptionsFrom(os.Getenv)}
 func readOptionsFrom(get func(string)string) (Options, error) {
 	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
+ var strategyErr error
+ o.ResourceStrategy,strategyErr=parseResourceStrategy(get(resourceStrategyKey));if strategyErr!=nil{return o,strategyErr}
  o.EnvironmentName=strings.TrimSpace(get("ANALYTICS_ENVIRONMENT_NAME"))
  if len([]rune(o.EnvironmentName))>80||strings.ContainsAny(o.EnvironmentName,"\x00\r\n"){return o,errors.New("invalid ANALYTICS_ENVIRONMENT_NAME")}
 	if o.Root == "" {
@@ -487,7 +490,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "go_memory":goResourceSample(), "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "go_memory":goResourceSample(), "memory_recovery":s.store.recovery.view(), "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords(), "target_id":backupDeleteTargetID(s.opt.Backup)})
@@ -1099,7 +1102,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  }
 	cfg=cfg.WithDefaults()
 	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
- if o.Mode=="mirror"{configureManagedGoMemory(resourceSample())}
+ if o.Mode=="mirror"{configureManagedGoMemory(resourceSample());configureResourceStrategy(o.ResourceStrategy)}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
@@ -1131,7 +1134,10 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
 	s.jobContext = ctx
  s.warmGuard=newWarmResourceGuard(root,time.Now())
- if o.Mode=="mirror"{store.resourceManaged=true;if s.selfStore!=nil{s.selfStore.resourceManaged=true}}
+ if o.Mode=="mirror"{
+  configureResourceStores(store,s.selfStore,newMemoryRecovery(root,o.ResourceStrategy))
+  s.warmGuard.strategy=o.ResourceStrategy
+ }
  s.warmControl.load(root)
 	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
  // Bind before starting any background worker. The guard additionally

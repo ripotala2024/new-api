@@ -48,6 +48,10 @@ type Store struct{
  reservedMemoryMB int
  reservedSpillMB int
  resourceManaged bool // immutable after managed service startup
+ recovery *memoryRecovery
+ resourceLane string
+ readCancel context.CancelCauseFunc // protected by engineMu
+ jobMemory memoryObservation
 	mu sync.RWMutex
 	active Manifest
 	versions map[string]Manifest
@@ -99,6 +103,7 @@ func(s *Store) Version(id string)(Manifest,error){
 }
 func(s *Store) acquire(ctx context.Context)error{
 	s.waiting.Add(1);defer s.waiting.Add(-1)
+ if s.stableResources(){s.recovery.waiters.Add(1);defer s.recovery.waiters.Add(-1)}
 	if e:=ctx.Err();e!=nil{return e}
 	select{
 	case s.gate<-struct{}{}:
@@ -115,12 +120,12 @@ func(s *Store) acquireCountSlice(ctx context.Context)error{
  ticker:=time.NewTicker(10*time.Millisecond);defer ticker.Stop()
  for{
   if e:=ctx.Err();e!=nil{return e}
-  if s.waiting.Load()==0{
+  if s.waiterCount()==0{
    select{
    case s.gate<-struct{}{}:
     if e:=ctx.Err();e!=nil{s.release();return e}
     // A foreground admission may have raced the nonblocking send.
-    if s.waiting.Load()==0{return nil}
+    if s.waiterCount()==0{return nil}
     s.release()
    default:
    }
@@ -147,10 +152,27 @@ func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
 	for _,q:=range []string{fmt.Sprintf("SET threads=%d",b.Threads),fmt.Sprintf("SET memory_limit='%dMB'",b.MemoryMB),"SET preserve_insertion_order=false","SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
 		if _,err=db.ExecContext(ctx,q);err!=nil{db.Close();return nil,err}
 	}
+ if s.recovery!=nil&&s.recovery.strategy!=strategyPerformance{
+  applied:=map[string]bool{}
+  for _,setting:=range []struct{key,value string}{
+   {"allocator_background_threads","true"},
+   {"allocator_flush_threshold","'32MiB'"},
+   {"allocator_bulk_deallocation_flush_threshold","'64MiB'"},
+  }{
+   _,e:=db.ExecContext(ctx,"SET "+setting.key+"="+setting.value)
+   if ctx.Err()!=nil{db.Close();return nil,ctx.Err()}
+   applied[setting.key]=e==nil
+  }
+  s.engineMu.Lock();s.engine.AllocatorOptions=applied;s.engineMu.Unlock()
+ }
 	return db,nil
 }
 func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)error{
  return s.readWithAdmission(ctx,s.acquire,0,func(_ context.Context,db *sql.DB)error{return fn(db)})
+}
+// ReadContext makes pressure cancellation visible to the SQL caller.
+func(s *Store) ReadContext(ctx context.Context,fn func(context.Context,*sql.DB)error)error{
+ return s.readWithAdmission(ctx,s.acquire,0,fn)
 }
 const logCountSliceTimeout=8*time.Second
 func(s *Store) readCountSlice(ctx context.Context,fn func(context.Context,*sql.DB)error)error{
@@ -164,17 +186,35 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
   ctx,cancel=context.WithTimeout(ctx,slice);defer cancel()
   // Preserve a recognizable timeout even if the DuckDB driver reports
   // interruption instead of wrapping context.DeadlineExceeded.
-  defer func(){if err!=nil&&ctx.Err()!=nil{err=ctx.Err()}}()
+  defer func(){if err!=nil&&ctx.Err()!=nil{err=context.Cause(ctx)}}()
  }
  reportQueryPhase(ctx,"engine",0,0)
  b:=s.Budget()
- if s.resourceManaged{b,err=managedReadBudget(b,resourceSample());if err!=nil{return err}}
+ if s.resourceManaged{
+  var sample ResourceSample
+  sample,err=s.awaitResourceAdmission(ctx);if err!=nil{return err}
+  strategy:=strategyBalanced;if s.recovery!=nil{strategy=s.recovery.strategy}
+  b,err=strategyReadBudget(strategy,b,sample);if err!=nil{return err}
+ }
  start:=s.startEngineJob("read")
  s.setActiveBudget(b)
+ var cancelRead context.CancelCauseFunc
+ if s.stableResources(){
+  ctx,cancelRead=context.WithCancelCause(ctx)
+  s.engineMu.Lock();s.readCancel=cancelRead;s.engineMu.Unlock()
+ }
  var db *sql.DB
- defer func(){s.finishEngineJob(ctx,db,start,err)}()
- db,err=s.dbBudget(ctx,b);if err!=nil{return err}
- return fn(ctx,db)
+ defer func(){
+  s.engineMu.Lock();s.readCancel=nil;s.engineMu.Unlock()
+  s.finishEngineJob(ctx,db,start,err)
+  if cancelRead!=nil{cancelRead(nil)}
+ }()
+ db,err=s.dbBudget(ctx,b);if err!=nil{
+  if context.Cause(ctx)==errResourcePressure{return errResourcePressure};return err
+ }
+ err=fn(ctx,db)
+ if context.Cause(ctx)==errResourcePressure{return errResourcePressure}
+ return err
 }
 func pathKindDay(path string)(string,string,bool){
 	parts:=strings.Split(filepath.ToSlash(path),"/")
@@ -235,16 +275,23 @@ func dropIncoming(ctx context.Context,db *sql.DB)error{
 }
 type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming}
 func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
-	opt:=applyOptions{Budget:s.Budget()};if len(options)>0{opt=options[0]}
  gateStarted:=time.Now()
-	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
- recordBulkDuration(opt.Timing,"gate",gateStarted)
+ if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
+ if len(options)>0{recordBulkDuration(options[0].Timing,"gate",gateStarted)}
+ return s.applyWithCoverageHeld(ctx,batches,progress,asOf,pacer,coverageStart,options...)
+}
+// Ordinary stable-mode sync owns the same gate across source buffering and
+// publication; other callers acquire it through applyWithCoverage.
+func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
+ opt:=applyOptions{Budget:s.Budget()};if len(options)>0{opt=options[0]}
  if s.resourceManaged{
-  sample:=resourceSample()
-  if memoryPressureLevel(sample)>=4{return s.Current(),warmResourceError("RESOURCE_MEMORY_PRESSURE")}
-  // Routine sync uses the adaptive read/write budget. Explicit bulk/repair
-  // options retain their validated budget and fail safely at the gate.
-  if len(options)==0{opt.Budget,err=managedReadBudget(opt.Budget,sample);if err!=nil{return s.Current(),err}}
+  sample,e:=s.awaitResourceAdmission(ctx);if e!=nil{return s.Current(),e}
+  if memoryPressureLevel(sample)>=4{return s.Current(),errResourcePressure}
+  strategy:=strategyBalanced;if s.recovery!=nil{strategy=s.recovery.strategy}
+  // Explicit maintenance requests retain their validated budgets but obey
+  // the same pressure admission; ordinary sync takes the smaller cap.
+  if len(options)==0{opt.Budget,err=strategyReadBudget(strategy,opt.Budget,sample);if err!=nil{return s.Current(),err}}
+  if s.stableResources(){opt.Budget.Threads=1}
  }
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)

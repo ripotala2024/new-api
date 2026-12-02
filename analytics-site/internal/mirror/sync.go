@@ -196,9 +196,17 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
 	batches:=map[string][]Row{};cutoff:=now().Unix()-2;asOf:=cutoff;total:=0
  level:=0
- if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,warmResourceError("RESOURCE_MEMORY_PRESSURE")}}
-	batchSize:=adaptiveSyncBatch(catchupBatch(old.DataAsOf,cutoff),level)
-	for _,kind:=range kinds{
+ if s.Store.stableResources(){
+  if err=s.Store.acquire(ctx);err!=nil{return old,err};defer s.Store.release()
+  sample,e:=s.Store.awaitResourceAdmission(ctx);if e!=nil{return old,e};level=memoryPressureLevel(sample)
+ }else if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,errResourcePressure}}
+ batchSize:=adaptiveSyncBatch(catchupBatch(old.DataAsOf,cutoff),level)
+ if s.Store.stableResources(){batchSize=min(batchSize,1000)}
+ // Do not collect further pages while existing anonymous memory is already
+ // high; the uncommitted batch/cursor is discarded and retried next round.
+ checkPressure:=func()error{if s.Store.stableResources()&&memoryPressureLevel(resourceSample())>=2{return errResourcePressure};return ctx.Err()}
+ for _,kind:=range kinds{
+  if e:=checkPressure();e!=nil{return old,e}
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
 		page,e:=source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
@@ -221,7 +229,8 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
 			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
-			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,adaptiveSyncBatch(repairBatch,level));if e!=nil{return old,e}
+			if e:=checkPressure();e!=nil{return old,e}
+   repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,adaptiveSyncBatch(repairBatch,level));if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
   }
@@ -233,7 +242,8 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 				p.History=Cursor{Stamp:start*spec.Scale};p.HistoryEnd=(cutoff-int64(cfg.CorrectionSeconds))*spec.Scale
 			}
 			if p.HistoryEnd>p.History.Stamp{
-				h,e:=source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
+				if e:=checkPressure();e!=nil{return old,e}
+    h,e:=source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
 				batches[kind]=append(batches[kind],h.Rows...);total+=len(h.Rows);p.History=h.Next
 				if h.Exhausted{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
 			}else{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
@@ -241,7 +251,9 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 		progress[kind]=p;if p.AsOf<asOf{asOf=p.AsOf}
 	}
 	pacer,e:=limits.New(int64(cfg.IOBytesPerSecond),int64(cfg.IOOpsPerSecond));if e!=nil{return old,e}
-	m,e=s.Store.Apply(ctx,batches,progress,asOf,pacer);if e!=nil{return old,e}
+ if e:=checkPressure();e!=nil{return old,e}
+ if s.Store.stableResources(){m,e=s.Store.applyWithCoverageHeld(ctx,batches,progress,asOf,pacer,nil)}else{m,e=s.Store.Apply(ctx,batches,progress,asOf,pacer)}
+ if e!=nil{return old,e}
 	s.mu.Lock();s.status.Rows=total;s.mu.Unlock();return m,nil
 }
 

@@ -53,6 +53,7 @@ func effectiveSpillWithReserve(root string,requested,peerMB int)(int,error){
 }
 func(s *Store) maintenanceBudget()EngineBudget{
  b:=s.Budget()
+ if s.stableResources(){b.MemoryMB=min(b.MemoryMB,256);b.Threads=1}
  // Disk-backed computation is the default maintenance tradeoff. The actual
  // per-connection cap is clamped by free space; normal settings are unchanged.
  if b.SpillMB<8192{b.SpillMB=8192}

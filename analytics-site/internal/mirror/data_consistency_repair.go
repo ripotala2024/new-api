@@ -47,6 +47,7 @@ func(s *Store) repairConsistencyDays(ctx context.Context,expected string,source 
  if prior.ID!=expected||prior.Bulk!=nil{return prior,errConsistencyChanged}
  for _,d:=range targets{dt,_:=time.ParseInLocation(time.DateOnly,d.Date,tz);if dt.Unix()<prior.CoverageStart||dt.Unix()+86400>prior.DataAsOf{return prior,errConsistencyChanged}}
  if e:=inventoryForBootstrap(ctx,source);e!=nil{return prior,e}
+ if s.stableResources(){if _,e:=s.awaitResourceAdmission(ctx);e!=nil{return prior,e}}
  start:=s.startEngineJob("write");budget:=s.maintenanceBudget();s.setActiveBudget(budget)
  var db *sql.DB
  defer func(){s.finishEngineJob(ctx,db,start,err)}()

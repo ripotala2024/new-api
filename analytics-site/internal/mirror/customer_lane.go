@@ -31,5 +31,7 @@ func customerMaintenance(st SyncStatus)bool{
 }
 func(s *Server) customerLaneStatus(m Manifest)map[string]any{
  if s.selfStore==nil{return map[string]any{"enabled":false}}
- return map[string]any{"enabled":true,"budget":s.selfStore.Budget(),"engine":s.selfStore.EngineStatus(m),"pending":s.selfJobs.Pending(),"admin_effective_budget":s.store.Budget(),"isolation":"independent read-only DuckDB lane; shared CPU and physical IO"}
+ isolation:="independent read-only DuckDB lane; shared CPU and physical IO"
+ if s.selfStore.gate==s.store.gate{isolation="independent read-only lane; shared single heavy engine slot"}
+ return map[string]any{"enabled":true,"budget":s.selfStore.Budget(),"engine":s.selfStore.EngineStatus(m),"pending":s.selfJobs.Pending(),"admin_effective_budget":s.store.Budget(),"isolation":isolation}
 }

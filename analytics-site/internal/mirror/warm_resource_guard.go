@@ -51,6 +51,7 @@ type warmResourceGuard struct{
  current warmGuardRecord
  previous *warmGuardRecord
  recoverySamples int
+ strategy resourceStrategy
  targetCooldowns map[string]int64
 }
 func newWarmResourceGuard(root string,now time.Time)*warmResourceGuard{
@@ -118,7 +119,7 @@ func(g *warmResourceGuard) targetCooling(now time.Time,target string)bool{
 func(g *warmResourceGuard) historicalAllowed()bool{
  if g==nil{return true}
  g.mu.Lock();defer g.mu.Unlock()
- return g.current.State=="normal"||g.current.State=="unknown"
+ return g.current.State=="normal"||(g.strategy!=strategyStable&&g.current.State=="unknown")
 }
 func(g *warmResourceGuard)view()any{
  if g==nil{return nil}
@@ -153,16 +154,19 @@ func(g *warmResourceGuard)observe(now time.Time,r ResourceSample,activity string
  switch{
  case memoryEventIncreased(g.current.Sample,r,"oom")||memoryEventIncreased(g.current.Sample,r,"oom_kill"):state,reason="critical","memory_event"
  case level>=3||level>=2&&memoryEventIncreased(g.current.Sample,r,"max"):state,reason="critical","memory"
+ case g.strategy==strategyStable&&level>=1:state,reason="blocked","memory"
  case level>=2:state,reason="blocked","memory"
  case above(ioFull,20):state,reason="blocked","io"
- case level>=1||above(cpu,50)||above(ioFull,5):state,reason="tight","resource_pressure"
+ case level>=1||g.strategy==strategyStable&&above(ratio,.50)||above(cpu,50)||above(ioFull,5):state,reason="tight","resource_pressure"
  }
  if (oldState=="blocked"||oldState=="critical")&&state!="critical"&&state!="blocked"{
   // Hysteresis: five two-second healthy samples; no immediate re-entry
   // into the failing target after canceling an expensive warm.
-  healthy:=state=="normal"&&(ratio==nil||*ratio<.60)
+  threshold,samples:=.60,5
+  if g.strategy==strategyStable{threshold,samples=.50,10}
+  healthy:=state=="normal"&&(ratio==nil||*ratio<threshold)
   if healthy{g.recoverySamples++}else{g.recoverySamples=0}
-  if g.recoverySamples<5{state,reason=oldState,oldReason}else{g.recoverySamples=0}
+  if g.recoverySamples<samples{state,reason=oldState,oldReason}else{g.recoverySamples=0}
  }else{g.recoverySamples=0}
  g.current.State,g.current.Reason,g.current.Activity=state,reason,activity
  g.current.Sample,g.current.UpdatedAt=r,now.Unix()
@@ -196,7 +200,8 @@ func(g *warmResourceGuard)begin(now time.Time,target string)(func(bool,time.Time
  },nil
 }
 func(s *Server)runWarmGuard(ctx context.Context){
- ticker:=time.NewTicker(2*time.Second);defer ticker.Stop()
+ interval:=2*time.Second;if s.store.stableResources(){interval=time.Second}
+ ticker:=time.NewTicker(interval);defer ticker.Stop()
  for{
   s.syncer.mu.Lock();running,bulk:=s.syncer.status.Running,s.syncer.status.Bulk;s.syncer.mu.Unlock()
   s.store.engineMu.Lock();engine:=s.store.engine.ActiveJob;s.store.engineMu.Unlock()
@@ -206,7 +211,13 @@ func(s *Server)runWarmGuard(ctx context.Context){
     s.selfStore.engineMu.Lock();customer:=s.selfStore.engine.ActiveJob;s.selfStore.engineMu.Unlock()
     if customer!=""{activity+=" + customer/"+customer}
    }
-   if s.warmGuard.observe(time.Now(),resourceSample(),activity){s.jobs.stopWarm()}
+   sample:=resourceSample()
+   if s.warmGuard.observe(time.Now(),sample,activity){s.jobs.stopWarm()}
+   if s.store.stableResources()&&memoryPressureLevel(sample)>=3{
+    s.store.cancelReadForPressure()
+    if s.selfStore!=nil{s.selfStore.cancelReadForPressure()}
+   }
+   s.store.tryIdleRecovery(sample)
   select{case <-ctx.Done():return;case <-ticker.C:}
  }
 }

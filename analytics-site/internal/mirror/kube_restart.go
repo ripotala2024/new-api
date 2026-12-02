@@ -66,7 +66,7 @@ func(s *Server) kubeRestart(w http.ResponseWriter,r *http.Request){
  ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
  if e=s.store.acquire(ctx);e!=nil{fail(w,409,"K3S_RESTART_BUSY");return}
  defer s.store.release()
- if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{fail(w,409,"K3S_RESTART_BUSY");return};defer s.selfStore.release()}
+ if s.selfStore!=nil&&s.selfStore.gate!=s.store.gate{if e=s.selfStore.acquire(ctx);e!=nil{fail(w,409,"K3S_RESTART_BUSY");return};defer s.selfStore.release()}
  // Keep the readiness and HTTP fence on success; the StatefulSet controller
  // creates a new Pod with the updated env. No force, no grace override.
  s.kubeRestarting.Store(true)
