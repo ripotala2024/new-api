@@ -83,8 +83,8 @@ func reserveReconciliationCache(delta int, billingSource string, userID int, tok
 	}
 	if delta < 0 {
 		// A refund increases the wallet. When an existing live cache entry is
-		// available, use it to decide the MaxWalletQuota bound; a cold cache
-		// falls back to the durable DB predicate below.
+		// available, reject an immediately impossible refund; the durable DB
+		// predicate below remains the final MaxWalletQuota guard.
 		if billingSource == "" || billingSource == "wallet" {
 			if cached, err := cacheGetUserBase(userID); err == nil {
 				if int64(cached.Quota)-int64(delta) > int64(common.MaxWalletQuota) {
