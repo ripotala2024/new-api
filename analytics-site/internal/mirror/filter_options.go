@@ -51,12 +51,16 @@ func escapeFilterOptionLike(value string)string{
 // pgFilterOptions reads small dimension tables directly from the read-only source.
 // It deliberately does not constrain by the analytics time window: the selected
 // ID/name is still applied to the pinned DuckDB snapshot by the main query.
-func(s Source) pgFilterOptions(ctx context.Context,field,term string)(out filterOptionsResult,err error){
+func(s Source) pgFilterOptions(ctx context.Context,category,field,term string)(out filterOptionsResult,err error){
  out=filterOptionsResult{Items:[]string{},Complete:true}
  term=strings.TrimSpace(term)
- if !filterOptionField(field)||len(term)>256{return out,errors.New("invalid filter suggestion")}
+ if !filterOptionField(field)||!filterOptionCategory(category,field)||len(term)>256{return out,errors.New("invalid filter suggestion")}
+ term=strings.TrimSpace(term)
+ highCard:=field=="mj_id"||field=="task_id"
+ if highCard && len([]rune(term))<2{return out,nil}
  pattern:="%"+escapeFilterOptionLike(term)+"%"
- idPattern:=pattern
+ if highCard{pattern=escapeFilterOptionLike(term)+"%"}
+ idPattern:="%"+escapeFilterOptionLike(term)+"%"
  choice:=field=="user_id"||field=="token_id"||field=="channel_id"
  var query string
  var args []any
@@ -77,7 +81,7 @@ func(s Source) pgFilterOptions(ctx context.Context,field,term string)(out filter
   query=`SELECT DISTINCT model_name FROM public.models WHERE coalesce(model_name,'')<>'' AND model_name ILIKE $1 ESCAPE '!' ORDER BY model_name LIMIT 31`
   args=[]any{pattern}
  case "group_name":
-  query=`SELECT value FROM (SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.users UNION SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.tokens UNION SELECT trim(unnest(string_to_array(coalesce("group",''),','))) AS value FROM public.channels) groups WHERE value<>'' AND value ILIKE $1 ESCAPE '!' ORDER BY value LIMIT 31`
+  query=`SELECT value FROM (SELECT trim(coalesce("group",'')) AS value FROM public.users UNION SELECT trim(coalesce("group",'')) AS value FROM public.tokens UNION SELECT trim(coalesce("group",'')) AS value FROM public.channels UNION SELECT trim(a.group) AS value FROM public.abilities a UNION SELECT trim(jsonb_array_elements_text(CASE WHEN t.groups ~ '^\\s*\\[' THEN t.groups::jsonb ELSE '[]'::jsonb END)) AS value FROM public.tokens t) groups WHERE value<>'' AND value ILIKE $1 ESCAPE '!' ORDER BY value LIMIT 31`
   args=[]any{pattern}
  default:
   tables:=map[string]string{"login_method":"login_logs","mj_id":"midjourneys","task_id":"tasks","platform":"tasks","status":"tasks","action":"tasks"}
@@ -161,11 +165,11 @@ func(s *Server) filterSuggestions(w http.ResponseWriter,r *http.Request){
  if s.opt.Mode=="mirror"&&s.opt.Source.DSN!=""{
   identity,ie:=s.opt.Source.Identity()
   if ie==nil{
-   load:=func(ctx context.Context)(filterOptionsResult,error){return s.opt.Source.pgFilterOptions(ctx,field,term)}
+   load:=func(ctx context.Context)(filterOptionsResult,error){return s.opt.Source.pgFilterOptions(ctx,category,field,term)}
    var result filterOptionsResult
    var pe error
    ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
-   if s.cache!=nil{result,pe=s.cache.FilterOptions(ctx,identity,field,term,load)}else{result,pe=load(ctx)}
+   if s.cache!=nil{result,pe=s.cache.FilterOptions(ctx,identity,category,field,term,load)}else{result,pe=load(ctx)}
    if pe==nil{result.SnapshotID=m.ID;writeJSON(w,200,result);return}
   }
  }
