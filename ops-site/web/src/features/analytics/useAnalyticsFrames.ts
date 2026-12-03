@@ -40,8 +40,10 @@ export function activateFrame(pool:Pool,scope:string,page:FramePage,title:string
  }
  const id=current.id
  entries=entries.filter(f=>f.id===id||isReusable(f,now))
- entries.sort((a,b)=>b.lastUsed-a.lastUsed)
- return {activeID:id,entries:[current,...entries.filter(f=>f.id!==id).slice(0,maxFrames-1)]}
+ // Select LRU victims on a copy, but preserve DOM insertion order. Moving
+ // an existing iframe node in the document can reload its browsing context.
+ const keep=new Set([id,...entries.filter(f=>f.id!==id).sort((a,b)=>b.lastUsed-a.lastUsed).slice(0,maxFrames-1).map(f=>f.id)])
+ return {activeID:id,entries:entries.filter(f=>keep.has(f.id))}
 }
 
 export function useAnalyticsFrames({scope,page,title,active,refreshToken,permitted}:{
@@ -59,14 +61,13 @@ export function useAnalyticsFrames({scope,page,title,active,refreshToken,permitt
  const enabled=active&&visible&&!!scope&&permitted(page)
  const activeFrame=enabled?pool.entries.find(f=>f.id===pool.activeID&&f.scope===scope):undefined
  const allowedRef=useRef(permitted);allowedRef.current=permitted
- const liveRef=useRef({enabled,scope,activeID:activeFrame?.id});liveRef.current={enabled,scope,activeID:activeFrame?.id}
 
  function send(frame:CachedFrame,active:boolean){
   if(frame.state!=='ready')return
   frames.current.get(frame.id)?.contentWindow?.postMessage({type:'analytics-embed-control',version:1,channel:frame.id,active,refresh:frame.refresh},frame.descriptor.origin)
  }
  function bind(id:string,el:HTMLIFrameElement|null){if(el)frames.current.set(id,el);else frames.current.delete(id)}
- function loaded(id:string){setPool(p=>({...p,entries:p.entries.map(f=>f.id===id?{...f,loadedAt:Date.now()}:f)}))}
+ function loaded(id:string){setPool(p=>({...p,entries:p.entries.map(f=>f.id===id?{...f,loadedAt:Date.now(),state:f.state==='ready'&&f.loadedAt?'expired':f.state}:f)}))}
  function reissue(){forceNext.current=true;setRevisionTick(v=>v+1)}
  useEffect(()=>{
   const onVisibility=()=>setVisible(document.visibilityState!=='hidden')
