@@ -2,6 +2,7 @@ import React,{useContext} from 'react'
 import {CurrencyContext,quotaCny} from './currency'
 import {compactTokens,exactNumber,numeric,percentage} from './rank-format.mjs'
 import './rank-table.css'
+import {useNarrowLayout} from './useNarrowLayout'
 
 type RankRow=Record<string,any>
 type Props={
@@ -31,6 +32,7 @@ function MetricLine({label,children}:{label:string;children:React.ReactNode}){
 
 export default function RankTable({rows,dimension,offset=0,onCopy,onDrilldown,empty}:Props){
  const currency=useContext(CurrencyContext)
+ const narrow=useNarrowLayout()
  const label=dimensionLabel[dimension]||'排行对象'
  if(!rows.length)return <>{empty??null}</>
  function field(row:RankRow,key:string,label:string,value:string,tone:Tone='normal',original=raw(row[key]),tooltip?:string){
@@ -62,6 +64,41 @@ export default function RankTable({rows,dimension,offset=0,onCopy,onDrilldown,em
    default:return <span className="rt-missing">—</span>
   }
  }
+ if(narrow)return <div className="rt-mobile" data-testid="rank-mobile-list" data-dimension={dimension} aria-label={label+'排行'}>
+  <p className="rt-mobile-hint">按消耗金额降序 · 点击数值复制 · 展开查看全部指标</p>
+  {rows.map((row,index)=>{
+   const position=offset+index+1,rate=percentage(row.error_rate),latency=numeric(row.avg_use_time)
+   const errorRate=()=>field(row,'error_rate','错误率',rate,plainTone(row.error_rate,'bad'),raw(row.error_rate),'错误率：'+rate+'（原始比率 '+raw(row.error_rate)+'，点击复制）')
+   return <article className="rt-mobile-row" data-testid="rank-mobile-row" key={position}>
+    <div className="rt-identity-layout"><span className={'rt-position'+(position<=3?' rt-top-'+position:'')} data-testid="rank-position">{position}</span><div className="rt-identity-content">{identity(row)}</div></div>
+    <div className="rt-mobile-cost"><MetricLine label="消耗">{money(row,'quota','消耗金额','amount')}</MetricLine><MetricLine label="原价">{money(row,'original_quota','原价金额','muted')}</MetricLine></div>
+    <div className="rt-mobile-metrics">
+     <div><span>请求</span>{count(row,'request_count','请求数')}</div>
+     <div><span>失败</span>{count(row,'error_count','失败请求',plainTone(row.error_count,'bad'))}</div>
+     <div><span>错误率</span>{errorRate()}</div>
+    </div>
+    <div className="rt-mobile-usage">
+     <MetricLine label="输入">{token(row,'prompt_tokens','输入 Token','input')}</MetricLine>
+     <MetricLine label="输出">{token(row,'completion_tokens','输出 Token','output')}</MetricLine>
+    </div>
+    <details className="rt-mobile-more">
+     <summary>更多指标</summary>
+     <div className="rt-mobile-detail-grid">
+      <MetricLine label="缓存命中">{token(row,'cache_tokens','缓存命中 Token','cache')}</MetricLine>
+      <MetricLine label="缓存创建">{token(row,'cache_creation_tokens','缓存创建 Token','create')}</MetricLine>
+      <MetricLine label="命中率">{row.cache_hit_rate==null?<span className="rt-missing">—</span>:field(row,'cache_hit_rate','综合缓存命中率',percentage(row.cache_hit_rate),'cache')}</MetricLine>
+      {row.openai_cache_hit_rate!=null&&<MetricLine label="OpenAI">{field(row,'openai_cache_hit_rate','OpenAI 缓存命中率',percentage(row.openai_cache_hit_rate),'cache')}</MetricLine>}
+      {row.anthropic_cache_hit_rate!=null&&<MetricLine label="Claude">{field(row,'anthropic_cache_hit_rate','Claude 缓存命中率',percentage(row.anthropic_cache_hit_rate),'cache')}</MetricLine>}
+      <MetricLine label="平均用时">{field(row,'avg_use_time','平均用时',latency===undefined?'—':exactNumber(latency)+' s','timing')}</MetricLine>
+      <MetricLine label="重试成功">{count(row,'retry_success_count','重试成功次数',plainTone(row.retry_success_count,'good'))}</MetricLine>
+      <MetricLine label="重试失败">{count(row,'retry_failed_count','重试失败次数',plainTone(row.retry_failed_count,'bad'))}</MetricLine>
+      <MetricLine label="直接错误">{count(row,'direct_error_count','直接错误次数',plainTone(row.direct_error_count,'bad'))}</MetricLine>
+     </div>
+    </details>
+    {onDrilldown&&<button type="button" className="rt-drill rt-mobile-drill" disabled={dimension==='token'?!positive(row.token_id):dimension==='channel'?!positive(row.channel_id):false} onClick={()=>onDrilldown(row)}>模型明细 <span aria-hidden="true">›</span></button>}
+   </article>
+  })}
+ </div>
  return <>
   <div className="rt-hint"><span>按消耗金额降序</span><span className="rt-hint-separator">·</span><span>Token 使用十进制 K / M / B / T 缩写，悬停查看完整值，点击复制</span></div>
   <div className="rt-scroll scrollbar" data-testid="rank-table-scroll">
