@@ -122,7 +122,7 @@ function updateFilterValue(setFilters:(next:any)=>void,field:string,value:string
   const next={...old,[field]:trimmed}
   if(!nameField)return next
   if(!trimmed){next[field]='';next[nameField]='';return next}
-  if(/^\\d+$/.test(trimmed)){next[nameField]=''}
+  if(/^\d+$/.test(trimmed)){next[nameField]=''}
   else{next[field]='';next[nameField]=trimmed}
   return next
  })
