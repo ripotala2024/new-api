@@ -82,12 +82,84 @@ body {
 .ops-topbar-refresh.is-spinning .ops-refresh-icon { animation: ops-spin .5s linear; }
 @keyframes ops-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 .ops-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 600; }
-.ops-main { margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
+.ops-main { position: relative; margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
+
+/* 页面间原生导航的主内容过渡层。顶栏和底部 tab 留在原位，避免整页白屏。 */
+.ops-route-loading {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(240, 244, 248, .9);
+  pointer-events: none;
+}
+body.ops-route-pending .ops-route-loading { display: flex; }
+.ops-route-loading-card {
+  width: min(100%, 680px);
+  margin-top: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .08);
+}
+.ops-route-loading-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ops-route-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: ops-route-spin .8s linear infinite;
+}
+@keyframes ops-route-spin { to { transform: rotate(360deg); } }
+.ops-route-skeleton {
+  margin-top: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--border-soft) 25%, #e8eef6 37%, var(--border-soft) 63%);
+  background-size: 400% 100%;
+  animation: ops-route-shimmer 1.25s ease infinite;
+}
+.ops-route-skeleton-title { width: 34%; height: 18px; }
+.ops-route-skeleton-line { width: 68%; height: 12px; margin-top: 10px; }
+.ops-route-skeleton-panel { width: 100%; height: 180px; margin-top: 18px; }
+@keyframes ops-route-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
 
 /* ---- 通用组件 ---- */
 .ops-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .ops-page-title { font-size: 20px; font-weight: 700; color: var(--fg-strong); margin-bottom: 4px; }
-.ops-page-sub { font-size: 13px; color: var(--fg-muted); margin-bottom: 20px; }
+/* 页首说明按内容取宽；作用域覆盖共享 Tailwind 层的通用段落间距。 */
+.ops-main .ops-page-sub {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0 0 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  color: color-mix(in srgb, var(--fg-muted) 70%, var(--fg));
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ops-page-sub > h1 { display: inline; margin-inline-end: 8px; font: inherit; font-weight: 600; color: var(--fg-strong); }
+.ops-page-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-block-end: 8px; }
+.ops-page-lead > .ops-page-sub { margin: 0; }
+.ops-page-lead > :where(button, .ops-page-actions) { margin-inline-start: auto; }
+.ops-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ops-filter-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 20px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 /* ops-filter-compact：控件较多时的紧凑变体，缩小间距/字号/内距，尽量让整排筛选在一行放下。
    win-bar 靠 margin-left:auto 顶到最右，填满右侧空白。窄屏放不下时仍会自然折行。 */
@@ -100,6 +172,15 @@ body {
 .ops-filter-compact .ops-btn-sm { padding: 5px 10px; font-size: 12px; }
 .ops-filter-compact #msg { font-size: 12px; color: var(--fg-muted); }
 .ops-filter-compact .ops-win-bar { gap: 6px; }
+.ops-clearable { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.ops-clearable > input { width: 100%; padding-right: 28px; }
+.ops-clear-input {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 20px; height: 20px; min-height: 0; padding: 0; justify-content: center;
+  border: 0; border-radius: 999px; background: transparent; color: var(--fg-faint);
+  font-size: 14px; line-height: 1; cursor: pointer;
+}
+.ops-clear-input:hover { background: #f1f5f9; color: var(--fg-strong); }
 .ops-field-label { font-size: 13px; color: var(--fg-muted); font-weight: 500; }
 select, .ops-select { padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--fg); background: var(--surface); cursor: pointer; outline: none; font-family: inherit; }
 select:focus, .ops-select:focus { border-color: var(--accent); }
@@ -258,6 +339,61 @@ body.ops-modal-open { overflow: hidden; }
 .ops-readonly-disabled:not(button):not(input):not(select):not(textarea) { pointer-events: none; }
 
 /* ==================================================================
+   SPA 兼容承载
+   旧 Feature 页面在 SPA 外壳的同源 iframe 中运行时不再渲染旧侧栏和顶栏。
+   ================================================================== */
+body.ops-embed { min-height: 100%; }
+body.ops-embed .ops-main {
+  margin-left: 0;
+  margin-top: 0;
+  width: 100%;
+  height: 100vh !important;
+  min-height: 100vh;
+  padding: 24px;
+}
+/* SPA 已经有内容边距，不再在页首说明上方叠一层大留白。 */
+body.ops-embed .ops-main:where(:has(> :is(.ops-page-sub, .ops-page-lead))) {
+  padding-block-start: 8px;
+  padding-inline: clamp(12px, 3.2vw, 24px);
+}
+
+/* 移动端由外层滚动，嵌入正文要按内容自然伸缩，不能依赖 iframe 高度。 */
+body.ops-embed.ops-auto-size {
+  display: flow-root;
+  min-height: 0;
+}
+body.ops-embed.ops-auto-size .ops-main {
+  height: auto !important;
+  min-height: 0 !important;
+}
+body.ops-embed.ops-auto-size .ops-subbar {
+  position: static;
+}
+body.ops-embed.ops-auto-size.ops-has-subbar .ops-main {
+  margin-top: 0 !important;
+}
+/* 撑高 iframe 后，固定弹窗、抽屉和提示仍以屏幕内可见的区域定位。 */
+body.ops-embed.ops-auto-size :is(.ops-modal-overlay, .ops-confirm-overlay, .ops-drawer-overlay,
+  .em-modal-overlay, .lm-modal-overlay, .lm-drawer-overlay, .ub-filter-overlay, .drawer) {
+  top: var(--ops-frame-visible-top, 0px);
+  bottom: auto;
+  height: var(--ops-frame-visible-height, 100vh);
+}
+body.ops-embed.ops-auto-size :is(.ops-modal, .ops-confirm, .em-modal, .lm-modal) {
+  max-height: calc(var(--ops-frame-visible-height, 100vh) * .85);
+}
+body.ops-embed.ops-auto-size .em-modal {
+  overflow-y: auto;
+}
+body.ops-embed.ops-auto-size .ops-toast {
+  top: calc(var(--ops-frame-visible-top, 0px) + 76px);
+}
+body.ops-embed.ops-auto-size[data-ops-page="userbalance"] #filterBar {
+  bottom: calc(100% - var(--ops-frame-visible-top, 0px) - var(--ops-frame-visible-height, 100vh));
+  max-height: calc(var(--ops-frame-visible-height, 100vh) * .82);
+}
+
+/* ==================================================================
    移动端适配（单断点 768px）——以下所有规则仅影响 ≤768px；
    块外仅 .ops-hamburger / .ops-nav-overlay 基础定义（桌面均不可见）。
    spec: docs/superpowers/specs/2026-07-15-ops-site-mobile-shell-design.md
@@ -307,6 +443,9 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
      mockup 真值为顶栏 52 + 分段条 52 = 壳 104px。 */
   .ops-topbar { left: 0; padding: 0 12px; gap: 8px; height: var(--m-topbar-h); }
   .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; margin-top: var(--m-topbar-h); min-height: calc(100vh - var(--m-topbar-h)); }
+  .ops-route-loading { padding: 10px 12px calc(var(--m-tabbar-h) + env(safe-area-inset-bottom) + 14px); }
+  .ops-route-loading-card { margin-top: 0; padding: 16px; border-radius: 12px; }
+  .ops-route-skeleton-panel { height: 150px; }
   .ops-hamburger { display: inline-flex; }
   #ops-clock { display: none; }
 
@@ -349,21 +488,21 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
     margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
   }
   .ops-card-tag { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
-  .ops-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+  .ops-card-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
   .ops-card-more {
-    flex: 1; min-height: var(--m-tap); border-radius: 8px;
+    flex: 0 0 auto; min-height: 32px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--surface);
-    color: var(--fg); font-size: 13px; cursor: pointer;
+    color: var(--fg-muted); font-size: 12px; padding: 0 11px; cursor: pointer;
   }
-  .ops-card-more:active { background: var(--border-soft); }
+  .ops-card-more:active, .ops-card-more:hover { background: var(--border-soft); color: var(--fg-strong); }
   .ops-card-detail {
-    display: none; margin-top: 9px; padding-top: 9px;
+    display: none; margin-top: 8px; padding-top: 8px;
     border-top: 1px solid var(--border-soft);
-    grid-template-columns: repeat(2, 1fr); gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px;
   }
   .ops-card-detail.open { display: grid; }
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
-  .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+  .ops-card-detail .v { font-size: 11.5px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
 
 /* ---- 移动端二级分段条（余额/报错/监控三 tab 共用）---- */
   /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需

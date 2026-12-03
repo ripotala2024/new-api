@@ -126,12 +126,12 @@ func TestMobileHomeStillGuardedByAuth(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
+	const target = "/f/mhome/"
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(ts.URL + "/f/mhome/")
+	resp, err := c.Get(ts.URL + target)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	assert.Equal(t, http.StatusFound, resp.StatusCode, "未登录访问 /f/mhome/ 应 302")
-	assert.Equal(t, "/login", resp.Header.Get("Location"))
+	assertLoginRedirect(t, resp, target)
 }
 
 // TestMobileHomeGroupedWhenNotExcluded 锁住排除机制本身的语义：
@@ -259,7 +259,7 @@ func TestNavFiltersByPermForMobileHome(t *testing.T) {
 			}
 		}
 		assert.Equal(t, authz.LevelRead, levels["channel"], "只读用户的 channel 项应为 read")
-		assert.Equal(t, authz.LevelRead, levels["logaggr"], "只读用户的 logaggr 项应为 read")
+		assert.NotContains(t, levels, "logaggr", "日志归集已并入分析站日志查询，不再作为独立菜单项")
 		assert.NotContains(t, levels, "mhome")
 	})
 

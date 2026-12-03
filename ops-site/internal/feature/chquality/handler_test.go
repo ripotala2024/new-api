@@ -182,6 +182,12 @@ func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int6
 func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeUp) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (f *fakeUp) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	return nil
+}
 
 // UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
 func (f *fakeUp) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {

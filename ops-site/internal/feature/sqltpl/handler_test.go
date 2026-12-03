@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestHandler(baseURL string) *Handler {
@@ -118,4 +121,60 @@ func TestQueryProxiesRawSQL(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"row_count":1`) {
 		t.Errorf("body=%s", rec.Body.String())
 	}
+}
+
+type muxRouter struct {
+	mux    *http.ServeMux
+	prefix string
+}
+
+func (r muxRouter) Handle(method, pattern string, h http.HandlerFunc) {
+	r.mux.HandleFunc(method+" "+r.prefix+pattern, h)
+}
+
+// TestMountRedirectsPageToApp 页面已迁移为 SPA 原生页（web/src/features/sqltpl），
+// 旧地址必须重定向到外壳并保留查询串。
+func TestMountRedirectsPageToApp(t *testing.T) {
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer main.Close()
+
+	reg := station.New([]station.Station{
+		{ID: "cn", Name: "国内站", BaseURL: main.URL, SK: "sk-cn"},
+	}, "cn")
+	mux := http.NewServeMux()
+	f := NewFeature()
+	f.Mount(muxRouter{mux: mux, prefix: "/f/sqltpl"}, shell.Deps{
+		Stations: reg,
+		Upstream: func(id string) upstream.Upstream {
+			st, _ := reg.Get(id)
+			return upstream.NewClient(st.ID, st.BaseURL, st.SK, st.UID, nil)
+		},
+	})
+
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"/f/sqltpl/", "/app/#%2Ff%2Fsqltpl%2F"},
+		{"/f/sqltpl/?station=cn", "/app/#%2Ff%2Fsqltpl%2F%3Fstation=cn"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			require.Equal(t, http.StatusFound, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get("Location"))
+		})
+	}
+
+	apiRec := httptest.NewRecorder()
+	mux.ServeHTTP(apiRec, httptest.NewRequest(http.MethodGet, "/f/sqltpl/api/list?station=cn", nil))
+	require.Equal(t, http.StatusOK, apiRec.Code)
+	assert.Contains(t, apiRec.Body.String(), `"data"`)
+
+	assert.Equal(t, "sqltpl", f.ID())
+	assert.Equal(t, "SQL 模板", f.Title())
+	assert.Nil(t, f.Jobs())
+	assert.Nil(t, f.Migrations())
 }

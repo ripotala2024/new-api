@@ -198,15 +198,15 @@ func TestEventNeverSpansChannels(t *testing.T) {
 
 	// 同用户同令牌同状态码，但命中了两个不同渠道。
 	mustIngest(t, s, logOf(func(l *ErrorLog) {
-		l.SrcLogID, l.StatusCode, l.RequestID = 1, 401, "r1"
+		l.SrcLogID, l.StatusCode, l.RequestID = 1, 429, "r1"
 		l.ChannelID, l.ChannelName = 7, "ch-7"
 	}))
 	mustIngest(t, s, logOf(func(l *ErrorLog) {
-		l.SrcLogID, l.StatusCode, l.RequestID = 2, 401, "r2"
+		l.SrcLogID, l.StatusCode, l.RequestID = 2, 429, "r2"
 		l.ChannelID, l.ChannelName = 9, "ch-9"
 	}))
 	mustIngest(t, s, logOf(func(l *ErrorLog) {
-		l.SrcLogID, l.StatusCode, l.RequestID = 3, 401, "r3"
+		l.SrcLogID, l.StatusCode, l.RequestID = 3, 429, "r3"
 		l.ChannelID, l.ChannelName = 9, "ch-9"
 	}))
 

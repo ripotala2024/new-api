@@ -67,6 +67,7 @@ type configReq struct {
 	WindowSec   int    `json:"window_sec"`
 	PollSec     int    `json:"poll_sec"`
 	MinSamples  int    `json:"min_samples"`
+	RetentionDays *int `json:"retention_days"`
 	Operator    string `json:"operator"`
 }
 
@@ -84,6 +85,13 @@ func (h *Handler) SaveConfig(w http.ResponseWriter, r *http.Request) {
 		WindowSec:   req.WindowSec,
 		PollSec:     req.PollSec,
 		MinSamples:  req.MinSamples,
+	}
+	if req.RetentionDays != nil {
+		if *req.RetentionDays < 1 || *req.RetentionDays > 365 {
+			writeErr(w, http.StatusBadRequest, errors.New("保留天数需在 1..365 之间"))
+			return
+		}
+		cfg.RetentionDays = *req.RetentionDays
 	}
 	if err := ValidateConfig(cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

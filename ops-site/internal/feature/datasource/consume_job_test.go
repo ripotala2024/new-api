@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
-	_ "github.com/glebarez/go-sqlite"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+	_ "github.com/glebarez/go-sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -79,6 +80,9 @@ func TestConsumeJob_FaultIsolation(t *testing.T) {
 	id2, _ := s.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "站2", BaseURL: "https://b", SK: "sk", Enabled: true, SiteType: "new-api"})
 	j := &ConsumeJob{
 		store: s,
+		now: func() int64 {
+			return time.Date(2026, 7, 16, 12, 0, 0, 0, time.UTC).Unix()
+		},
 		dailyFn: func(ctx context.Context, b, sk string, uid, st, en int64) ([]DayConsume, error) {
 			if b == "https://a" {
 				return nil, errors.New("boom") // 站1 失败

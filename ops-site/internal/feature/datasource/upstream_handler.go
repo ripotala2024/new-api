@@ -26,6 +26,7 @@ type upstreamHandler struct {
 	rpaCDPURL   string       // CDP 端点（HTTP 基址）
 	poll        upstreamPoller // 可选，Create/ImportCommit 成功后触发即时余额采集
 	consumePoll upstreamPoller // 可选，Create/ImportCommit 成功后触发即时消耗采集
+	hasPerm     func(r *http.Request, permID, requiredLevel string) bool
 }
 
 // upstreamPoller 抽象 Task 7 的 PollJob，避免本任务反向依赖尚未存在的具体类型。
@@ -36,6 +37,10 @@ type upstreamPoller interface {
 // newUpstreamHandler 构造 handler。
 func newUpstreamHandler(store *datasourcestore.Store, queryFn queryFunc) *upstreamHandler {
 	return &upstreamHandler{store: store, queryFn: queryFn}
+}
+
+func (h *upstreamHandler) withPerm(fn func(r *http.Request, permID, requiredLevel string) bool) {
+	h.hasPerm = fn
 }
 
 // withRPA 注入 rpa 抓取函数与 CDP 端点（feature.go 构造后调用），供 TestConn 对 rpa 站点走 CDP。
@@ -90,6 +95,9 @@ type alertStateSummary struct {
 // sumConsumeWindows 用 date 字符串比较把升序按天消耗行分到今日/近7日/本月三窗累加。
 func sumConsumeWindows(rows []datasourcestore.DailyConsumeRow, today, monthStart, last7Start string) (todayC, last7C, monthC float64) {
 	for _, r := range rows {
+		if r.Date > today {
+			continue
+		}
 		if r.Date >= monthStart {
 			monthC += r.QuotaUSD
 		}
@@ -101,6 +109,23 @@ func sumConsumeWindows(rows []datasourcestore.DailyConsumeRow, today, monthStart
 		}
 	}
 	return
+}
+
+// mergeConsumeDays 按日期合并来源，精确消耗优先（零值也是有效记录）。
+func mergeConsumeDays(precise []datasourcestore.DailyConsumeRow, local []datasourcestore.UpstreamDailyRow) []datasourcestore.DailyConsumeRow {
+	byDate := make(map[string]float64, len(precise)+len(local))
+	for _, d := range local {
+		byDate[d.Date] = d.Consumed
+	}
+	for _, d := range precise {
+		byDate[d.Date] = d.QuotaUSD
+	}
+	rows := make([]datasourcestore.DailyConsumeRow, 0, len(byDate))
+	for date, quota := range byDate {
+		rows = append(rows, datasourcestore.DailyConsumeRow{Date: date, QuotaUSD: quota})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Date < rows[j].Date })
+	return rows
 }
 
 // maskBaseURL 保留 scheme 与顶级域名(TLD)，其余主机部分替换为 ***，避免暴露站点身份。
@@ -145,6 +170,9 @@ func dayStringUpstream(sec int64) string {
 func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	monitorView := r.URL.Query().Get("view") == "monitor"
+	if h.hasPerm != nil && !h.hasPerm(r, "datasource-upstream", "read") {
+		monitorView = true
+	}
 	var (
 		targets []datasourcestore.UpstreamTarget
 		err     error
@@ -223,16 +251,22 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		v.LastChecked = last.CheckedAt
 		lastHist, haveLast = last, true
 	}
-	now := nowSecUpstream()
-	monthStart := time.Unix(now, 0).Format("2006-01") + "-01"
-	last7Start := dayStringUpstream(now - 6*86400)
+	day, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		day = time.Now()
+	}
+	monthStart := day.Format("2006-01") + "-01"
+	last7Start := day.AddDate(0, 0, -6).Format("2006-01-02")
 	fromDate := monthStart
 	if last7Start < fromDate {
 		fromDate = last7Start
 	}
-	if rows, err := h.store.ConsumeWindowSince(ctx, t.ID, fromDate); err == nil {
-		v.TodayConsumed, v.Last7Consumed, v.MonthConsumed = sumConsumeWindows(rows, today, monthStart, last7Start)
-	}
+	// 精确消耗按日期覆盖余额降幅推算（包括精确值为 0 的日期）。
+	// 两个来源独立读取，一方不可用时仍保留另一方的数据。
+	precise, _ := h.store.ConsumeWindowSince(ctx, t.ID, fromDate)
+	local, _ := h.store.UpstreamDailySince(ctx, t.ID, fromDate)
+	rows := mergeConsumeDays(precise, local)
+	v.TodayConsumed, v.Last7Consumed, v.MonthConsumed = sumConsumeWindows(rows, today, monthStart, last7Start)
 	if total, ok, _ := h.store.GetConsumeTotal(ctx, t.ID); ok {
 		v.TotalConsumed = total
 	}
@@ -444,6 +478,15 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// 无「数据源 · 上游站点」写权限（例如仅有「余额监控 · 渠道余额」权限）时，
+	// 仅允许按已登记 ID 刷新，禁止自定义外部 URL/SK 探测且返回打码地址。
+	monitorOnly := h.hasPerm != nil && !h.hasPerm(r, "datasource-upstream", "write")
+	if monitorOnly {
+		if req.ID <= 0 || strings.TrimSpace(req.BaseURL) != "" || strings.TrimSpace(req.SK) != "" || strings.TrimSpace(req.LoginURLPattern) != "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
 	// 空字段从库补全，并记录哪些字段用的是已保存值（供前端明示测试目标，避免"留空测的是旧值"却误以为测的是新输入）。
 	usedSavedURL := false
 	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0 || req.SiteType == "" || req.LoginURLPattern == "") {
@@ -467,16 +510,20 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	bal, err := h.testConnQuery(r.Context(), req.SiteType, req.BaseURL, req.SK, req.UserID, req.LoginURLPattern)
+	respURL := req.BaseURL
+	if monitorOnly {
+		respURL = maskBaseURL(req.BaseURL)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "error": err.Error(),
-			"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+			"base_url": respURL, "used_saved_url": usedSavedURL,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "balance": bal,
-		"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+		"base_url": respURL, "used_saved_url": usedSavedURL,
 	})
 }
 

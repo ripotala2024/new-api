@@ -137,7 +137,12 @@ type ErrorEventArgs struct {
 	LastSeen    string // 最近触发时间，已格式化
 	LogCount    int64  // 累计报错条数
 	DetailURL   string // 「快速处理」链接
-	Seq         int    // 收敛次序 1..3
+	Seq         int    // 第几次告警；1 为首报，>=2 为再次告警，<=0 为次序未知
+
+	// 再次告警规则与本次触发数据。规则两项为 0 表示未开启，文案按「仅提醒一次」渲染。
+	NewLogs          int64 // 再次告警时，上次提醒后窗口内新增的报错条数
+	RealertWindowMin int   // 再次告警统计窗口（分钟）
+	RealertMinLogs   int   // 再次告警条数阈值
 }
 
 // ErrorEventMarkdown 业务站报错事件告警（供 errmon poll job）。
@@ -146,7 +151,8 @@ type ErrorEventArgs struct {
 // 判断「这问题从何时开始、最近一次是什么时候」，只给一个都不够。两者相同时（只报错过一次）折成一行。
 func ErrorEventMarkdown(a ErrorEventArgs) string {
 	return fmt.Sprintf(
-		"### ⚠️ 报错事件告警\n\n"+
+		"### ⚠️ %s\n\n"+
+			"%s"+
 			"- 站点：**%s**\n"+
 			"- 令牌：%s\n"+
 			"- 模型：%s\n"+
@@ -154,9 +160,40 @@ func ErrorEventMarkdown(a ErrorEventArgs) string {
 			"- 报错：`%s`\n"+
 			"%s"+
 			"- [快速处理](%s)\n",
+		errorEventTitle(a.Seq), errorEventRealertLine(a),
 		a.StationName, a.Token, a.Model, a.Channel, a.Content,
 		errorEventTimeLines(a.FirstSeen, a.LastSeen, a.LogCount),
-		a.DetailURL) + errorEventThrottleFooter(a.Seq)
+		a.DetailURL) + errorEventFooter(a)
+}
+
+// errorEventTitle 区分首报与再次告警：接收方要一眼看出这是「老问题又爆了」而不是新问题。
+func errorEventTitle(seq int) string {
+	if seq >= 2 {
+		return "报错事件再次告警"
+	}
+	return "报错事件告警"
+}
+
+// errorEventRealertLine 渲染再次告警的触发说明，首报不渲染。
+func errorEventRealertLine(a ErrorEventArgs) string {
+	if a.Seq < 2 {
+		return ""
+	}
+	return fmt.Sprintf("- 再次告警：第 %d 次，上次提醒后近 %d 分钟新增 **%d** 条报错\n",
+		a.Seq, a.RealertWindowMin, a.NewLogs)
+}
+
+// errorEventFooter 渲染报错事件告警的收敛尾注：开启再次告警时说明重发条件，
+// 否则沿用「仅提醒一次」；seq<=0（gate 降级，次序未知）不加。
+func errorEventFooter(a ErrorEventArgs) string {
+	if a.Seq < 1 {
+		return ""
+	}
+	if a.RealertWindowMin <= 0 || a.RealertMinLogs <= 0 {
+		return errorEventThrottleFooter(a.Seq)
+	}
+	return fmt.Sprintf("> 处置前，若 %d 分钟内新增报错达到 %d 条将再次提醒。\n",
+		a.RealertWindowMin, a.RealertMinLogs)
 }
 
 // errorEventTimeLines 渲染触发时间行。首次与最近相同时（只触发过一次）折成一行，

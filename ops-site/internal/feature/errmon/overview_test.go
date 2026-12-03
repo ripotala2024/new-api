@@ -27,12 +27,12 @@ func TestOverviewKPICounts(t *testing.T) {
 		l.Username, l.TokenID = "bob", 22
 		l.RequestID = "req-2"
 	}))
-	// 事件二：alice 的 401（状态码不同即另一个事件；与事件一共用 alice，
+	// 事件二：alice 的 429（状态码不同即另一个事件；与事件一共用 alice，
 	// 跨事件去重后 AffUsers 仍应只算她一次）。
 	mustIngest(t, s, logOf(func(l *ErrorLog) {
 		l.SrcLogID = 3
 		l.CreatedAt = now - 80
-		l.StatusCode = 401
+		l.StatusCode = 429
 		l.RequestID = "req-3"
 	}))
 
@@ -53,7 +53,7 @@ func TestOverviewKPICounts(t *testing.T) {
 	ov, err = s.GetOverview(ctx, "", now)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, ov.Unhandled, "已处置事件不计入")
-	assert.EqualValues(t, 1, ov.AffUsers, "只剩 401 事件里的 alice")
+	assert.EqualValues(t, 1, ov.AffUsers, "只剩 429 事件里的 alice")
 	assert.EqualValues(t, 1, ov.AffCalls)
 }
 
@@ -92,7 +92,7 @@ func TestOverviewTodayNew(t *testing.T) {
 		l.SrcLogID = 2
 		l.CreatedAt = now - 60
 		l.IngestedAt = now - 60
-		l.StatusCode = 401 // 换状态码，避免并入上一个事件
+		l.StatusCode = 429 // 换状态码，避免并入上一个事件
 	}))
 
 	ov, err := s.GetOverview(context.Background(), "", now)

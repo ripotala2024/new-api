@@ -256,3 +256,55 @@ func TestBackfillRejectsBadWindow(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, up.calls, "窗口非法时不该请求上游")
 }
+
+// TestRunOnce_SkipsErrmonDisabledStation 数据源关闭报错监控时跳过该业务站。
+func TestRunOnce_SkipsErrmonDisabledStation(t *testing.T) {
+	s := newTestStore(t)
+	reg := station.New([]station.Station{
+		{ID: "biz-off", Name: "关闭业务站", IsMain: false, ErrmonDisabled: true},
+		{ID: "biz-on", Name: "开启业务站", IsMain: false, ErrmonDisabled: false},
+	}, "")
+	called := map[string]int{}
+	j := NewPollJob(s, func(id string) upstream.Upstream {
+		return &countingUpstream{onCall: func() { called[id]++ }}
+	}, reg, nil, "", nil)
+	j.now = func() int64 { return 1000 }
+
+	require.NoError(t, j.runOnce(context.Background()))
+	assert.Equal(t, 0, called["biz-off"], "关闭报错监控的站点不得拉取上游")
+	assert.Equal(t, 1, called["biz-on"], "开启报错监控的站点应正常拉取")
+}
+
+type countingUpstream struct {
+	upstream.Upstream
+	onCall func()
+}
+
+func (c *countingUpstream) LogList(_ context.Context, _ upstream.LogFilter, _, _ int) ([]upstream.LogRow, int64, error) {
+	c.onCall()
+	return nil, 0, nil
+}
+
+// TestBackfillIgnores401And403 验证手动回溯同样过滤 401/403，不入库也不建事件。
+func TestBackfillIgnores401And403(t *testing.T) {
+	const now = 2000
+	up := &fakeUpstream{rows: []upstream.LogRow{
+		{ID: 1, Type: 5, CreatedAt: 1000, Username: "alice", TokenID: 11,
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "r1", Other: `{"status_code":401}`},
+		{ID: 2, Type: 5, CreatedAt: 1001, Username: "bob", TokenID: 22,
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "r2", Other: `{"status_code":403}`},
+		{ID: 3, Type: 5, CreatedAt: 1002, Username: "carol", TokenID: 33,
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "r3", Other: `{"status_code":502}`},
+	}}
+	j, s := newPollFixture(t, up, []station.Station{{ID: "biz1", IsMain: false}}, now)
+	ctx := context.Background()
+
+	inserted, err := j.Backfill(ctx, "biz1", 900, 1100)
+	require.NoError(t, err)
+	assert.Equal(t, 1, inserted, "仅 502 应计入新入库条数")
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	assert.Equal(t, 502, events[0].StatusCode)
+}

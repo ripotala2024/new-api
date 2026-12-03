@@ -7,13 +7,3 @@ import "embed"
 //
 //go:embed assets/config.yaml assets/prompts/*.yaml assets/corpus/chunks.txt
 var assetsFS embed.FS
-
-// uiFS 内嵌功能页前端（index.html + console.css + console.js）。
-//
-//go:embed ui/*
-var uiFS embed.FS
-
-// indexHTML 是功能页首页 HTML（静态注入 BENCH_PREFIX，资源路径已带 /f/benchmark/ 前缀）。
-//
-//go:embed ui/index.html
-var indexHTML []byte

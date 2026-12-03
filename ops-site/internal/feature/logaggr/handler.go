@@ -3,6 +3,7 @@ package logaggr
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 
@@ -17,7 +18,8 @@ type StationInfo struct {
 
 // Handler 持有按 station 取上游客户端的工厂。模块不持有 SK。
 type Handler struct {
-	upstream func(stationID string) upstream.Upstream
+	upstream      func(stationID string) upstream.Upstream
+	traceUpstream func(stationID string) upstream.Upstream
 	// mainStations 返回被标记为主站的站点集合，供 /api/trace 跨站检索上游请求 ID。
 	// 可为 nil（未注入时链路仅做当前站 request_id 检索，不跨站）。
 	mainStations func() []StationInfo
@@ -25,7 +27,18 @@ type Handler struct {
 
 // New 构造 logaggr handler。
 func New(up func(stationID string) upstream.Upstream) *Handler {
-	return &Handler{upstream: up}
+	if up == nil {
+		up = func(string) upstream.Upstream { return nil }
+	}
+	return &Handler{upstream: up, traceUpstream: up}
+}
+
+// WithTraceUpstream 仅切换请求链路的日志客户端，不改变查询、统计或后台轮询。
+func (h *Handler) WithTraceUpstream(fn func(string) upstream.Upstream) *Handler {
+	if fn != nil {
+		h.traceUpstream = fn
+	}
+	return h
 }
 
 // WithMainStations 注入主站集合来源，启用 /api/trace 的跨站上游追链。返回自身便于链式调用。
@@ -91,7 +104,52 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, QueryResult{Items: items, Total: total, Page: page, PageSize: pageSize})
 }
 
-// Trace GET /f/logaggr/api/trace?station=cn&request_id=xxx&upstream_request_id=yyy&id=123
+const traceWindowPadSec int64 = 1800
+
+// traceTimeWindow 解析链路查询的时间窗：显式传入 start_timestamp / end_timestamp 时原样使用；
+// 否则若带了基准 created_at，自动收窄为 [created_at-30m, created_at+30m]，避免打向分析站时触发全历史扫描。
+func traceTimeWindow(q url.Values) (startSec, endSec int64) {
+	atoi64 := func(k string) int64 { n, _ := strconv.ParseInt(q.Get(k), 10, 64); return n }
+	startSec = atoi64("start_timestamp")
+	endSec = atoi64("end_timestamp")
+	if startSec > 0 || endSec > 0 {
+		return startSec, endSec
+	}
+	createdAt := atoi64("created_at")
+	if createdAt <= 0 {
+		return 0, 0
+	}
+	startSec = createdAt - traceWindowPadSec
+	if startSec < 1 {
+		startSec = 1
+	}
+	return startSec, createdAt + traceWindowPadSec
+}
+
+func traceWindowFromRows(rows []upstream.LogRow) (startSec, endSec int64) {
+	var minTS, maxTS int64
+	for _, r := range rows {
+		if r.CreatedAt <= 0 {
+			continue
+		}
+		if minTS == 0 || r.CreatedAt < minTS {
+			minTS = r.CreatedAt
+		}
+		if r.CreatedAt > maxTS {
+			maxTS = r.CreatedAt
+		}
+	}
+	if minTS == 0 {
+		return 0, 0
+	}
+	startSec = minTS - traceWindowPadSec
+	if startSec < 1 {
+		startSec = 1
+	}
+	return startSec, maxTS + traceWindowPadSec
+}
+
+// Trace GET /f/logaggr/api/trace?station=cn&request_id=xxx&upstream_request_id=yyy&id=123&created_at=...
 // 聚合同一次请求的完整链路日志，供详情抽屉的「请求链路」时间线：
 //   - 本站链路：用 request_id 在当前 station 查全类型日志（重试/降级链，每个渠道一条错误 + 可能一条消费）。
 //   - 上游链路：若有 upstream_request_id，把它当作 request_id 在主站集合内逐个检索（跨站追链）。
@@ -104,6 +162,7 @@ func (h *Handler) Trace(w http.ResponseWriter, r *http.Request) {
 	requestID := q.Get("request_id")
 	upstreamRequestID := q.Get("upstream_request_id")
 	currentID, _ := strconv.ParseInt(q.Get("id"), 10, 64)
+	startSec, endSec := traceTimeWindow(q)
 
 	if requestID == "" && upstreamRequestID == "" {
 		writeJSON(w, http.StatusOK, TraceResult{Nodes: []TraceNode{}})
@@ -115,15 +174,20 @@ func (h *Handler) Trace(w http.ResponseWriter, r *http.Request) {
 	// 第 1 步：拿本站全量重试链（同一 request_id 的所有业务站日志），按时间升序即发起顺序。
 	var localRows []upstream.LogRow
 	if requestID != "" {
-		up := h.resolveUpstream(w, station)
+		up := h.traceUpstream(station)
 		if up == nil {
-			return // resolveUpstream 已写 502
-		}
-		rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: requestID}, 1, maxPageSize)
-		if err != nil {
-			errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: traceErrMsg(err)})
+			errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: "station not found or not configured"})
 		} else {
-			localRows = rows
+			rows, _, err := up.LogList(r.Context(), upstream.LogFilter{
+				RequestID: requestID,
+				StartSec:  startSec,
+				EndSec:    endSec,
+			}, 1, maxPageSize)
+			if err != nil {
+				errs = append(errs, TraceError{StationID: station, Source: TraceKindLocal, Message: traceErrMsg(err)})
+			} else {
+				localRows = rows
+			}
 		}
 	}
 	sortLogRows(localRows)
@@ -132,9 +196,14 @@ func (h *Handler) Trace(w http.ResponseWriter, r *http.Request) {
 	// 若无本站数据但直接带了 upstream_request_id（点开的就是无本站链路的场景），也纳入。
 	upstreamIDs := collectUpstreamIDs(localRows, upstreamRequestID)
 
+	upStart, upEnd := startSec, endSec
+	if upStart == 0 && upEnd == 0 {
+		upStart, upEnd = traceWindowFromRows(localRows)
+	}
+
 	// 第 3 步：逐个 upstream_id 去主站集合查其接收侧降级链，建立 id → 主站日志组 映射。
 	// 查不到 / 出错的记为占位或 errors，不阻断整体。
-	groups, groupErrs := h.fetchUpstreamGroups(r, upstreamIDs)
+	groups, groupErrs := h.fetchUpstreamGroups(r, upstreamIDs, upStart, upEnd)
 	errs = append(errs, groupErrs...)
 
 	// 第 4 步：以本站重试链为骨架组装嵌套流向，主站组挂在对应发起节点之后。
@@ -187,7 +256,7 @@ type traceGroup struct {
 // fetchUpstreamGroups 为每个 upstream_id 在主站集合内检索接收侧日志，返回 id → 命中组。
 // 命中即停（一个上游 id 只属于一个主站）。查询出错记入 errs；某 id 全主站都查不到时无对应组，
 // 由 assembleTrace 用占位友好提示。groups 不含全局状态，随返回值传递，天然并发安全。
-func (h *Handler) fetchUpstreamGroups(r *http.Request, upstreamIDs []string) (map[string]traceGroup, []TraceError) {
+func (h *Handler) fetchUpstreamGroups(r *http.Request, upstreamIDs []string, startSec, endSec int64) (map[string]traceGroup, []TraceError) {
 	groups := make(map[string]traceGroup, len(upstreamIDs))
 	errs := make([]TraceError, 0)
 	if h.mainStations == nil {
@@ -196,11 +265,15 @@ func (h *Handler) fetchUpstreamGroups(r *http.Request, upstreamIDs []string) (ma
 	mains := h.mainStations()
 	for _, uid := range upstreamIDs {
 		for _, ms := range mains {
-			up := h.upstream(ms.ID)
+			up := h.traceUpstream(ms.ID)
 			if up == nil {
 				continue
 			}
-			rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: uid}, 1, maxPageSize)
+			rows, _, err := up.LogList(r.Context(), upstream.LogFilter{
+				RequestID: uid,
+				StartSec:  startSec,
+				EndSec:    endSec,
+			}, 1, maxPageSize)
 			if err != nil {
 				errs = append(errs, TraceError{StationID: ms.ID, StationName: ms.Name, Source: TraceKindMain, Message: traceErrMsg(err)})
 				continue

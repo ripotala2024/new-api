@@ -54,9 +54,11 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		} else {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
+			lh.withPerm(deps.HasPerm)
 			ph = newLinkedProxyHandler(store, deps.Logger)
 			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
+			uh.withPerm(deps.HasPerm)
 			uh.withRPA(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
 				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 			}, deps.RPACDPURL)
@@ -87,7 +89,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		mountProxyRoutes(r, "/monitor-proxy", unavailable)
 		return
 	}
-	mountProxyRoutes(r, "/proxy", ph.Serve)
+	mountLinkedProxyRoutes(r, ph)
 	mountProxyRoutes(r, "/monitor-proxy", ph.ServeMonitor)
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
 	r.Handle(http.MethodPost, "/api/operate/stations", oh.Upsert)
@@ -140,12 +142,19 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	}
 }
 
+func mountLinkedProxyRoutes(r shell.Router, h *linkedProxyHandler) {
+	r.Handle(http.MethodGet, "/proxy/{id}"+linkedAuthStatusPath, h.AuthStatus)
+	r.Handle(http.MethodPost, "/proxy/{id}"+linkedAuthClearPath, h.AuthClear)
+	mountProxyRoutes(r, "/proxy", h.Serve)
+}
+
 // mountProxyRoutes 为 {prefix}/{id}/{path...} 挂载各 HTTP 方法，全部指向同一 handler。
 // {path...} 尾段通配（Go 1.22+）可匹配空串，故 {prefix}/{id}/ 亦命中。
 func mountProxyRoutes(r shell.Router, prefix string, h http.HandlerFunc) {
+	// ServeMux 的 GET 已覆盖 HEAD。单独注册通配 HEAD 会与更具体的 GET 登录状态路由冲突。
 	methods := []string{
 		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
-		http.MethodPatch, http.MethodHead, http.MethodOptions,
+		http.MethodPatch, http.MethodOptions,
 	}
 	for _, m := range methods {
 		r.Handle(m, prefix+"/{id}/{path...}", h)
@@ -166,27 +175,23 @@ func (f *Feature) MountRoot(r shell.Router, _ shell.Deps) {
 	}
 }
 
-// mountUI 挂壳页 + 三 Tab 子页 + 关联系统 iframe 承载页；与 API 是否可用无关，始终挂载。
+// mountUI 挂载关联/运维/代登录容器页；已迁移为 React 原生页的数据源设置主/子路由统一转到 SPA 外壳。
 func (f *Feature) mountUI(r shell.Router) {
-	r.Handle(http.MethodGet, "/", f.serveUI)
-	r.Handle(http.MethodGet, "/operate", servePage("ui/operate.html"))
-	r.Handle(http.MethodGet, "/upstream", servePage("ui/upstream.html"))
-	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
+	// 数据源设置 5 个 Tab 及渠道余额监控均已迁移为 SPA 原生页（web/src/features/datasource、channel-balance）。
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/operate", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/upstream", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/linked", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/ops-linked", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/monitor-sites", shell.RedirectToApp)
+	r.Handle(http.MethodGet, "/monitor", shell.RedirectToApp)
+	// 关联系统 / 运维系统 iframe 容器与代登录页仍保留为独立页面。
 	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
-	r.Handle(http.MethodGet, "/ops-linked", servePage("ui/ops-linked.html"))
-	r.Handle(http.MethodGet, "/monitor-sites", servePage("ui/monitor-sites.html"))
+	r.Handle(http.MethodGet, "/login", servePage("ui/login.html"))
 	r.Handle(http.MethodGet, "/ops-view", servePage("ui/ops-view.html"))
-	r.Handle(http.MethodGet, "/monitor", servePage("ui/monitor.html"))
 }
 
-// serveUI 返回壳页（顶部三 Tab + iframe），承载 operate/upstream/linked 三个子页片段。
-func (f *Feature) serveUI(w http.ResponseWriter, _ *http.Request) {
-	b, _ := uiFS.ReadFile("ui/index.html")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(b)
-}
-
-// servePage 返回一个从 uiFS 读取指定文件并原样输出的 handler，供三 Tab 子页与 view 页复用。
+// servePage 返回一个从 uiFS 读取指定文件并原样输出的 handler，供容器承载与代登录页复用。
 func servePage(path string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		b, err := uiFS.ReadFile(path)

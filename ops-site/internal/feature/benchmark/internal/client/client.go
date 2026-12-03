@@ -36,6 +36,7 @@ func New(cfg Config) *Client {
 		cfg: cfg,
 		http: &http.Client{
 			Timeout: cfg.Timeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				MaxIdleConnsPerHost: cfg.MaxIdleCon,
 				IdleConnTimeout:     90 * time.Second,
@@ -43,6 +44,8 @@ func New(cfg Config) *Client {
 		},
 	}
 }
+
+func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 type chatBody struct {
 	Model         string                 `json:"model"`
@@ -71,7 +74,12 @@ type usageWire struct {
 	} `json:"completion_tokens_details"`
 }
 
-func (c *Client) Chat(ctx context.Context, req ChatRequest) Result {
+func (c *Client) Chat(ctx context.Context, req ChatRequest) (result Result) {
+	defer func() {
+		if c.cfg.APIKey != "" {
+			result.ErrorMsg = strings.ReplaceAll(result.ErrorMsg, c.cfg.APIKey, "[REDACTED]")
+		}
+	}()
 	body := chatBody{
 		Model: req.Model, MaxTokens: req.MaxTokens, Temperature: req.Temperature,
 		Stream: req.Stream,
@@ -102,9 +110,16 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) Result {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-		return Result{StatusCode: resp.StatusCode, ErrorKind: classifyHTTP(resp.StatusCode), ErrorMsg: trim(string(msg))}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
+		if err != nil || len(msg) > 64*1024 {
+			msg = []byte(http.StatusText(resp.StatusCode))
+		}
+		safe := string(msg)
+		if c.cfg.APIKey != "" {
+			safe = strings.ReplaceAll(safe, c.cfg.APIKey, "[REDACTED]")
+		}
+		return Result{StatusCode: resp.StatusCode, ErrorKind: classifyHTTP(resp.StatusCode), ErrorMsg: trim(safe)}
 	}
 	if req.Stream {
 		return parseSSE(resp.Body, resp.StatusCode)

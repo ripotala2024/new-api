@@ -26,6 +26,11 @@ const proxyMountPrefix = "/f/datasource/proxy/"
 // 共用前缀会让 id 撞车时串站。
 const monitorProxyMountPrefix = "/f/datasource/monitor-proxy/"
 
+// linkedAuthStatusPath 和 linkedAuthClearPath 位于代理前缀下，令浏览器只回传对应站点的命名空间 Cookie。
+// 这些端点由 ops-site 处理，不会转发到上游。
+const linkedAuthStatusPath = "/__ops/auth-status"
+const linkedAuthClearPath = "/__ops/auth-clear"
+
 // proxySource 描述一类可反代的站点来源（关联站点表 / 监控站点表）。
 //
 // cookieTag 进入 cookie 与 localStorage 的命名空间前缀：两表 id 独立，若不区分来源，
@@ -34,12 +39,17 @@ const monitorProxyMountPrefix = "/f/datasource/monitor-proxy/"
 type proxySource struct {
 	mountPrefix string
 	cookieTag   string
+	// allowTarget 判定哪些登记 URL 允许经该反代转发。
+	// 关联站点允许全部 http/https（解决业务站 SameSite=Strict Cookie 在跨站 iframe 无法登录的问题）；
+	// 监控站点仍只反代 http+IP（https 检测站直接 iframe）。
+	allowTarget func(u *url.URL) bool
 	// lookupURL 按 id 返回站点 URL；found=false 表示不存在（非错误）。
 	lookupURL func(id int64) (url string, found bool, err error)
 }
 
-// linkedProxyHandler 为「http 协议 + host 为 IP」的站点提供服务端反向代理，
-// 解决 https 页面内嵌 http iframe 的混合内容拦截。仅反代表内登记站点（SSRF 白名单）。
+// linkedProxyHandler 为登记的关联站点（http/https）与内网 http+IP 监控站点提供服务端反向代理：
+// 一方面解决 https 页面内嵌 http iframe 的混合内容拦截，另一方面让 SameSite=Strict 的 HTTPS
+// 业务站（如 new-api 主站）变为同源 iframe，避免登录 Cookie 被跨站策略拒发。仅反代表内登记站点（SSRF 白名单）。
 type linkedProxyHandler struct {
 	store  *datasourcestore.Store
 	logger *slog.Logger
@@ -57,6 +67,7 @@ func (h *linkedProxyHandler) linkedSource() proxySource {
 	return proxySource{
 		mountPrefix: proxyMountPrefix,
 		cookieTag:   "",
+		allowTarget: isProxyableLinkedURL,
 		lookupURL: func(id int64) (string, bool, error) {
 			site, found, err := h.store.GetLinked(id)
 			return site.URL, found, err
@@ -69,6 +80,7 @@ func (h *linkedProxyHandler) monitorSource() proxySource {
 	return proxySource{
 		mountPrefix: monitorProxyMountPrefix,
 		cookieTag:   "m",
+		allowTarget: isProxyableIPHTTP,
 		lookupURL: func(id int64) (string, bool, error) {
 			site, found, err := h.store.GetMonitorSite(id)
 			return site.URL, found, err
@@ -76,13 +88,34 @@ func (h *linkedProxyHandler) monitorSource() proxySource {
 	}
 }
 
+// isProxyableLinkedURL 判定关联站点 URL 是否允许走服务端反代：已登记的合法 http/https 地址即可。
+func isProxyableLinkedURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Hostname() != ""
+}
+
 // isProxyableIPHTTP 判定 URL 是否应走服务端反代：scheme==http 且主机名是 IP。
-// https 站点或 http+域名站点返回 false（保持直接 iframe）。
+// 用于监控站点：https 外站保持直接 iframe，仅 http+IP 走反代避免混合内容拦截。
 func isProxyableIPHTTP(u *url.URL) bool {
 	if u == nil || strings.ToLower(u.Scheme) != "http" {
 		return false
 	}
 	return net.ParseIP(u.Hostname()) != nil
+}
+
+// clientIsHTTPS 判定浏览器到 ops-site 的入站连接是否为 HTTPS（用于决定改写后 Cookie 的 Secure 标志）。
+func clientIsHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
 }
 
 // Serve 处理 GET/POST/... /f/datasource/proxy/{id}/{path...}（关联站点）。
@@ -93,6 +126,81 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 // ServeMonitor 处理 /f/datasource/monitor-proxy/{id}/{path...}（监控站点）。
 func (h *linkedProxyHandler) ServeMonitor(w http.ResponseWriter, r *http.Request) {
 	h.serveWithSource(w, r, h.monitorSource())
+}
+
+type linkedAuthStatus struct {
+	SiteID      int64 `json:"site_id"`
+	Proxyable   bool  `json:"proxyable"`
+	HasSession  bool  `json:"has_session"`
+	CookieCount int   `json:"cookie_count"`
+	Cleared     bool  `json:"cleared,omitempty"`
+}
+
+// AuthStatus 返回当前站点在 OPS Site 代理 Cookie 命名空间内是否已有会话 Cookie。
+// 这里只报告是否保存过 Cookie，不读取或返回 Cookie 名称和值。
+func (h *linkedProxyHandler) AuthStatus(w http.ResponseWriter, r *http.Request) {
+	h.handleAuthState(w, r, false)
+}
+
+// AuthClear 删除当前站点在 OPS Site 代理 Cookie 命名空间内保存的会话 Cookie。
+func (h *linkedProxyHandler) AuthClear(w http.ResponseWriter, r *http.Request) {
+	h.handleAuthState(w, r, true)
+}
+
+func (h *linkedProxyHandler) handleAuthState(w http.ResponseWriter, r *http.Request, clear bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad site id", http.StatusBadRequest)
+		return
+	}
+	siteURL, found, err := h.linkedSource().lookupURL(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, "site not found", http.StatusNotFound)
+		return
+	}
+	target, err := url.Parse(siteURL)
+	if err != nil {
+		http.Error(w, "bad site url", http.StatusBadRequest)
+		return
+	}
+	src := h.linkedSource()
+	status := linkedAuthStatus{SiteID: id, Proxyable: src.allowTarget(target)}
+	if status.Proxyable {
+		prefix := cookiePrefixFor("", id)
+		cookies := r.Cookies()
+		secure := clientIsHTTPS(r)
+		for _, cookie := range cookies {
+			if !strings.HasPrefix(cookie.Name, prefix) {
+				continue
+			}
+			status.CookieCount++
+			if clear {
+				pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+				http.SetCookie(w, &http.Cookie{
+					Name:     cookie.Name,
+					Value:    "",
+					Path:     pubPrefix,
+					MaxAge:   -1,
+					HttpOnly: true,
+					Secure:   secure,
+					SameSite: http.SameSiteLaxMode,
+				})
+			}
+		}
+		status.HasSession = status.CookieCount > 0
+		if clear {
+			status.Cleared = status.CookieCount > 0
+			status.CookieCount = 0
+			status.HasSession = false
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 func (h *linkedProxyHandler) serveWithSource(w http.ResponseWriter, r *http.Request, src proxySource) {
@@ -186,9 +294,9 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "bad site url", http.StatusBadRequest)
 		return
 	}
-	// 纵深防御：非 http+IP 站点不该走代理，拒绝（前端判定不可信）。
-	if !isProxyableIPHTTP(target) {
-		http.Error(w, "site is not proxyable (only http + IP sites)", http.StatusBadRequest)
+	// 纵深防御：校验登记地址协议与范围（前端判定不可信）。
+	if !src.allowTarget(target) {
+		http.Error(w, "site is not proxyable", http.StatusBadRequest)
 		return
 	}
 
@@ -233,6 +341,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		SameSite: http.SameSiteLaxMode,
 	})
 
+	secureClient := clientIsHTTPS(r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: target.Scheme, Host: target.Host})
@@ -246,6 +355,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			}
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = target.Host
+			rewriteOutboundOriginReferer(pr.Out, target, pubPrefix)
 			rewriteOutboundCookies(pr.Out, src.cookieTag, id)
 			// 仅 HTML 文档请求删客户端 Accept-Encoding：删掉后 http.Transport 会自动补
 			// "gzip" 并对响应透明解压，令 rewriteHTML 拿到明文以注入 <base> 与 patch 脚本。
@@ -258,7 +368,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			relaxFrameAncestors(resp.Header)
-			rewriteSetCookie(resp, src.cookieTag, id, pubPrefix)
+			rewriteSetCookie(resp, src.cookieTag, id, pubPrefix, secureClient)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
 			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(src.cookieTag, id), target.Host, baseHref)
@@ -338,12 +448,37 @@ func rewriteOutboundCookies(out *http.Request, tag string, id int64) {
 	}
 }
 
-// rewriteSetCookie 重写上游下发的 Set-Cookie，做命名空间隔离：
+// rewriteOutboundOriginReferer 把指向 ops-site 的 Origin/Referer 还原成上游源，
+// 防止上游 WAF/CSRF 校验因浏览器发出的 ops-site Origin（如 localhost:3002）拒绝登录或写请求。
+func rewriteOutboundOriginReferer(out *http.Request, target *url.URL, pubPrefix string) {
+	upstreamOrigin := target.Scheme + "://" + target.Host
+	if out.Header.Get("Origin") != "" {
+		out.Header.Set("Origin", upstreamOrigin)
+	}
+	ref := out.Header.Get("Referer")
+	if ref == "" {
+		return
+	}
+	if ru, err := url.Parse(ref); err == nil {
+		path := "/"
+		if strings.HasPrefix(ru.Path, pubPrefix) {
+			path = "/" + strings.TrimLeft(strings.TrimPrefix(ru.Path, pubPrefix), "/")
+		}
+		rebuilt := upstreamOrigin + path
+		if ru.RawQuery != "" {
+			rebuilt += "?" + ru.RawQuery
+		}
+		out.Header.Set("Referer", rebuilt)
+	}
+}
+
+// rewriteSetCookie 重写上游下发的 Set-Cookie，做命名空间隔离与同源适配：
 //   - 名字加本站点前缀（__pN_），杜绝与外壳 ops_session 或他站点同名 cookie 互相覆盖；
-//   - Path 收敛到代理前缀，令浏览器只在访问本代理站点时回传，配合 rewriteOutboundCookies 还原。
-//
-// Domain 一律清除（cookie 属于 ops-site 域，不能带上游域），Secure 保持上游原值。
-func rewriteSetCookie(resp *http.Response, tag string, id int64, pubPrefix string) {
+//   - Path 收敛到代理前缀，令浏览器只在访问本代理站点时回传，配合 rewriteOutboundCookies 还原；
+//   - Domain 一律清除（cookie 属于 ops-site 域）；
+//   - SameSite 统一置 Lax（避免上游 SameSite=Strict / SameSite=None 在同源 iframe 或本地 HTTP 失效）；
+//   - Secure 跟随客户端到 ops-site 的连接协议（HTTPS=true，本地 HTTP=false，防本地开发被拒收）。
+func rewriteSetCookie(resp *http.Response, tag string, id int64, pubPrefix string, secure bool) {
 	vals := resp.Header.Values("Set-Cookie")
 	if len(vals) == 0 {
 		return
@@ -357,6 +492,8 @@ func rewriteSetCookie(resp *http.Response, tag string, id int64, pubPrefix strin
 		nc.Name = prefix + c.Name
 		nc.Path = pubPrefix
 		nc.Domain = ""
+		nc.SameSite = http.SameSiteLaxMode
+		nc.Secure = secure
 		resp.Header.Add("Set-Cookie", nc.String())
 	}
 }

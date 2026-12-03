@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+/* 设计 token 与分析站（analytics-site/web/src/style.css）一致，名称也保持相同，
+   便于两站共用组件写法。accent-hover / shell-active 是分析站里写死的颜色值。 */
+@theme {
+  --color-ink: #172538;
+  --color-muted: #68788c;
+  --color-panel: #ffffff;
+  --color-line: #e2e8f0;
+  --color-accent: #126f68;
+  --color-accent-hover: #09574f;
+  --color-shell: #101e31;
+  --color-shell-active: #1c3c49;
+  --font-sans: Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* 元素基线放在 base 层，页面需要换行等例外时可用工具类覆盖。 */
+@layer base {
+  :root {
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    background: #f3f6fa;
+    font-size: 14px;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+  }
+
+  body {
+    min-width: 320px;
+    background: #f3f6fa;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid #0d9488;
+    outline-offset: 2px;
+  }
+
+  input,
+  select {
+    min-width: 0;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  th {
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 600;
+    background: #f8fafc;
+    color: #607087;
+    text-align: left;
+  }
+
+  td,
+  th {
+    padding: 11px 14px;
+    border-bottom: 1px solid #edf1f6;
+  }
+
+  td {
+    white-space: nowrap;
+    font-size: 13px;
+  }
+
+  tr:hover td {
+    background: #fafcfe;
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .kpi {
+    min-height: 108px;
+  }
+
+  .scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+}
+
+/* iframe 承载的旧 Feature 页面：结构沿用迁移前外壳，mobile-frame.ts 依赖这些属性。 */
+.ops-frame {
+  min-height: 0;
+}
+
+html:has(.ops-frame iframe[data-ops-overlay-open]) {
+  overflow: hidden;
+}
+
+.ops-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #f3f6fa;
+}

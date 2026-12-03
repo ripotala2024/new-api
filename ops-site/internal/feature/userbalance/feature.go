@@ -3,7 +3,6 @@ package userbalance
 import (
 	"context"
 	"database/sql"
-	"io/fs"
 	"net/http"
 	"os"
 	"strconv"
@@ -74,17 +73,10 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	}}
 }
 
-// mountUI 挂内嵌页 + 静态资源；与 API 是否可用无关，始终挂载（页内自行展示错误）。
+// mountUI 页面已迁移为 SPA 原生页（web/src/features/userbalance），旧地址重定向到外壳。
+// 与 API 是否可用无关，始终挂载（页内自行展示错误）。
 func (f *Feature) mountUI(r shell.Router) {
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
-	if uiSub, err := fs.Sub(uiFS, "ui"); err == nil {
-		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
-			http.StripPrefix("/f/userbalance/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
-		})
-	}
+	r.Handle(http.MethodGet, "/", shell.RedirectToApp)
 }
 
 // pollIntervalFromEnv 读 OPS_USERBALANCE_POLL_SEC（秒），非法或缺省回落 defaultPollInterval。

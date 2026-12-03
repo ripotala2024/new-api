@@ -103,15 +103,15 @@ func TestAlert4xxCarriesToken(t *testing.T) {
 	j, _, n := newNotifyFixture(t, []upstream.LogRow{{
 		ID: 1, Type: 5, CreatedAt: 900, Username: "bob",
 		TokenID: 88, TokenName: "测试令牌", ModelName: "gpt-4",
-		RequestID: "req-x", Content: "invalid api key",
-		Other: `{"status_code":401}`,
+		RequestID: "req-x", Content: "rate limit exceeded",
+		Other: `{"status_code":429}`,
 	}}, 1000)
 
 	require.NoError(t, j.runOnce(context.Background()))
 	require.Len(t, n.sent, 1)
 	assert.Contains(t, n.sent[0], "测试令牌", "告警须带触发用户的令牌名")
-	assert.Contains(t, n.sent[0], "401", "须带状态码")
-	assert.Contains(t, n.sent[0], "invalid api key", "须带报错内容")
+	assert.Contains(t, n.sent[0], "429", "须带状态码")
+	assert.Contains(t, n.sent[0], "rate limit exceeded", "须带报错内容")
 }
 
 // TestHandledEventStopsAlerting 验证事件处置后不再推送——本次需求的核心约束。
@@ -131,7 +131,7 @@ func TestHandledEventStopsAlerting(t *testing.T) {
 	require.Len(t, events, 1)
 	require.NoError(t, s.HandleEvent(ctx, events[0].ID, StatusHandled, "已联系上游修复", "ops", 1100))
 
-	// 处置后即便时间推进到远超第 3 报门槛，也不该再推。
+	// 处置后即便时间推进很久，也不该再推。
 	j.now = func() int64 { return 100000 }
 	j.alertGate.now = func() int64 { return 100000 }
 	require.NoError(t, j.runOnce(ctx))
@@ -139,7 +139,7 @@ func TestHandledEventStopsAlerting(t *testing.T) {
 }
 
 // TestHandleEventClearsGateState 验证处置会清掉收敛记录，
-// 使事件改回未处理后从首报重新计次，而不是沿用已发满 3 报的静默态。
+// 使事件改回未处理后从首报重新计次，而不是沿用已发过的静默态。
 func TestHandleEventClearsGateState(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
@@ -263,4 +263,102 @@ func TestChannelLabelFallback(t *testing.T) {
 	assert.Equal(t, "Azure", channelLabel(7, "Azure"))
 	assert.Equal(t, "#7", channelLabel(7, ""), "无名字回落 #ID")
 	assert.Equal(t, "—", channelLabel(0, ""), "两者皆无用占位符")
+}
+
+// TestPollAndAlertIgnores401And403 验证 401/403 报错既不创建事件也不推送告警，
+// 同时不影响同批其他状态码（如 502）正常建事件与告警。
+func TestPollAndAlertIgnores401And403(t *testing.T) {
+	j, s, n := newNotifyFixture(t, []upstream.LogRow{
+		{ID: 1, Type: 5, CreatedAt: 900, Username: "alice", TokenID: 11, TokenName: "tk-401",
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "req-401",
+			Content: "invalid api key", Other: `{"status_code":401}`},
+		{ID: 2, Type: 5, CreatedAt: 901, Username: "bob", TokenID: 22, TokenName: "tk-403",
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "req-403",
+			Content: "forbidden", Other: `{"status_code":403}`},
+		{ID: 3, Type: 5, CreatedAt: 902, Username: "carol", TokenID: 33, TokenName: "tk-502",
+			ChannelID: 8, ModelName: "gpt-4o", RequestID: "req-502",
+			Content: "bad gateway", Other: `{"status_code":502}`},
+	}, 1000)
+	ctx := context.Background()
+
+	require.NoError(t, j.runOnce(ctx))
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total, "401 与 403 不得创建事件，仅 502 入库建事件")
+	assert.Equal(t, 502, events[0].StatusCode)
+
+	require.Len(t, n.sent, 1, "只应推送 502 告警，401/403 不得报警")
+	assert.Contains(t, n.sent[0], "502")
+	assert.NotContains(t, n.sent[0], "401")
+	assert.NotContains(t, n.sent[0], "403")
+}
+
+// TestPushUnhandledAlertsSkipsExisting401And403 验证即便库里已有未处理的 401/403 存量事件，
+// 轮询推告警时也必须跳过，不得触发钉钉报警或写入收敛态。
+func TestPushUnhandledAlertsSkipsExisting401And403(t *testing.T) {
+	j, s, n := newNotifyFixture(t, nil, 1000)
+	ctx := context.Background()
+
+	for i, code := range []int{401, 403} {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO error_event(
+				merge_key, merge_kind, station_id, status_code, channel_id, channel_name,
+				model_name, username, token_name, first_content,
+				first_request_id, first_upstream_request_id, first_seen, last_seen,
+				log_count, status, created_at
+			) VALUES (?,'','biz1',?,7,'ch-7','gpt-4','alice','tk','err','r1','u1',900,900,1,'unhandled',900)`,
+			fmt.Sprintf("legacy-%d", i), code)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, j.runOnce(ctx))
+	assert.Empty(t, n.sent, "存量 401/403 未处理事件不得触发告警")
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	for _, ev := range events {
+		_, found, gateErr := s.GetAlertState(ctx, ev.ID)
+		require.NoError(t, gateErr)
+		assert.False(t, found, "跳过的 401/403 事件不应写入 alert_state")
+	}
+}
+
+// TestRealertPushesAgainAfterBurst 端到端验证再次告警：首报后事件一直未处置，
+// 开启阈值后窗口内批量复发会再推一条「再次告警」，文案带次序、新增条数与重发规则。
+func TestRealertPushesAgainAfterBurst(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	n := &fakeNotifier{}
+	reg := station.New([]station.Station{{ID: "biz1", Name: "智源业务站"}}, "")
+	up := &fakeUpstream{rows: []upstream.LogRow{{ID: 1, Type: 5, CreatedAt: 900,
+		ChannelID: 7, ModelName: "gpt-4", Content: "boom", Other: `{"status_code":502}`}}}
+	j := NewPollJob(s, func(string) upstream.Upstream { return up }, reg, n, "", nil)
+	var now int64 = 1000
+	j.now = func() int64 { return now }
+	j.alertGate.now = func() int64 { return now }
+	require.NoError(t, s.SaveConfig(ctx, Config{RealertWindowMin: 10, RealertMinLogs: 3}, "ops", 1000))
+
+	require.NoError(t, j.runOnce(ctx))
+	require.Len(t, n.sent, 1, "首报")
+	assert.Contains(t, n.sent[0], "3 条将再次提醒", "首报尾注应说明重发规则")
+
+	// 10 天后同一合并键批量复发 3 条。
+	now = 10 * 86400
+	up.rows = nil
+	for i := int64(0); i < 3; i++ {
+		up.rows = append(up.rows, upstream.LogRow{ID: 100 + i, Type: 5, CreatedAt: now - 60 + i,
+			ChannelID: 7, ModelName: "gpt-4", Content: "boom", Other: `{"status_code":502}`})
+	}
+	require.NoError(t, j.runOnce(ctx))
+	require.Len(t, n.sent, 2, "窗口内批量复发应再次告警")
+	md := n.sent[1]
+	assert.Contains(t, md, "报错事件再次告警")
+	assert.Contains(t, md, "第 2 次")
+	assert.Contains(t, md, "新增 **3** 条")
+	assert.Contains(t, md, "累计 4 条")
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	assert.Len(t, events, 1, "复发报错应合并进原事件而非新建")
 }

@@ -41,10 +41,10 @@ func isDuplicateColumn(err error) bool {
 func (s *Store) GetConfig(ctx context.Context) (Config, error) {
 	var c Config
 	err := s.db.QueryRowContext(ctx,
-		`SELECT threshold_ms, ratio_pct, window_sec, poll_sec, min_samples, updated_at, updated_by
+		`SELECT threshold_ms, ratio_pct, window_sec, poll_sec, min_samples, retention_days, updated_at, updated_by
 		   FROM lat_config WHERE id=1`).
 		Scan(&c.ThresholdMs, &c.RatioPct, &c.WindowSec, &c.PollSec, &c.MinSamples,
-			&c.UpdatedAt, &c.UpdatedBy)
+			&c.RetentionDays, &c.UpdatedAt, &c.UpdatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DefaultConfig(), nil
 	}
@@ -56,19 +56,31 @@ func (s *Store) GetConfig(ctx context.Context) (Config, error) {
 
 // SaveConfig 写全局配置（upsert 到 id=1）。调用方须先过 ValidateConfig。
 func (s *Store) SaveConfig(ctx context.Context, c Config, operator string, now int64) error {
+	// 旧调用方省略保留期时，保留原配置；首次写入使用 7 天。
+	if c.RetentionDays == 0 {
+		old, err := s.GetConfig(ctx)
+		if err != nil {
+			return err
+		}
+		c.RetentionDays = old.RetentionDays
+	}
+	if c.RetentionDays < 1 || c.RetentionDays > 365 {
+		return fmt.Errorf("保留天数需在 1..365 之间")
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO lat_config(id, threshold_ms, ratio_pct, window_sec, poll_sec,
-			min_samples, updated_at, updated_by)
-		 VALUES (1,?,?,?,?,?,?,?)
+			min_samples, retention_days, updated_at, updated_by)
+		 VALUES (1,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 			threshold_ms=excluded.threshold_ms,
 			ratio_pct=excluded.ratio_pct,
 			window_sec=excluded.window_sec,
 			poll_sec=excluded.poll_sec,
 			min_samples=excluded.min_samples,
+			retention_days=excluded.retention_days,
 			updated_at=excluded.updated_at,
 			updated_by=excluded.updated_by`,
-		c.ThresholdMs, c.RatioPct, c.WindowSec, c.PollSec, c.MinSamples, now, operator)
+		c.ThresholdMs, c.RatioPct, c.WindowSec, c.PollSec, c.MinSamples, c.RetentionDays, now, operator)
 	return err
 }
 

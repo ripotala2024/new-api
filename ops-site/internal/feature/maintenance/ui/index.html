@@ -2,15 +2,8 @@
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>数据维护 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-.op{border:1px solid #fecaca;border-radius:12px;padding:18px 20px;margin-bottom:16px;background:var(--surface);}
-.op h3{font-size:15px;font-weight:600;color:#b91c1c;margin-bottom:4px;}
-.op .desc{font-size:13px;color:var(--fg-muted);}
-.op .row{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap;font-size:13px;color:var(--fg-muted);}
-.op input{padding:8px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;outline:none;font-family:inherit;}
-.op input:focus{border-color:var(--accent);}
-.out{margin-top:10px;font-size:13px;}.out.ok{color:#16a34a;}.out.err{color:#dc2626;}
-</style></head><body class="ops-shell">
+<link rel="stylesheet" href="/static/tailwind.css">
+</head><body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="maintenance">
 <main class="ops-main">
   <div class="ops-page-sub">清理主站旧日志 / 配额数据（破坏性，需输入确认词）</div>
 

@@ -3,7 +3,6 @@ package userbalance
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -32,61 +31,15 @@ func mountForTest(t *testing.T, deps shell.Deps) *http.ServeMux {
 	return mux
 }
 
-// TestMountServesIndexPage 功能页根路径必须返回内嵌 HTML。
-// 依赖缺失时也要能打开页面（页内自行提示错误），不能整页 404/503。
-func TestMountServesIndexPage(t *testing.T) {
+// TestMountRedirectsPageToApp 页面已迁移为 SPA 原生页：旧地址（书签、其他页面的链接）
+// 必须落到外壳中的同一页面。依赖缺失时也一样，页面自行展示接口错误，不能整页 404/503。
+func TestMountRedirectsPageToApp(t *testing.T) {
 	mux := mountForTest(t, shell.Deps{}) // 故意不给 LocalDB/Stations，走降级分支
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/userbalance/", nil))
 
-	require.Equal(t, http.StatusOK, rec.Code, "依赖缺失时页面仍须可打开")
-	assert.Contains(t, rec.Header().Get("Content-Type"), "text/html")
-	body := rec.Body.String()
-	assert.Contains(t, body, "用户余额监控")
-	assert.Contains(t, body, `id="tbody"`, "表格挂载点必须存在")
-}
-
-// TestMountServesAppJS app.js 走 /f/userbalance/ui/ 静态路由。
-// index.html 里硬编码了这个 URL，若 StripPrefix 前缀写错会 404、整页 JS 失效，
-// 而后端单测完全发现不了。
-func TestMountServesAppJS(t *testing.T) {
-	mux := mountForTest(t, shell.Deps{})
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/userbalance/ui/app.js", nil))
-
-	require.Equal(t, http.StatusOK, rec.Code, "app.js 必须能被 index.html 引用到")
-	body := rec.Body.String()
-	assert.Contains(t, body, "/f/userbalance/api", "app.js 应含 API 前缀常量")
-	assert.NotEmpty(t, body)
-}
-
-// TestIndexHTMLReferencesServableAssets index.html 里引用的每个本功能静态资源
-// 都必须真能取到——防止改了文件名却忘了同步 HTML。
-func TestIndexHTMLReferencesServableAssets(t *testing.T) {
-	mux := mountForTest(t, shell.Deps{})
-	html := string(indexHTML)
-
-	// 提取 src="/f/userbalance/..." 的引用
-	const marker = `src="/f/userbalance/`
-	var refs []string
-	for rest := html; ; {
-		i := strings.Index(rest, marker)
-		if i < 0 {
-			break
-		}
-		rest = rest[i+len(`src="`):]
-		end := strings.IndexByte(rest, '"')
-		require.Positive(t, end, "src 属性未闭合")
-		refs = append(refs, rest[:end])
-		rest = rest[end:]
-	}
-	require.NotEmpty(t, refs, "index.html 应至少引用一个本功能静态资源")
-
-	for _, ref := range refs {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ref, nil))
-		assert.Equal(t, http.StatusOK, rec.Code, "index.html 引用的 %s 取不到", ref)
-	}
+	require.Equal(t, http.StatusFound, rec.Code)
+	assert.Equal(t, "/app/#%2Ff%2Fuserbalance%2F", rec.Header().Get("Location"))
 }
 
 // TestMountDegradesAPIsWhenDepsMissing 依赖缺失时 API 回 503 且带可读错误，

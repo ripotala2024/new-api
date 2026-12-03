@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>登录关联系统 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/tailwind.css">
+<style>
+body[data-ops-page="datasource-login"] .ops-main{padding:12px;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
+body[data-ops-page="datasource-login"] .linked-login-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;margin-bottom:10px;border:1px solid var(--border);border-radius:12px;background:var(--surface);flex:0 0 auto;}
+body[data-ops-page="datasource-login"] .linked-login-title{font-size:15px;font-weight:700;color:var(--fg-strong);}
+body[data-ops-page="datasource-login"] .linked-login-hint{margin-top:3px;font-size:12px;color:var(--fg-muted);}
+body[data-ops-page="datasource-login"] .linked-login-actions{display:flex;gap:8px;flex:0 0 auto;}
+body[data-ops-page="datasource-login"] .linked-login-frame{position:relative;flex:1 1 auto;min-height:0;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:#f8fafc;}
+body[data-ops-page="datasource-login"] .linked-login-frame iframe{width:100%;height:100%;border:0;background:#fff;}
+body[data-ops-page="datasource-login"] .linked-login-state{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(248,250,252,.96);color:var(--fg-muted);font-size:13px;text-align:center;}
+@media(max-width:768px){
+  body[data-ops-page="datasource-login"] .ops-main{padding:8px 10px calc(var(--m-tabbar-h,56px) + env(safe-area-inset-bottom) + 8px);height:calc(100vh - var(--m-topbar-h,52px));}
+  body[data-ops-page="datasource-login"] .linked-login-head{align-items:flex-start;padding:10px 12px;}
+  body[data-ops-page="datasource-login"] .linked-login-title{font-size:14px;}
+  body[data-ops-page="datasource-login"] .linked-login-hint{font-size:11px;}
+  body[data-ops-page="datasource-login"] .linked-login-actions{flex-direction:column;}
+  body[data-ops-page="datasource-login"] .linked-login-actions .ops-btn{min-height:34px;padding:0 9px;font-size:11px;white-space:nowrap;}
+}
+</style>
+</head>
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-login">
+<script>
+(function(){
+  if (window.top !== window.self) {
+    window.OPS_EMBED_NO_CHROME = true;
+    document.body.classList.add("ops-embed");
+  }
+  var params = new URLSearchParams(location.search);
+  var id = params.get("id") || "";
+  var fallback = "/f/datasource/view?id=" + encodeURIComponent(id);
+  var requested = params.get("return") || fallback;
+  window.OPS_LOGIN_SITE_ID = id;
+  window.OPS_LOGIN_RETURN = requested.indexOf("/") === 0 && requested.indexOf("//") !== 0 ? requested : fallback;
+  window.OPS_ACTIVE = id ? "linked-sites:" + id : "linked-sites";
+})();
+</script>
+<main class="ops-main">
+  <div class="linked-login-head">
+    <div>
+      <div class="linked-login-title" id="loginTitle">登录关联系统</div>
+      <div class="linked-login-hint">请在下方页面完成登录。代理站点会自动接收并保存会话 Cookie 与本地登录令牌。</div>
+    </div>
+    <div class="linked-login-actions">
+      <button class="ops-btn" type="button" id="loginExternal" hidden>新窗口打开</button>
+      <button class="ops-btn ops-btn-primary" type="button" id="loginDone">完成登录</button>
+      <button class="ops-btn" type="button" id="loginBack">返回</button>
+    </div>
+  </div>
+  <div class="linked-login-frame">
+    <div class="linked-login-state" id="loginState">正在加载站点…</div>
+    <iframe id="loginFrame" title="关联系统登录页" referrerpolicy="no-referrer"></iframe>
+  </div>
+</main>
+<script src="/static/shell-nav.js"></script>
+<script>
+(function(){
+  var id = window.OPS_LOGIN_SITE_ID;
+  var frame = document.getElementById("loginFrame");
+  var state = document.getElementById("loginState");
+  var title = document.getElementById("loginTitle");
+  var fallback = "/f/datasource/view?id=" + encodeURIComponent(id);
+  function goBack(){ window.location.assign(window.OPS_LOGIN_RETURN || fallback); }
+  document.getElementById("loginDone").addEventListener("click", goBack);
+  document.getElementById("loginBack").addEventListener("click", goBack);
+  var externalButton = document.getElementById("loginExternal");
+  var externalURL = "";
+  externalButton.addEventListener("click", function(){
+    if (externalURL) window.open(externalURL, "_blank", "noopener,noreferrer");
+  });
+
+  function isProxyable(raw){
+    try{
+      var u = new URL(raw);
+      return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
+    }catch(_){ return false; }
+  }
+  function setFrame(url){
+    frame.src = isProxyable(url)
+      ? "/f/datasource/proxy/" + encodeURIComponent(id) + "/"
+      : url;
+  }
+  frame.addEventListener("load", function(){
+    state.style.display = "none";
+    try{
+      var loc = frame.contentWindow.location;
+      if(loc.origin === location.origin && loc.pathname === "/login"){
+        window.top.location.assign("/login?expired=1&return=" + encodeURIComponent(window.OPS_LOGIN_RETURN || fallback));
+      }
+    }catch(_){}
+  });
+  fetch("/f/datasource/api/linked/sites?category=linked", {credentials:"same-origin"})
+    .then(function(res){ if(!res.ok) throw new Error("站点列表加载失败"); return res.json(); })
+    .then(function(data){
+      var sites = Array.isArray(data.sites) ? data.sites : [];
+      var site = sites.filter(function(item){ return String(item.id) === String(id); })[0];
+      if(!site) throw new Error("站点不存在或已下线");
+      title.textContent = "登录：" + site.name;
+      externalURL = site.url;
+      externalButton.hidden = false;
+      setFrame(site.url);
+    })
+    .catch(function(err){
+      state.textContent = err.message || "站点加载失败";
+    });
+})();
+</script>
+</body>
+</html>

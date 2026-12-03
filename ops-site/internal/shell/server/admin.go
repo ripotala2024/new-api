@@ -1,18 +1,15 @@
 package server
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 )
-
-//go:embed admin_ui.html
-var adminHTML string
 
 // isSuperAdmin 判断是否为环境变量超管（与 authz gate 逻辑保持一致）。
 func (s *Server) isSuperAdmin(user string) bool {
@@ -26,6 +23,7 @@ func (s *Server) mountAdmin() {
 	// 用户 API
 	s.mux.HandleFunc("GET /admin/api/users", s.handleAdminListUsers)
 	s.mux.HandleFunc("POST /admin/api/users", s.handleAdminCreateUser)
+	s.mux.HandleFunc("POST /admin/api/users/real-name", s.handleAdminUpdateUserRealName)
 	s.mux.HandleFunc("POST /admin/api/users/role", s.handleAdminSetUserRole)
 	s.mux.HandleFunc("POST /admin/api/users/status", s.handleAdminSetUserStatus)
 	s.mux.HandleFunc("POST /admin/api/users/password", s.handleAdminResetPassword)
@@ -60,14 +58,13 @@ func decodeAdminJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// ── HTML 页面 ──────────────────────────────────────────────────────────────────
+// ── 页面入口 ──────────────────────────────────────────────────────────────────
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if !s.guardAdmin(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(adminHTML))
+	shell.RedirectToApp(w, r)
 }
 
 // ── 用户 API ───────────────────────────────────────────────────────────────────
@@ -90,6 +87,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Username string `json:"username"`
+		RealName string `json:"real_name"`
 		Password string `json:"password"`
 		RoleID   int64  `json:"role_id"`
 	}
@@ -105,11 +103,33 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "password must be at least 6 characters", http.StatusBadRequest)
 		return
 	}
-	if err := s.opts.Authz.CreateUser(body.Username, body.Password, body.RoleID); err != nil {
+	if err := s.opts.Authz.CreateUserWithRealName(body.Username, body.RealName, body.Password, body.RoleID); err != nil {
 		if errors.Is(err, authz.ErrDuplicate) {
 			http.Error(w, "username already exists", http.StatusConflict)
 			return
 		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminUpdateUserRealName(w http.ResponseWriter, r *http.Request) {
+	if !s.guardAdmin(w, r) {
+		return
+	}
+	var body struct {
+		ID       int64  `json:"id"`
+		RealName string `json:"real_name"`
+	}
+	if !decodeAdminJSON(w, r, &body) {
+		return
+	}
+	if body.ID <= 0 {
+		http.Error(w, "invalid user id", http.StatusBadRequest)
+		return
+	}
+	if err := s.opts.Authz.UpdateUserRealName(body.ID, body.RealName); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -242,26 +262,11 @@ func (s *Server) handleAdminListRoles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"roles": views})
 }
 
-// featureView 供前端权限矩阵使用的 feature 描述。
-type featureView struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-}
-
 func (s *Server) handleAdminListFeatures(w http.ResponseWriter, r *http.Request) {
 	if !s.guardAdmin(w, r) {
 		return
 	}
-	views := make([]featureView, 0, len(s.opts.AllFeatures))
-	for _, f := range s.opts.AllFeatures {
-		// 鉴权豁免项不出现在角色编辑器里：为它勾权限没有任何效果（authzGate 在
-		// PermLevel 之前就放行了），摆个无意义的复选框只会误导运维。
-		if authzExempt(f.ID()) {
-			continue
-		}
-		views = append(views, featureView{ID: f.ID(), Title: f.Title()})
-	}
-	writeJSON(w, map[string]any{"features": views})
+	writeJSON(w, map[string]any{"features": s.buildPermissionCatalog()})
 }
 
 func (s *Server) handleAdminCreateRole(w http.ResponseWriter, r *http.Request) {

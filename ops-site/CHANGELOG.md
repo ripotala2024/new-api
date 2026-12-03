@@ -5,6 +5,11 @@
 ## [Unreleased] — tokenaggr 管理员调整令牌额度 / datasource 新增 kiro 号池与 tinsura 万数站点类型
 
 ### Added
+- **报错监控新增「再次告警」阈值（通知设置）**：此前每个事件只推一次钉钉，事件未处置时后续报错持续合并进来却不再通知——例如 10 天前的未处理事件在 10 天后批量复发，钉钉群收不到任何消息。现在可在报错监控页筛选栏「通知设置」里配置「统计窗口 N 分钟 + 新增报错 M 条」：上次提醒后，最近 N 分钟内新合并进该事件的报错达到 M 条即再次推送，文案标题为「报错事件再次告警」并带第几次与新增条数。
+  - 计数起点按 `error_log.id` 水位（`alert_state.last_log_id`）而非推送时间，上游落库延迟导致的晚到日志不漏算、已报告过的不重算；只统计窗口内发生的报错，长期零星报错不会被攒到触发。
+  - 默认关闭（两项均为 0），保持原「只告警一次」行为；存量收敛记录迁移时补水位为当前最大日志 id，上线首轮不会把历史日志当成新报错。
+  - 配置存 errmon 本地库 `errmon_config` 单行表，接口 `GET/PUT /f/errmon/api/config`，轮询每轮重读，保存后下一轮生效无需重启。
+- 新增「扣费异常预警」：每分钟只采集数据源中非主站的异常消费记录，经共享钉钉组件通知；支持同步上游、手动录入最终美元金额和输入/缓存读取 token，以及查看处理历史。
 - **tokenaggr 支持按当前站点和筛选条件导出全部令牌**：新增 UTF-8 BOM CSV 下载，自动遍历所有分页，导出包含 `TokenRow` 的非敏感字段；Key 仍仅使用主站返回的脱敏值，上游分页失败时不生成半截文件。
 - **余额监控新增 `tinsura`（万数）站点类型，查账户级可用余额**（`balance_tinsura.go` 的 `QueryBalanceTinsura`）：Base URL 填 `https://console.tinsura.com`，SK 填 `sk-prov-` 前缀的 Management 管理密钥，鉴权走 `Authorization: Bearer` 头（非 `x-api-key`，与 kiro 不同）。
   - **取 `available_balance_usd` 而非 `balance_usd`**：前者已扣除 `reserved_usd` / `in_flight_usd` / `pending_settlement_usd`，是「还能发多少请求」的真实口径，与余额告警「够不够继续跑」的语义一致。后者是账面值，有大额在途结算时会显著高于可用额，拿它做阈值判断会漏报低余额。`available` 字段缺失时回退 `balance_usd`，避免上游改版后直接采集失败。
@@ -29,10 +34,18 @@
   - **已知残余风险（不隐瞒）**：主站写通道复用现有 `PUT /api/token/all` 覆写端点（零主站改动），read-modify-write 路径存在竞态——调整期间令牌若有消费，消费扣减会被覆写抹掉。已采取收窄措施：读到写之间无额外网络往返；审计 detail 同时记录 `before_quota` / `after_quota` 供事后对账。该风险已写入代码注释。
 
 ### Changed
+- **模型测试自动规范化 OpenAI 兼容地址**：用户填写站点根地址时自动补 `/v1`，已带 `/v1` 的地址不重复拼接，避免把 `/responses` 请求误发到前端页面；GPT 候选同步改为渠道实际可用的后缀型号。
+- **渠道健康页移动端改为“排行榜 / 概览 / 告警”分区**：默认进入排行榜，KPI 改为窄屏两列，排行榜行改为上下两层，避免移动端横向挤压。
+- **余额告警拆分为渠道余额与用户余额**：渠道余额沿用 datasource 监控目标，用户余额按当前站点读取 watches；两侧请求失败分别显示不可用状态，不伪造正常数量。
+- **暂时下线渠道质量与日志降级功能的运行时挂载**：不再出现在导航、路由和后台 job，源码、migration 与历史数据保留以便回滚。
 - **upstream 层补齐 6 个可写字段解析**（防覆写打零值）：`TokenRow` 新增 `Groups` / `SmartRouteEnabled` / `CrossGroupRetry` / `ChannelRouteEnabled` / `ChannelRouteID` / `DeptID`，`decodeTokenPage` 补解析。若不补，覆写时会把多分组令牌降级单分组、智能路由关闭、定向渠道路由丢失、令牌脱离部门。
 - **upstream 接口新增两个方法**：`TokenGetByID(ctx, id int64) (TokenRow, error)` 按 ID 精确读取单令牌（内部走 `TokenSearch` 翻页定位）；`TokenUpdateQuota(ctx, row TokenRow, newQuota int64) error` 按完整字段构造 PUT body，仅 `remain_quota` 换成 `newQuota`。
 - **shell.Deps 新增 `Audit` 审计入口**：`Audit func(featureID, detail string, r *http.Request)`，feature 侧可写带 detail JSON 的细粒度审计。`serve.go` 后置注入闭包（闭包内取当前登录用户 + 写 `authzStore.WriteAudit`）。nil 安全，feature 侧判空后调用。
 - **authz 包扩表幂等**：`Migrations()` 尾部追加 `ALTER TABLE ops_audit ADD COLUMN detail TEXT`（`localstore.DB` 已容忍 duplicate column，天然幂等）。`AuditEntry` 加 `Detail string`，`ListAudit` 扫描时用 `sql.NullString` 归一化旧行（旧行 detail 为 NULL）。
+
+### Fixed
+- 修复关联站点的登录状态路由与通配 `HEAD` 代理路由冲突导致 ops-site 无法启动的问题。普通 `HEAD` 请求仍可经代理转发。
+- **移动端功能页的弹窗和滚动**：同源页面随外层滚动时，表单和确认弹窗仍在当前屏幕内，打开时锁定背景滚动。嵌入页只在正文高度变化时调整尺寸，不再在空闲时逐帧重排。
 
 ### Technical Notes
 - 碰横切外壳的理由：审计粒度需求要求 feature 能自写带 detail 的审计，故需扩 `shell.Deps`（符合铁律「改外壳要有充分理由」的例外）。

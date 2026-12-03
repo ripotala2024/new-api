@@ -34,9 +34,12 @@ func Migrations() []string {
 			window_sec    INTEGER NOT NULL DEFAULT 0,  -- 判定窗口（秒）
 			poll_sec      INTEGER NOT NULL DEFAULT 0,  -- 轮询周期（秒）
 			min_samples   INTEGER NOT NULL DEFAULT 0,  -- 窗口内最少调用数，不足不判定
+			retention_days INTEGER NOT NULL DEFAULT 7,
 			updated_at    INTEGER NOT NULL DEFAULT 0,
 			updated_by    TEXT    NOT NULL DEFAULT ''
 		)`,
+
+		`ALTER TABLE lat_config ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 7`,
 
 		// lat_sample：命中样本（延迟 ≥ 阈值的那条调用）的本地副本。
 		// 只存命中的，不存窗口内全量——全量是为了算占比，算完即弃，落库无意义且量大。

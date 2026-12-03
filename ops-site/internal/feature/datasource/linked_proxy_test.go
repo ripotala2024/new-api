@@ -3,6 +3,7 @@ package datasource
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,17 +18,19 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 )
 
-// newProxyMux 用 store + 一个已登记站点构造带代理路由的 ServeMux，返回 mux 与站点 id。
-// ServeMux 负责填充 {id}/{path...} 的 PathValue。
+type linkedProxyTestRouter struct{ mux *http.ServeMux }
+
+func (r linkedProxyTestRouter) Handle(method, pattern string, h http.HandlerFunc) {
+	r.mux.HandleFunc(method+" /f/datasource"+pattern, h)
+}
+
+// newProxyMux 用真实的关联站点路由构造 ServeMux，返回 mux 与站点 id。
 func newProxyMux(t *testing.T, store *datasourcestore.Store, siteURL string) (*http.ServeMux, int64) {
 	t.Helper()
 	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "t", URL: siteURL, Sort: 1})
 	require.NoError(t, err)
-	ph := newLinkedProxyHandler(store, nil)
 	mux := http.NewServeMux()
-	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodHead} {
-		mux.HandleFunc(m+" "+proxyMountPrefix+"{id}/{path...}", ph.Serve)
-	}
+	mountLinkedProxyRoutes(linkedProxyTestRouter{mux: mux}, newLinkedProxyHandler(store, nil))
 	return mux, id
 }
 
@@ -37,6 +40,39 @@ func proxyGet(t *testing.T, mux *http.ServeMux, id int64, tail string) *http.Res
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	return rr.Result()
+}
+
+func TestProxy_HeadAndAuthStatusRoutes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/assets/app.css" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Upstream-Method", r.Method)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
+	mux, id := newProxyMux(t, newLinkedTestStore(t), upstream.URL)
+	base := "/f/datasource/proxy/" + strconv.FormatInt(id, 10)
+	cases := []struct {
+		method string
+		path   string
+		header string
+		want   string
+	}{
+		{http.MethodHead, "/assets/app.css", "X-Upstream-Method", http.MethodHead},
+		{http.MethodGet, "/__ops/auth-status", "Content-Type", "application/json; charset=utf-8"},
+		{http.MethodHead, "/__ops/auth-status", "Content-Type", "application/json; charset=utf-8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(tc.method, base+tc.path, nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get(tc.header))
+		})
+	}
 }
 
 func TestProxy_IPHTTPSite_ForwardsRootAndInjectsBase(t *testing.T) {
@@ -137,10 +173,95 @@ func TestProxy_UnknownID_404(t *testing.T) {
 
 func TestProxy_NonProxyableSite_400(t *testing.T) {
 	store := newLinkedTestStore(t)
-	// 登记一个 https 域名站点：不该走反代，handler 应拒绝。
-	mux, id := newProxyMux(t, store, "https://example.com")
+	// 非 http/https 协议不得走反代，handler 应拒绝。
+	mux, id := newProxyMux(t, store, "ftp://example.com")
 	resp := proxyGet(t, mux, id, "")
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestProxy_RewritesStrictSecureCookieAndOrigin 回归：关联站点（如 new-api 主站）
+// 下发 SameSite=Strict; Secure 的 session Cookie 时，经反代后 SameSite 必须降为 Lax，
+// Secure 跟随客户端到 ops-site 的协议（本地 HTTP=false，HTTPS/X-Forwarded-Proto=https 时为 true）；
+// 同时出站 Origin/Referer 还原为上游源，防止跨站策略或 WAF 拒收登录态。
+func TestProxy_RewritesStrictSecureCookieAndOrigin(t *testing.T) {
+	var gotOrigin, gotReferer string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		gotReferer = r.Header.Get("Referer")
+		http.SetCookie(w, &http.Cookie{
+			Name:     "session",
+			Value:    "tok-123",
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteStrictMode,
+		})
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+	cp := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	// 1. 本地 HTTP 客户端访问：Secure=false、SameSite=Lax，且 Origin/Referer 还原为上游。
+	req := httptest.NewRequest(http.MethodPost, prefix+"api/user/login", nil)
+	req.Header.Set("Origin", "http://localhost:3002")
+	req.Header.Set("Referer", "http://localhost:3002"+prefix+"login?next=1")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, upstream.URL, gotOrigin)
+	assert.Equal(t, upstream.URL+"/login?next=1", gotReferer)
+
+	var sess *http.Cookie
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == cp+"session" {
+			sess = c
+			break
+		}
+	}
+	require.NotNil(t, sess)
+	assert.Equal(t, http.SameSiteLaxMode, sess.SameSite)
+	assert.False(t, sess.Secure)
+	assert.Equal(t, prefix, sess.Path)
+
+	// 2. HTTPS 反向代理入站（X-Forwarded-Proto: https）：Secure=true。
+	httpsReq := httptest.NewRequest(http.MethodPost, prefix+"api/user/login", nil)
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsRR := httptest.NewRecorder()
+	mux.ServeHTTP(httpsRR, httpsReq)
+	require.Equal(t, http.StatusOK, httpsRR.Code)
+	sess = nil
+	for _, c := range httpsRR.Result().Cookies() {
+		if c.Name == cp+"session" {
+			sess = c
+			break
+		}
+	}
+	require.NotNil(t, sess)
+	assert.True(t, sess.Secure)
+	assert.Equal(t, http.SameSiteLaxMode, sess.SameSite)
+}
+
+func TestIsProxyableLinkedURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"https://api.lingmiaoai.com", true},
+		{"http://39.105.49.169:30000/console", true},
+		{"https://zyapi.xmsxb.com/", true},
+		{"ftp://example.com", false},
+		{"javascript:alert(1)", false},
+		{"/relative/path", false},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.raw)
+		require.NoError(t, err, c.raw)
+		assert.Equal(t, c.want, isProxyableLinkedURL(u), c.raw)
+	}
 }
 
 func TestProxy_RedirectRewrite(t *testing.T) {
@@ -280,6 +401,52 @@ func TestProxy_OutboundRestoresPrefixedCookie(t *testing.T) {
 	assert.NotContains(t, gotCookie, "__p999_", "他站点前缀 cookie 应丢弃")
 	assert.NotContains(t, gotCookie, "shell", "外壳会话不外泄")
 	assert.Contains(t, gotCookie, "plain=keep", "普通 cookie 透传")
+}
+
+// TestProxy_AuthStatusAndClear 验证代理站点的会话 Cookie 状态可见，并可由管理员清除。
+func TestProxy_AuthStatusAndClear(t *testing.T) {
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, "http://127.0.0.1:1/")
+	prefix := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	statusPath := proxyMountPrefix + strconv.FormatInt(id, 10) + linkedAuthStatusPath
+	req := httptest.NewRequest(http.MethodGet, statusPath, nil)
+	req.AddCookie(&http.Cookie{Name: prefix + "ops_session", Value: "biz-sess"})
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	resp := rr.Result()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var before linkedAuthStatus
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&before))
+	assert.True(t, before.Proxyable)
+	assert.True(t, before.HasSession)
+	assert.Equal(t, 1, before.CookieCount)
+
+	clearPath := proxyMountPrefix + strconv.FormatInt(id, 10) + linkedAuthClearPath
+	clearReq := httptest.NewRequest(http.MethodPost, clearPath, nil)
+	clearReq.AddCookie(&http.Cookie{Name: prefix + "ops_session", Value: "biz-sess"})
+	clearRR := httptest.NewRecorder()
+	mux.ServeHTTP(clearRR, clearReq)
+	clearResp := clearRR.Result()
+	require.Equal(t, http.StatusOK, clearResp.StatusCode)
+
+	var after linkedAuthStatus
+	require.NoError(t, json.NewDecoder(clearResp.Body).Decode(&after))
+	assert.True(t, after.Cleared)
+	assert.False(t, after.HasSession)
+	assert.Equal(t, 0, after.CookieCount)
+
+	var deleted *http.Cookie
+	for _, cookie := range clearResp.Cookies() {
+		if cookie.Name == prefix+"ops_session" {
+			deleted = cookie
+			break
+		}
+	}
+	require.NotNil(t, deleted)
+	assert.Equal(t, -1, deleted.MaxAge)
+	assert.Equal(t, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", deleted.Path)
 }
 
 // TestProxy_InjectsStorageNamespace 回归：HTML 响应注入的运行时脚本必须含 Storage

@@ -5,25 +5,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>关联系统 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/tailwind.css">
 <style>
-/* 主区占满，iframe 铺满可用高度 */
-.ops-main.portal-view{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
-.pv-frame-wrap{position:relative;flex:1 1 auto;min-height:0;background:#f8fafc;}
-.pv-frame-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;}
-/* 失败/空态浮层 */
-.pv-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(248,250,252,.96);text-align:center;padding:24px;z-index:2;}
-.pv-overlay.show{display:flex;}
-.pv-overlay .pv-title{font-size:15px;font-weight:600;color:#334155;}
-.pv-overlay .pv-desc{font-size:13px;color:#64748b;max-width:420px;line-height:1.6;}
+body[data-ops-page="datasource-view"] .pv-login-btn{position:absolute;top:12px;right:12px;z-index:3;min-height:34px;padding:0 11px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.94);color:var(--fg-muted);font-size:12px;cursor:pointer;box-shadow:0 2px 8px rgba(15,23,42,.08)}
+body[data-ops-page="datasource-view"] .pv-frame-wrap{overflow:hidden}
+body[data-ops-page="datasource-view"] .pv-frame-wrap iframe{overflow:auto}
+body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--accent);color:var(--accent)}
+@media(max-width:768px){body[data-ops-page="datasource-view"] .pv-login-btn{top:8px;right:8px;min-height:32px;padding:0 9px;font-size:11px}}
 </style>
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-view">
 <main class="ops-main portal-view">
   <div class="pv-frame-wrap" id="pv-frame-wrap">
     <div class="pv-overlay" id="pv-overlay">
       <div class="pv-title" id="pv-ov-title">该站点可能禁止内嵌显示</div>
       <div class="pv-desc" id="pv-ov-desc">部分站点设置了禁止被 iframe 嵌入的安全策略，无法在此内嵌浏览。</div>
     </div>
+    <button class="pv-login-btn" id="pv-login-btn" type="button" data-ops-write>手动登录</button>
   </div>
 </main>
 
@@ -35,15 +33,12 @@
   // 有 id → "linked-sites:<id>"；无 id（默认选首站）→ "linked-sites"。
   window.OPS_ACTIVE = id ? "linked-sites:" + id : "linked-sites";
 
-  // isProxyable：http 协议且 host 是 IP（IPv4 或含冒号的 IPv6）→ 走服务端反代。
-  // 与后端 isProxyableIPHTTP 等价，前端判定仅决定 iframe 指向，后端会二次校验。
+  // isProxyable：已登记的 http/https 关联站点统一走服务端反代（同源 iframe + 会话 Cookie 隔离），
+  // 解决 SameSite=Strict 的 HTTPS 业务站在跨站 iframe 中无法保持登录态的问题。
   function isProxyable(raw) {
     try {
       var u = new URL(raw);
-      if (u.protocol !== "http:") return false;
-      var host = u.hostname; // 已去端口；IPv6 去掉方括号
-      var ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-      return ipv4.test(host) || host.indexOf(":") >= 0;
+      return (u.protocol === "http:" || u.protocol === "https:") && !!u.hostname;
     } catch (_) { return false; }
   }
 
@@ -59,6 +54,34 @@
   }
   function hideOverlay() {
     overlay.classList.remove("show");
+  }
+
+  var loginButton = document.getElementById("pv-login-btn");
+  function syncManualLoginPerm(sid) {
+    if (!loginButton || !window.OpsPerm) return;
+    window.OpsPerm.ready().then(function () {
+      var permID = sid ? "linked-site:" + sid : "datasource-linked";
+      var writable = window.OpsPerm.canWrite(permID);
+      loginButton.disabled = !writable;
+      loginButton.classList.toggle("ops-readonly-disabled", !writable);
+      loginButton.title = writable ? "" : "只读权限，无法执行手动登录";
+    });
+  }
+  function openManualLogin() {
+    var currentId = activeId || id;
+    if (!currentId) return;
+    var returnTo = "/f/datasource/view?id=" + encodeURIComponent(currentId);
+    window.location.assign("/f/datasource/login?id=" + encodeURIComponent(currentId) + "&return=" + encodeURIComponent(returnTo));
+  }
+  if (loginButton) loginButton.addEventListener("click", openManualLogin);
+
+  function isOuterOpsLogin(frame) {
+    try {
+      var loc = frame.contentWindow.location;
+      return loc.origin === location.origin && loc.pathname === "/login";
+    } catch (_) {
+      return false;
+    }
   }
 
   // computeSiteSrc：http + IP 站点走服务端反代（避免 https 页面内嵌 http 的混合内容拦截）；
@@ -123,6 +146,9 @@
   function createFrame(site) {
     var sid = String(site.id);
     var f = document.createElement("iframe");
+    // 让站点文档保留自己的滚动上下文，避免外层承载页与内层弹窗争抢滚动。
+    f.setAttribute("scrolling", "auto");
+    f.style.overflow = "auto";
     f.setAttribute("referrerpolicy", "no-referrer");
     // baseSrc 留干净原始地址；刷新基于它重挂 _r，避免时间戳参数逐次累积。
     var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null, baseSrc: computeSiteSrc(site) };
@@ -132,6 +158,13 @@
       }
     }, 8000);
     f.addEventListener("load", function () {
+      if (isOuterOpsLogin(f)) {
+        entry.loaded = true;
+        clearTimeout(entry.timer);
+        var returnTo = "/f/datasource/view?id=" + encodeURIComponent(activeId || sid);
+        window.top.location.assign("/login?expired=1&return=" + encodeURIComponent(returnTo));
+        return;
+      }
       entry.loaded = true;
       clearTimeout(entry.timer);
       if (activeId === sid) hideOverlay();
@@ -146,6 +179,7 @@
   function loadSite(site) {
     var sid = String(site.id);
     activeId = sid;
+    id = sid;
     hideOverlay();
     document.title = site.name + " · ops-site";
     window.OPS_ACTIVE = "linked-sites:" + site.id;
@@ -165,6 +199,7 @@
       evictIfNeeded(sid);
     }
     showFrame(sid);
+    syncManualLoginPerm(sid);
   }
 
   // 供顶栏刷新按钮调用：强制重拉当前显示站点并绕过 HTTP 缓存（目标站点更新后取到最新内容）。
@@ -201,6 +236,15 @@
   var allSites = [];
   var bootstrapped = false;
 
+  // SPA 顶栏只传站点 ID；承载页仍负责用已授权的站点列表选择和复用 iframe。
+  window.OPS_SELECT_LINKED_SITE = function (sid) {
+    id = sid;
+    if (!bootstrapped) return;
+    var site = (sid && allSites.find(function (s) { return String(s.id) === sid; }))
+      || window.OpsPortalSites.visible(allSites)[0];
+    if (site && String(site.id) !== activeId) loadSite(site);
+  };
+
   function applySites(sites) {
     allSites = sites || [];
     // 上线站点集：与顶栏 TAB（shell-nav.js）共用 OpsPortalSites.visible 判据，唯一真相。
@@ -233,17 +277,11 @@
     loadSite(site);
   }
 
-  // 首帧：命中长效缓存则同步建 frame，让 iframe src 在 DOM ready 当刻就赋值
-  // （上游 TTFB 实测 1.6~2.4s，早发起一个 await 的时间就是净收益）。
-  var cachedSites = window.OpsPortalSites.readCache("linked");
-  if (cachedSites && cachedSites.length) applySites(cachedSites);
-
-  // 无论是否命中缓存都后台校准一次：站点增删在本次进页即生效（TAB 由 shell-nav.js 重渲染，
-  // 本处只更新 allSites 供点击查找）。未命中缓存时这次 fetch 就是首帧数据源。
-  // fetch 内部已吞掉网络异常与非 2xx 返回 []，故无需 .catch。
+  // 始终从服务端实时拉取当前用户已授权的关联站点（同源 SQLite <5ms），
+  // 避免同浏览器切换不同角色账号时误读上一账号遗留缓存。
   window.OpsPortalSites.fetch("linked").then(function (sites) {
     if (sites.length) applySites(sites);
-    else if (!bootstrapped) showOverlay("站点服务暂不可用", "无法获取站点信息。");
+    else if (!bootstrapped) showOverlay("暂无已授权的关联站点", "当前角色未分配关联系统站点，或尚未配置上线的关联站点。");
   });
 })();
 </script>

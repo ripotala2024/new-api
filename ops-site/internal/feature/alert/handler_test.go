@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
 
@@ -176,4 +180,90 @@ func TestHandler_WebhookHintMasks(t *testing.T) {
 	if strings.Contains(resp.Hint, "0b8ba4cb") {
 		t.Errorf("hint 不应暴露 token 主体, got %q", resp.Hint)
 	}
+}
+
+func TestHandler_StatusMasksDestinations(t *testing.T) {
+	h := NewHandler(&spyNotify{}).
+		WithEnvWebhook("https://oapi.dingtalk.com/robot/send?access_token=shared-token-1234").
+		WithEnvSecretConfigured(true).
+		WithDestination("errmon", "https://oapi.dingtalk.com/robot/send?access_token=err-token-5678").
+		WithDestinationSecret("errmon", true)
+	rr := httptest.NewRecorder()
+	h.Status(rr, httptest.NewRequest("GET", "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "1234") || !strings.Contains(body, "5678") {
+		t.Fatalf("status should keep token suffixes: %s", body)
+	}
+	for _, leaked := range []string{"shared-token-", "err-token-"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("status leaked token body %q: %s", leaked, body)
+		}
+	}
+	for _, expected := range []string{
+		"channel-balance", "报错事件",
+		"OPS_DINGTALK_WEBHOOK", "OPS_DINGTALK_SECRET",
+		"OPS_ERRMON_DINGTALK_WEBHOOK", "OPS_ERRMON_DINGTALK_SECRET",
+		"OPS_BILLINGALERT_DINGTALK_WEBHOOK", "OPS_BILLINGALERT_DINGTALK_SECRET",
+		`"secret_configured":true`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Fatalf("status missing %q: %s", expected, body)
+		}
+	}
+}
+
+func TestHandler_SendWithoutNotifierReturnsUnavailable(t *testing.T) {
+	h := NewHandler(nil)
+	rr := httptest.NewRecorder()
+	h.Send(rr, httptest.NewRequest("POST", "/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### x"}`)))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("want 503, got %d", rr.Code)
+	}
+}
+
+type alertTestRouter struct{ *http.ServeMux }
+
+func (r alertTestRouter) Handle(method, path string, h http.HandlerFunc) {
+	r.HandleFunc(method+" /f/alert"+path, h)
+}
+
+func TestFeatureMountRedirectsPageToAppAndServesAPI(t *testing.T) {
+	t.Setenv("OPS_DINGTALK_WEBHOOK", "https://oapi.dingtalk.com/robot/send?access_token=secret-token-9999")
+	spy := &spyNotify{}
+	mux := http.NewServeMux()
+	f := NewFeature()
+	f.Mount(alertTestRouter{mux}, shell.Deps{Notify: spy})
+
+	page := httptest.NewRecorder()
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/f/alert/", nil))
+	require.Equal(t, http.StatusFound, page.Code)
+	assert.Equal(t, "/app/#%2Ff%2Falert%2F", page.Header().Get("Location"))
+
+	statusResp := httptest.NewRecorder()
+	mux.ServeHTTP(statusResp, httptest.NewRequest(http.MethodGet, "/f/alert/api/status", nil))
+	require.Equal(t, http.StatusOK, statusResp.Code)
+	assert.Contains(t, statusResp.Body.String(), "9999")
+	assert.NotContains(t, statusResp.Body.String(), "secret-token-")
+
+	hintResp := httptest.NewRecorder()
+	mux.ServeHTTP(hintResp, httptest.NewRequest(http.MethodGet, "/f/alert/api/webhook-hint", nil))
+	require.Equal(t, http.StatusOK, hintResp.Code)
+	assert.Contains(t, hintResp.Body.String(), "9999")
+
+	previewResp := httptest.NewRecorder()
+	mux.ServeHTTP(previewResp, httptest.NewRequest(http.MethodPost, "/f/alert/api/preview",
+		strings.NewReader(`{"kind":"custom","markdown":"### hello"}`)))
+	require.Equal(t, http.StatusOK, previewResp.Code)
+	assert.Contains(t, previewResp.Body.String(), "### hello")
+
+	sendResp := httptest.NewRecorder()
+	mux.ServeHTTP(sendResp, httptest.NewRequest(http.MethodPost, "/f/alert/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### hello"}`)))
+	require.Equal(t, http.StatusOK, sendResp.Code)
+	require.Len(t, spy.sent, 1)
+	assert.Equal(t, "### hello", spy.sent[0])
 }

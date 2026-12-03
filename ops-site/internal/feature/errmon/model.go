@@ -3,6 +3,7 @@ package errmon
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 )
 
 // 事件处置状态。对外只有「未处理 / 已处理 / 不需要处理」三态，
@@ -13,27 +14,41 @@ const (
 	StatusIgnored   = "ignored"
 )
 
-// 收敛策略：每个事件只发一次。与 userbalance / latmon / datasource 一致——
+// 收敛策略：每个事件默认只发一次，与 userbalance / latmon / datasource 一致——
 // 四处推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
+// 例外是「再次告警」（Config.RealertEnabled）：未处置事件持续合并新报错时，
+// 首报之后的批量复发不能被首报的静默态吞掉。
 
-// AlertState 是单个事件的告警收敛状态：已发次数、时间与人工确认位。
+// AlertState 是单个事件的告警收敛状态：已发次数、时间、人工确认位与日志水位。
 type AlertState struct {
 	EventID   int64 `json:"event_id"`
 	FirstAt   int64 `json:"first_at"`
 	LastAt    int64 `json:"last_at"`
 	SentCount int   `json:"sent_count"`
 	Acked     bool  `json:"acked"`
+	// LastLogID 是上次推送时事件已归入的最大 error_log.id，「新报错」从它之后开始计。
+	LastLogID int64 `json:"last_log_id"`
 }
 
 // NextSend 决定本次是否放行发送，返回 (放行, 序号)。
-// 逻辑与 userbalance.NextSend 一致：未见过 → 首报放行；已有记录 → 一律静默。
-// 事件处置或条件消失时记录被删（见 Store.HandleEvent / ReopenEvent），
-// 再次触发即视为新一轮首报，故无需额外的时间门槛。
-func NextSend(st AlertState, found bool, _ int64) (bool, int) {
+//
+//   - 未见过 → 首报放行，序号 1；
+//   - 已人工确认或再次告警关闭 → 静默；
+//   - 水位之后、窗口之内的新报错 newLogs 达到阈值 → 再次放行，序号递增。
+//
+// 事件处置或改回未处理时记录被删（见 Store.HandleEvent / ReopenEvent），
+// 再次触发即视为新一轮首报。
+func NextSend(st AlertState, found bool, newLogs int64, cfg Config) (bool, int) {
 	if !found {
 		return true, 1
 	}
-	return false, 0
+	if st.Acked || !cfg.RealertEnabled() {
+		return false, 0
+	}
+	if newLogs < int64(cfg.RealertMinLogs) {
+		return false, 0
+	}
+	return true, st.SentCount + 1
 }
 
 // ErrorLog 是一条业务站报错日志的本地副本。
@@ -99,6 +114,12 @@ type Event struct {
 	TokenCount int64 `json:"token_count"`
 	IPCount    int64 `json:"ip_count"`
 	CallCount  int64 `json:"call_count"` // 去重 request_id 数 = 影响调用次数
+}
+
+// shouldIgnoreStatusCode 判断状态码是否无需监控（401/403 多为调用方鉴权或权限
+// 问题而非渠道或系统故障），不创建事件也不推送告警。
+func shouldIgnoreStatusCode(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
 // mergeKeyOf 计算一条日志的合并键：

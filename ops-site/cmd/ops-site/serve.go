@@ -14,8 +14,8 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/billingalert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/errmon"
@@ -27,13 +27,13 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/mhome"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/tokenaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/userbalance"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/localstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
@@ -43,20 +43,19 @@ import (
 )
 
 // allFeatures 返回所有可用功能模块。P1 起在此登记。
-// 注：导航分组见 internal/shell/server/group.go；组内按此处挂载序展示。
-// 「渠道」组按全链路排列：质量评判 → 健康总览 → 渠道管理 → 降级处置。
+// 注：导航分组和展示顺序见 internal/shell/server/group.go 与 server.shellNav。
+// 已下线的旧页面保留源码/schema 供回滚，但不在此挂载；logaggr 仅保留内部 trace API。
 func allFeatures() []shell.Feature {
 	return []shell.Feature{
-		// 渠道全链路
-		chquality.NewFeature(),
-		dashboard.NewFeature(),
+		// 渠道
 		channel.NewFeature(),
-		logdegrade.NewFeature(),
+		// 日志降级与渠道质量暂不挂载，源码和本地 schema 保留以便回滚。
 		// 监控
+		// 日志归集不作为菜单入口，但仍为错误监控详情提供链路追踪 API。
 		logaggr.NewFeature(),
 		errmon.NewFeature(),
+		billingalert.NewFeature(),
 		latmon.NewFeature(),
-		tokenaggr.NewFeature(),
 		userbalance.NewFeature(),
 		// 运维
 		datasource.NewFeature(),
@@ -78,16 +77,17 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		modeltest.NS:   modeltest.Migrations(),
-		logdegrade.NS:  logdegrade.Migrations(),
-		dashboard.NS:   dashboard.Migrations(),
-		benchmark.NS:   benchmark.Migrations(),
-		datasource.NS:  datasourcestore.Migrations(),
-		logsync.NS:     logsync.Migrations(),
-		authz.NS:       authz.Migrations(),
-		userbalance.NS: userbalance.Migrations(),
-		errmon.NS:      errmon.Migrations(),
-		latmon.NS:      latmon.Migrations(),
+		modeltest.NS:    modeltest.Migrations(),
+		logdegrade.NS:   logdegrade.Migrations(),
+		dashboard.NS:    dashboard.Migrations(),
+		benchmark.NS:    benchmark.Migrations(),
+		datasource.NS:   datasourcestore.Migrations(),
+		logsync.NS:      logsync.Migrations(),
+		authz.NS:        authz.Migrations(),
+		userbalance.NS:  userbalance.Migrations(),
+		errmon.NS:       errmon.Migrations(),
+		billingalert.NS: billingalert.Migrations(),
+		latmon.NS:       latmon.Migrations(),
 	}
 }
 
@@ -145,7 +145,11 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	sts := make([]station.Station, 0, len(recs))
 	defaultID := ""
 	for _, r := range recs {
-		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID, IsMain: r.IsMain})
+		sts = append(sts, station.Station{
+			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
+			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+			AnalyticsURL: r.AnalyticsURL, AnalyticsSK: r.AnalyticsSK,
+		})
 		if r.IsDefault {
 			defaultID = r.ID
 		}
@@ -155,6 +159,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	deps := shell.Deps{
 		Stations: reg,
 		Upstream: upstreamFor,
+		TraceUpstream: upstream.NewTraceFactory(reg, upstreamFor, httpClient),
 		LocalDB: func(ns string) *sql.DB {
 			db, err := store.DB(ns, migrationsByNS[ns])
 			if err != nil {
@@ -163,10 +168,16 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 			}
 			return db
 		},
-		Notify: dt,
-		Logger: slog.Default(),
+		Notify:           dt,
+		Logger:           slog.Default(),
 		RPACDPURL:        cfg.RPACDPURL,
 		RPABookmarksPath: cfg.RPABookmarksPath,
+	}
+	if cfg.BillingAlertDingTalkURL != "" {
+		deps.BillingAlertNotify = notify.NewWebhookWithSecret(cfg.BillingAlertDingTalkURL, cfg.BillingAlertDingTalkSecret, httpClient)
+	}
+	if cfg.ErrmonDingTalkURL != "" {
+		deps.ErrmonNotify = notify.NewWebhookWithSecret(cfg.ErrmonDingTalkURL, cfg.ErrmonDingTalkSecret, httpClient)
 	}
 	return deps, store, nil
 }
@@ -196,6 +207,12 @@ func runServe(cfg *config.Config) error {
 	defer store.Close()
 
 	authMgr := auth.New(cfg.SessionKey)
+	deps.Actor = func(r *http.Request) string { return getUserFromRequest(r, authMgr) }
+
+	dingTalkAuth, err := dingtalk.NewFromEnv(&http.Client{Timeout: 15 * time.Second}, cfg.SessionKey)
+	if err != nil {
+		return fmt.Errorf("init dingtalk miniapp auth: %w", err)
+	}
 	// authz 库 + Store（放在 buildDeps 之后、New 之前）。
 	authzDB, err := store.DB(authz.NS, authz.Migrations())
 	if err != nil {
@@ -235,6 +252,7 @@ func runServe(cfg *config.Config) error {
 		Deps:          deps,
 		Authz:         authzStore,
 		AllFeatureIDs: featIDs,
+		DingTalk:      dingTalkAuth,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

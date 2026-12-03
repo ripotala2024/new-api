@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // Handler 仅持有 logger（计数用）。
@@ -32,11 +33,14 @@ func (h *Handler) Prompts(w http.ResponseWriter, _ *http.Request) {
 }
 
 type runReq struct {
-	URL    string   `json:"url"`
-	SK     string   `json:"sk"`
-	Models []string `json:"models"`
-	Prompt string   `json:"prompt"`
-	Answer string   `json:"answer"`
+	URL      string   `json:"url"`
+	SK       string   `json:"sk"`
+	Model    string   `json:"model"`
+	Models   []string `json:"models"`
+	Mode     string   `json:"mode"`
+	Protocol string   `json:"protocol"`
+	Prompt   string   `json:"prompt"`
+	Answer   string   `json:"answer"`
 }
 
 // Run POST /f/modeltest/api/run — 直连用户 url+sk 跑选中模型，测完即丢。
@@ -50,19 +54,34 @@ func (h *Handler) Run(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填 API 地址和 SK"})
 		return
 	}
-	if len(in.Models) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请至少选一个模型"})
+	model := strings.TrimSpace(in.Model)
+	if model == "" && len(in.Models) > 0 {
+		model = strings.TrimSpace(in.Models[0])
+	}
+	if model == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请填写模型"})
 		return
 	}
-	results := make([]TestResult, 0, len(in.Models))
-	pass := 0
-	for _, m := range in.Models {
-		res := runOne(r.Context(), TestRequest{
-			URL: in.URL, SK: in.SK, Model: m, Prompt: in.Prompt, Answer: in.Answer})
-		if res.OK {
-			pass++
+	mode, protocol := in.Mode, in.Protocol
+	if mode == "" || protocol == "" {
+		protocol = providerOf(model)
+		mode = modeText
+		if protocol == protocolOpenAIImages {
+			mode = modeImage
 		}
-		results = append(results, res)
+	}
+	if !validateSelection(mode, protocol) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "模态与协议不兼容"})
+		return
+	}
+	res := runOne(r.Context(), TestRequest{
+		URL: in.URL, SK: in.SK, Model: model, Mode: mode, Protocol: protocol,
+		Prompt: in.Prompt, Answer: in.Answer,
+	})
+	results := []TestResult{res}
+	pass := 0
+	if res.OK {
+		pass = 1
 	}
 	// 零持久化：仅记录计数，绝不打印 in.SK / in.URL。
 	if h.logger != nil {

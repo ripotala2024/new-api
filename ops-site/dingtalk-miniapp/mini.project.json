@@ -1,0 +1,5 @@
+{
+  "miniprogramRoot": ".",
+  "compileType": "mini",
+  "enableHMR": true
+}

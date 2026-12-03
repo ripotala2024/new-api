@@ -311,35 +311,3 @@ func TestDisableUnknownStationReturns502(t *testing.T) {
 		t.Errorf("body should carry invalid_station, got %s", rec.Body.String())
 	}
 }
-
-func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
-	return upstream.SqlExecStatus{}, nil
-}
-func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
-func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
-func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
-	return nil, 0, nil
-}
-func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
-	return upstream.LogStatData{}, nil
-}
-func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
-	return upstream.CurrencyConfig{}, nil
-}
-
-func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
-func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}

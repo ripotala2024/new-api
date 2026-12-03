@@ -31,6 +31,8 @@ func newTestServer(t *testing.T, s *Store) *http.ServeMux {
 	mux.HandleFunc("GET /api/events/{id}/users", h.ListEventUsers)
 	mux.HandleFunc("POST /api/events/{id}/handle", h.HandleEvent)
 	mux.HandleFunc("POST /api/events/{id}/reopen", h.ReopenEvent)
+	mux.HandleFunc("GET /api/config", h.GetConfig)
+	mux.HandleFunc("PUT /api/config", h.SaveConfig)
 	return mux
 }
 

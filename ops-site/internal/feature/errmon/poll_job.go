@@ -71,6 +71,9 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 		return nil
 	}
 	for _, st := range j.stations.BusinessStations() {
+		if !st.ErrmonEnabled() {
+			continue
+		}
 		if err := j.pollStation(ctx, st); err != nil {
 			if j.logger != nil {
 				j.logger.Warn("errmon: 拉取业务站报错日志失败",
@@ -134,7 +137,11 @@ func (j *PollJob) ingestWindow(ctx context.Context, stationID string, from, to i
 			return inserted, err
 		}
 		for _, r := range rows {
-			ok, err := j.store.IngestLog(ctx, toErrorLog(stationID, r, j.nowSec()))
+			lg := toErrorLog(stationID, r, j.nowSec())
+			if shouldIgnoreStatusCode(lg.StatusCode) {
+				continue
+			}
+			ok, err := j.store.IngestLog(ctx, lg)
 			if err != nil {
 				return inserted, err
 			}
@@ -188,6 +195,14 @@ func (j *PollJob) pushUnhandledAlerts(ctx context.Context) {
 	if j.notifier == nil || j.alertGate == nil {
 		return
 	}
+	// 配置每轮重读，页面改动对下一轮立即生效；读失败按关闭处理（只首报），不阻断首报。
+	cfg, err := j.store.GetConfig(ctx)
+	if err != nil {
+		if j.logger != nil {
+			j.logger.Warn("errmon: 读告警配置失败，本轮按关闭再次告警处理", "err", err)
+		}
+		cfg = Config{}
+	}
 	events, _, err := j.store.ListEvents(ctx,
 		EventFilter{Status: StatusUnhandled}, 1, alertScanLimit)
 	if err != nil {
@@ -197,21 +212,24 @@ func (j *PollJob) pushUnhandledAlerts(ctx context.Context) {
 		return
 	}
 	for _, ev := range events {
-		ok, seq := j.alertGate.Allow(ctx, ev.ID)
+		if shouldIgnoreStatusCode(ev.StatusCode) {
+			continue
+		}
+		ok, dec := j.alertGate.Allow(ctx, ev, cfg)
 		if !ok {
 			continue
 		}
-		if err := j.pushEvent(ctx, ev, seq); err != nil && j.logger != nil {
+		if err := j.pushEvent(ctx, ev, dec, cfg); err != nil && j.logger != nil {
 			j.logger.Warn("errmon: 推送事件告警失败", "event_id", ev.ID, "err", err)
 		}
 	}
 }
 
-// pushEvent 构造告警文案并推送。seq 为收敛次序，渲进文案尾注。
+// pushEvent 构造告警文案并推送。dec 携带收敛次序与再次告警的新增条数，cfg 用于渲染再次告警规则。
 //
 // 令牌/模型/渠道/报错内容取自事件首条日志的快照（error_event 已存这些列），
 // 不再回查 error_log——事件表的快照就是「第一个触发者」的现场，正是告警要报的内容。
-func (j *PollJob) pushEvent(ctx context.Context, ev Event, seq int) error {
+func (j *PollJob) pushEvent(ctx context.Context, ev Event, dec alertDecision, cfg Config) error {
 	// 站点显示名从注册表取；站点已下线（注册表查不到）时回落 station_id，保证告警照发。
 	stName := ev.StationID
 	if j.stations != nil {
@@ -229,7 +247,11 @@ func (j *PollJob) pushEvent(ctx context.Context, ev Event, seq int) error {
 		LastSeen:    formatAlertTime(ev.LastSeen),
 		LogCount:    ev.LogCount,
 		DetailURL:   j.detailURL(ev.ID),
-		Seq:         seq,
+		Seq:         dec.Seq,
+		NewLogs:     dec.NewLogs,
+		// 关闭再次告警时两项为 0，文案按「仅提醒一次」渲染。
+		RealertWindowMin: cfg.RealertWindowMin,
+		RealertMinLogs:   cfg.RealertMinLogs,
 	})
 	return j.notifier.Send(ctx, md)
 }

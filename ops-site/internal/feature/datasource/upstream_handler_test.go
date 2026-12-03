@@ -518,3 +518,33 @@ func TestUpstreamScrapedConsumeOverridesComputed(t *testing.T) {
 	}
 	require.True(t, found)
 }
+
+func TestBuildTargetViewConsumeDailyFallback(t *testing.T) {
+	store := newDSStore(t)
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "mixed", BaseURL: "https://mixed.example.com", SK: "sk-test", Enabled: true,
+	})
+	require.NoError(t, err)
+	for date, amount := range map[string]float64{
+		"2026-10-26": 100, "2026-10-28": 4, "2026-11-01": 8, "2026-11-02": 9, "2026-11-03": 5, "2026-11-04": 100,
+	} {
+		require.NoError(t, store.UpsertUpstreamDaily(ctx, id, date, 200, 200-amount, amount, 0, 200-amount))
+	}
+	target, err := store.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	h := newUpstreamHandler(store, nil)
+	v := h.buildTargetView(ctx, target, "2026-11-03", true)
+	assert.Equal(t, 5.0, v.TodayConsumed)
+	assert.Equal(t, 26.0, v.Last7Consumed)
+	assert.Equal(t, 22.0, v.MonthConsumed)
+
+	require.NoError(t, store.UpsertDailyConsume(ctx, id, "2026-11-01", 0))
+	require.NoError(t, store.UpsertDailyConsume(ctx, id, "2026-11-02", 2))
+	require.NoError(t, store.UpsertDailyConsume(ctx, id, "2026-10-30", 3))
+	v = h.buildTargetView(ctx, target, "2026-11-03", true)
+	assert.Equal(t, 5.0, v.TodayConsumed)
+	assert.Equal(t, 14.0, v.Last7Consumed)
+	assert.Equal(t, 7.0, v.MonthConsumed)
+	assert.Equal(t, 0.0, v.TotalConsumed)
+}

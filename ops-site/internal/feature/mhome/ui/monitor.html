@@ -5,43 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>监控 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-/* 本页是「一个外站占满可用高度」的形态（与 view.html 的 portal-view 同构）。
-   子视图由 OpsSubview 渲染进它自建的 .ops-subview-host，故高度规则下在那个节点上。
-
-   整段规则必须留在 @media 内：这些尺寸全部锚定移动端构件（底部 tab 栏高度、
-   撑满视口的 iframe），而那些构件在桌面是 display:none。放在媒体查询外会让
-   PC 宽屏凭空多出 56px 底部留白（没有对应物）并把 iframe 拉满视口高度。 */
-@media (max-width: 768px) {
-  /* padding-bottom 保留 tab 栏高度：本页内容是 flex 撑满的 iframe，若清零 padding
-     （如写 padding:0），iframe 底部 56px 会被固定定位的底部 tab 栏压住。 */
-  .ops-main.mm-main {
-    padding: 0 0 calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
-    display: flex; flex-direction: column;
-  }
-  /* 本页所有子视图都非 keep，挂载点始终是唯一内容；display 需显式写（基线是 none），
-     且要 flex 撑满而非 block —— 外壳给的是 block。 */
-  .ops-main.mm-main .ops-subview-host {
-    display: block; position: relative; flex: 1 1 auto; min-height: 0; background: var(--bg);
-  }
-  .ops-main.mm-main .ops-subview-host > iframe {
-    position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
-  }
-  /* 引导态/错误态是普通文档流内容，不受上面的绝对定位影响 */
-  .ops-main.mm-main .ops-subview-error { margin: var(--m-pad); }
-}
-
-/* 桌面：本页是移动端 tab 的落点，宽屏访问（直敲 URL / 拖窗过断点）渲染一句说明 +
-   去 PC 登记页的入口，而不是把手机形态塞进 1280px。文案与挂载点的显隐都交 CSS，
-   跨断点自动切换，不需要 JS 清理状态。 */
-.mm-pc-hint { display: none; }
-@media (min-width: 769px) {
-  .mm-pc-hint { display: block; margin: 24px; max-width: 520px; }
-  .ops-main.mm-main .ops-subview-host { display: none; }
-}
-</style>
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="mhome-monitor">
 <main class="ops-main mm-main">
   <!-- 宽屏说明（窄屏由 CSS 隐藏）。子视图挂载点由 OpsSubview 自建并追加在它之后。 -->
   <div class="ops-subview-error mm-pc-hint">

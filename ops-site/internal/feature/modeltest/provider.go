@@ -19,11 +19,13 @@ const (
 
 // TestRequest 单模型测试入参。url+sk 由用户手输，仅用于本次请求，绝不持久化。
 type TestRequest struct {
-	URL    string
-	SK     string
-	Model  string
-	Prompt string
-	Answer string // 非空时做包含式判分
+	URL      string
+	SK       string
+	Model    string
+	Mode     string
+	Protocol string
+	Prompt   string
+	Answer   string // 非空时做包含式判分
 }
 
 // TestResult 单模型测试结果（用于 JSON 返回；不含 sk/url）。
@@ -45,16 +47,26 @@ func runOne(ctx context.Context, req TestRequest) TestResult {
 	start := time.Now()
 	res := TestResult{Model: req.Model}
 
+	protocol := req.Protocol
+	if protocol == "" {
+		protocol = providerOf(req.Model)
+	}
 	var content, imgURL string
 	var status int
 	var err error
-	switch providerOf(req.Model) {
-	case "claude":
+	switch protocol {
+	case protocolClaudeMessages:
 		content, status, err = callClaude(ctx, req)
-	case "gemini":
-		content, status, err = callGemini(ctx, req)
-	case "image":
-		imgURL, status, err = callImage(ctx, req)
+	case protocolGeminiContent:
+		content, status, err = callGemini(ctx, req, false)
+	case protocolGeminiImage:
+		imgURL, status, err = callGemini(ctx, req, true)
+	case protocolOpenAIImages:
+		imgURL, status, err = callImage(ctx, req, "/images/generations")
+	case protocolMiniMaxImage:
+		imgURL, status, err = callImage(ctx, req, "/images/generations")
+	case protocolOpenAIResponses:
+		content, status, err = callOpenAIResponses(ctx, req)
 	default:
 		content, status, err = callOpenAI(ctx, req)
 	}
@@ -114,8 +126,16 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	return resp.StatusCode, nil
 }
 
+func openAIURL(base, endpoint string) string {
+	base = strings.TrimRight(base, "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	return base + endpoint
+}
+
 func callOpenAI(ctx context.Context, req TestRequest) (string, int, error) {
-	u := strings.TrimRight(req.URL, "/") + "/chat/completions"
+	u := openAIURL(req.URL, "/chat/completions")
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -169,7 +189,41 @@ func callClaude(ctx context.Context, req TestRequest) (string, int, error) {
 	return sb.String(), st, nil
 }
 
-func callGemini(ctx context.Context, req TestRequest) (string, int, error) {
+func callOpenAIResponses(ctx context.Context, req TestRequest) (string, int, error) {
+	u := openAIURL(req.URL, "/responses")
+	var out struct {
+		OutputText string `json:"output_text"`
+		Output     []struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	st, err := doJSON(ctx, http.MethodPost, u,
+		map[string]string{"Authorization": "Bearer " + req.SK},
+		map[string]any{"model": req.Model, "input": req.Prompt, "max_output_tokens": 1024}, &out)
+	if err != nil {
+		return "", st, err
+	}
+	if out.OutputText != "" {
+		return out.OutputText, st, nil
+	}
+	var sb strings.Builder
+	for _, item := range out.Output {
+		for _, part := range item.Content {
+			if part.Type == "output_text" || part.Type == "text" {
+				sb.WriteString(part.Text)
+			}
+		}
+	}
+	if sb.Len() == 0 {
+		return "", st, fmt.Errorf("空 output")
+	}
+	return sb.String(), st, nil
+}
+
+func callGemini(ctx context.Context, req TestRequest, image bool) (string, int, error) {
 	base := strings.TrimRight(req.URL, "/")
 	u := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s",
 		base, url.PathEscape(req.Model), url.QueryEscape(req.SK))
@@ -177,15 +231,23 @@ func callGemini(ctx context.Context, req TestRequest) (string, int, error) {
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text       string `json:"text"`
+					InlineData struct {
+						MIMEType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
 	}
+	config := map[string]any{"maxOutputTokens": 1024}
+	if image {
+		config["responseModalities"] = []string{"IMAGE"}
+	}
 	st, err := doJSON(ctx, http.MethodPost, u, nil,
 		map[string]any{
 			"contents":         []map[string]any{{"parts": []map[string]string{{"text": req.Prompt}}}},
-			"generationConfig": map[string]any{"maxOutputTokens": 1024},
+			"generationConfig": config,
 		}, &out)
 	if err != nil {
 		return "", st, err
@@ -195,13 +257,23 @@ func callGemini(ctx context.Context, req TestRequest) (string, int, error) {
 	}
 	var sb strings.Builder
 	for _, p := range out.Candidates[0].Content.Parts {
+		if p.InlineData.Data != "" {
+			mime := p.InlineData.MIMEType
+			if mime == "" {
+				mime = "image/png"
+			}
+			return "data:" + mime + ";base64," + p.InlineData.Data, st, nil
+		}
 		sb.WriteString(p.Text)
+	}
+	if image && sb.Len() == 0 {
+		return "", st, fmt.Errorf("无图像数据")
 	}
 	return sb.String(), st, nil
 }
 
-func callImage(ctx context.Context, req TestRequest) (string, int, error) {
-	u := strings.TrimRight(req.URL, "/") + "/images/generations"
+func callImage(ctx context.Context, req TestRequest, endpoint string) (string, int, error) {
+	u := openAIURL(req.URL, endpoint)
 	var out struct {
 		Data []struct {
 			URL     string `json:"url"`

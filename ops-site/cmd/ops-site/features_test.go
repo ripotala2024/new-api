@@ -1,18 +1,20 @@
 package main
 
-import "testing"
+import (
+	"testing"
 
-// TestAllFeaturesIncludesChquality 验证渠道质量中心已登记。
-func TestAllFeaturesIncludesChquality(t *testing.T) {
-	found := false
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestAllFeaturesRetiresLogdegradeAndChquality 验证已下线功能不再挂载。
+func TestAllFeaturesRetiresLogdegradeAndChquality(t *testing.T) {
+	ids := make(map[string]bool)
 	for _, f := range allFeatures() {
-		if f.ID() == "chquality" {
-			found = true
-		}
+		ids[f.ID()] = true
 	}
-	if !found {
-		t.Fatal("allFeatures() 缺少 chquality feature")
-	}
+	assert.False(t, ids["chquality"], "渠道质量功能已下线，不应再挂载")
+	assert.False(t, ids["logdegrade"], "日志降级功能已下线，不应再挂载")
 }
 
 // TestAllFeaturesIncludesChannel 验证 channel 已登记到外壳的可用功能表。
@@ -23,17 +25,16 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("allFeatures() 缺少 channel feature")
-	}
+	require.True(t, found, "allFeatures() 缺少 channel feature")
 }
 
-// TestAllFeaturesIncludesP2 验证 P2 薄客户端均已登记，且 id 唯一。
-// 注：report(BI 报表) 已下线移除；portal/station/balance 已合并进 datasource，不再单独登记。
-func TestAllFeaturesIncludesP2(t *testing.T) {
+// TestAllFeaturesKeepsActiveFeatures 验证下线旧页面后，当前菜单对应的功能仍完整登记，且 id 唯一。
+func TestAllFeaturesKeepsActiveFeatures(t *testing.T) {
 	want := map[string]bool{
-		"channel": false, "sqltpl": false,
-		"modeltest": false, "datasource": false,
+		"channel": false,
+		"logaggr": false, "errmon": false, "latmon": false,
+		"userbalance": false, "datasource": false, "logsync": false, "sqltpl": false,
+		"modeltest": false, "alert": false, "benchmark": false, "mhome": false,
 	}
 	seen := map[string]int{}
 	for _, f := range allFeatures() {
@@ -48,8 +49,6 @@ func TestAllFeaturesIncludesP2(t *testing.T) {
 		}
 	}
 	for id, n := range seen {
-		if n > 1 {
-			t.Errorf("feature id %q 重复登记 %d 次", id, n)
-		}
+		assert.LessOrEqual(t, n, 1, "feature id %q 重复登记", id)
 	}
 }

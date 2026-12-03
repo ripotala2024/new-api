@@ -6,45 +6,41 @@
 
 ## Quick Start
 
-ops-site 是单体 Go 服务（`cmd/ops-site`，vanilla 内嵌 UI，无独立前端构建链）。
-本地开发用 `ops-dev.py` 统一启停（跨平台，Windows 同事可直接用）。
+ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。SPA 的外层框架与公共组件沿用分析站（analytics-site）的视觉与写法：Tailwind `@theme` token、手写组件、内联 SVG 图标，不引入 UI 组件库或路由库。已迁移的功能页在 SPA 内原生渲染（`web/src/features/`，注册在 `web/src/app/pages.tsx`），其旧地址 `/f/<id>/` 由 `shell.RedirectToApp` 重定向到 `/app/#<路径>`；未迁移的旧 vanilla Feature 页面继续通过 SPA iframe 兼容承载。
 
-依赖：Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`），以及 Go；
-若要同时起主站，还需主站的 Go + bun 环境。
+本地开发依赖：
+
+- Go
+- Node.js 24 或兼容版本
+- Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`）
 
 ```bash
-# 只启动 ops-site（端口取 .env 的 OPS_SITE_PORT，默认 3002）
-python ops-site/ops-dev.py up ops
+# 安装并构建 Web SPA
+cd ops-site/web
+npm ci
+npm run build
 
-# 同时启动主站前端(classic, :5173) + 后端(:3000)
-python ops-site/ops-dev.py up main
+# 构建 Go 二进制（会使用 internal/shell/server/static/app 下的 embed 产物）
+cd ..
+go build -o bin/ops-site ./cmd/ops-site
 
-# 启动全部
-python ops-site/ops-dev.py up
-
-# 停止 / 状态 / 重启 / 跟踪日志
-python ops-site/ops-dev.py down
-python ops-site/ops-dev.py status
-python ops-site/ops-dev.py restart ops
-python ops-site/ops-dev.py logs ops-site
+# 启动开发环境
+python ops-dev.py up ops
 ```
 
-Mac/Linux 也可用瘦套壳 `./ops-dev.sh <命令>`（仅转发到 `ops-dev.py`，逻辑不重复）。
-
-> 首次 `go run` / `bun run dev` 编译较慢，端口未即时就绪属正常，稍后用 `status` 复查。
-> 运行期的 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
+主站联调和跨平台启停仍可使用 `ops-dev.py` 与 `ops-dev.sh`。运行期 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
 
 ---
 
 ## Build
 
-生产构建（单二进制 + 内嵌前端静态资源）：
+生产构建由 Vite 的两个入口同时产出 SPA（`web/dist/index.html` 与 `web/dist/assets/`）和旧 Feature 页面共享的样式层（`web/dist/tailwind.css`，入口 `web/src/legacy-styles.ts`）。两者分开，SPA 改版不改变旧页面外观；旧页样式层只从旧页面源码生成工具类，重复构建结果一致。随后把产物复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
 ```
 
-输出：`bin/ops-site`（Linux amd64）
+构建过程会执行 `scripts/check_tailwind_layer.sh`，确认现有 Feature 页面都加载共享 Tailwind 样式层。输出：`bin/ops-site`（Linux amd64）。最终运行镜像只包含 Go 二进制和运行依赖，不包含 Node.js。
 
 部署：
 
@@ -70,17 +66,52 @@ backend/
   pkg/               — 可复用工具包
 ```
 
-### 前端（React + TypeScript）
+### 前端
 
 ```
-frontend/src/
-  pages/             — 页面组件（路由对应）
-  components/        — 可复用 UI 组件
-  services/          — API 调用封装
-  store/             — 状态管理（Zustand）
-  types/             — TypeScript 类型定义
-  i18n/              — 国际化配置（i18next）
+web/
+  src/app/          — SPA 外层框架：侧栏、顶栏、hash 路由、原生页面注册表、旧页 iframe 承载
+  src/components/   — 公共组件（与分析站同款）：按钮、面板、表格、弹窗、确认框、toast、图标
+  src/lib/          — 请求层（401 跳登录）、页面数据加载 hook
+  src/features/     — 已迁移为原生 React 的功能页
+  src/styles/app.css — SPA 样式与分析站 token
+  src/styles.css、legacy.css、benchmark.css — 旧 Feature 页面共享样式层源码
+  dist/             — Node 构建产物
+dingtalk-miniapp/
+                    — 原生钉钉小程序与 ding CLI 配置
+internal/shell/server/static/app/
+                    — Go embed 使用的 SPA 静态资源
+internal/shell/server/static/tailwind.css
+                    — Feature 页面共享的 Tailwind 产物
+internal/feature/*/ui/
+                    — 业务 DOM 与脚本，样式统一由 Tailwind 源码生成
 ```
+
+---
+
+## 运管监控与性能压测配置
+
+- 渠道余额监控：今日/近 7 个自然日/本月的消耗按日聚合，精确消耗（包括 0）优先，缺失日期以本地余额降幅补齐；RPA 直抓字段仍逐列最高优先。累计消耗不从短窗口反推。
+- 报错监控与延迟预警：在错误监控合并页各自的 TAB 配置 `retention_days`（默认 7 天，可设 1–365 天）。服务启动及每小时清理本地过期明细，清除没有有效明细的事件和告警收敛状态；保留跨期事件并重算统计。扣费异常与源站数据库不受影响。升级前如需保存旧历史，请先备份对应 SQLite。
+- 性能压测：`assets/config.yaml` 只用于首次初始化。后续全局默认值、模型与保留期在页面维护，持久化到 `data/benchmark.db`。单模型参数可继承或覆盖全局默认值；修改正在运行的模型会停止旧 worker 后热重启，不丢本进程聚合指标。未运行模型不会自动启动。HTTP 监听地址和数据库路径属于外壳，不作为压测运行参数在线修改。
+- SK 管理：独立压测凭证优先级为单模型加密 SK → 全局加密 SK → `OPS_BENCH_SK`。API 省略 `sk` 表示保留，显式空字符串表示清除并回落，GET 只返回配置状态。配置和密钥的数据库备份应与 `OPS_SECRET_KEY` 一并妥善管理；只有可信运维人员应持有 benchmark 写权限，因为该权限可以指定压测请求目的地。旧版本曾把 APIKey 写入运行快照，升级迁移会移除 SQLite 中已知快照字段；既有备份、历史磁盘页和旧错误日志并非自动擦除，建议轮换旧压测 SK 并按安全规范处理旧备份。
+- 错误详情请求链路：业务站与主站在 `HasAnalytics()` 为真时分别请求其分析站 `GET /api/log/`，沿用管理员 SK/UID，禁止重定向与失败回落。分析站必须已启用日志兼容接口、配置对应源站鉴权及覆盖范围，返回的是脱敏兼容详情。尚未配置分析站的站点仍走原站。errmon/latmon 后台时间窗轮询保持原样。
+
+## DingTalk Miniapp
+
+原生小程序位于 `dingtalk-miniapp/`，与 Web 端复用 ops-site API、RBAC 和站点权限。先安装官方 CLI，再通过项目脚本执行开发和发布：
+
+```bash
+npm install -g dingtalk-design-cli
+cd ops-site/dingtalk-miniapp
+cp .env.example .env
+npm run dev
+npm run lint
+npm run preview
+npm run upload
+```
+
+标准发布动作见 `.claude/skills/ops-site-dingtalk-publish/`。持久化配置使用 `.env`，CLI 要求的 JSON 元数据和运行时 `app.js` 由脚本临时生成并清理。小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
 
 ---
 

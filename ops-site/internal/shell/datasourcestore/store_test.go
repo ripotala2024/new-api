@@ -107,6 +107,32 @@ func TestListOperate_OrderedBySortThenID(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "c", "d"}, ids)
 }
 
+func TestOperateMonitorSwitches_DefaultAndUpdate(t *testing.T) {
+	s := newTestStore(t)
+	require.NoError(t, s.UpsertOperate(OperateRecord{ID: "m1", Name: "M1", BaseURL: "u", SK: "sk", UID: 1, IsMain: true}))
+	got, ok, err := s.GetOperate("m1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.False(t, got.LatmonDisabled)
+	assert.False(t, got.ErrmonDisabled)
+
+	require.NoError(t, s.UpsertOperate(OperateRecord{
+		ID: "m1", Name: "M1", BaseURL: "u", UID: 1, IsMain: true,
+		LatmonDisabled: true, ErrmonDisabled: true,
+	}))
+	got, ok, err = s.GetOperate("m1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, got.LatmonDisabled)
+	assert.True(t, got.ErrmonDisabled)
+
+	list, err := s.ListOperate()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.True(t, list[0].LatmonDisabled)
+	assert.True(t, list[0].ErrmonDisabled)
+}
+
 func TestListIPNotes_Empty(t *testing.T) {
 	s := newTestStore(t)
 	notes, err := s.ListIPNotes("station-1")
@@ -235,4 +261,47 @@ func TestLinkedCategoryDefaultBackfill(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, linked, 1)
 	assert.Equal(t, "linked", linked[0].Category)
+}
+
+func TestOperateAnalyticsConfigRoundTripAndClear(t *testing.T) {
+	s := newTestStore(t)
+	secret := "0123456789abcdef0123456789abcdef"
+
+	// 1. 新增带分析站 URL + SK
+	require.NoError(t, s.UpsertOperate(OperateRecord{
+		ID: "s1", Name: "业务站", BaseURL: "https://api.example.com", UID: 1, SK: "sk-main",
+		AnalyticsURL: "https://analytics.example.com", AnalyticsSK: secret,
+	}))
+	got, ok, err := s.GetOperate("s1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "https://analytics.example.com", got.AnalyticsURL)
+	assert.Equal(t, secret, got.AnalyticsSK)
+
+	// 2. 更新时不传 AnalyticsSK，原分析站密文保留
+	require.NoError(t, s.UpsertOperate(OperateRecord{
+		ID: "s1", Name: "业务站-改", BaseURL: "https://api.example.com", UID: 1,
+		AnalyticsURL: "https://analytics.example.com",
+	}))
+	got, ok, err = s.GetOperate("s1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "业务站-改", got.Name)
+	assert.Equal(t, secret, got.AnalyticsSK)
+
+	// 3. 显式清空分析站 SK 后，读取成功且为空
+	require.NoError(t, s.UpsertOperate(OperateRecord{
+		ID: "s1", Name: "业务站-改", BaseURL: "https://api.example.com", UID: 1,
+		AnalyticsURL: "", ClearAnalyticsSK: true,
+	}))
+	got, ok, err = s.GetOperate("s1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Empty(t, got.AnalyticsURL)
+	assert.Empty(t, got.AnalyticsSK)
+
+	list, err := s.ListOperate()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Empty(t, list[0].AnalyticsSK)
 }

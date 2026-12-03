@@ -12,15 +12,14 @@ const (
 )
 
 // featureGroup 是 feature id → 分组键 的映射。
-// 「渠道」组聚合渠道健康总览 → 渠道管理；渠道质量迁入「运营」组。
-// 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
-// 日志同步（logsync）归「运维」组：与 datasource 同为站点级配置类功能，紧邻其后。
-// datasource（原 station/balance/portal 三合一）迁入「运维」组：运营/上游/关联三类数据源统一在此维护。
+// 外部分析站和监测站的运营页面由 shellNav 注入；本地仍挂载的监控模块只为合并页提供数据。
+// 日志降级、渠道质量等暂时下线，不在这里暴露入口。
 var featureGroup = map[string]string{
 	"dashboard":          groupChannel,
 	"channel":            groupChannel,
 	"logaggr":            groupMonitor,
 	"errmon":             groupMonitor,
+	"billingalert":       groupMonitor,
 	"latmon":             groupMonitor,
 	"tokenaggr":          groupMonitor,
 	"userbalance":        groupMonitor,
@@ -31,8 +30,18 @@ var featureGroup = map[string]string{
 	"logsync":            groupOps,
 	"sqltpl":             groupOps,
 	"modeltest":          groupTest,
-	"alert":              groupTest,
+	"alert":              groupOps,
 	"benchmark":          groupTest,
+	"analytics-overview": groupChannel,
+	"analytics-rank":     groupChannel,
+	"analytics-bills":    groupChannel,
+	"analytics-logs":     groupMonitor,
+	"error-monitor":      groupMonitor,
+	"balance-monitor":    groupMonitor,
+	"probe-intelligence": groupTest,
+	"probe-availability": groupTest,
+	"ops-sites":          groupOps,
+	"admin":              groupOps,
 }
 
 // navExcludedIDs 登记挂载了路由但不进导航列表的 feature。
@@ -40,6 +49,22 @@ var featureGroup = map[string]string{
 // mhome 是移动端入口页（底部 tab 的「首页」），出现在 PC 侧栏只是一项无意义跳转。
 var navExcludedIDs = map[string]bool{
 	"mhome": true,
+}
+
+// shellHiddenIDs 是已合并或已由外部站点接管的旧入口。合并页依赖的底层路由仍保留，
+// 但 /api/nav 与 /api/features 不再把它们作为独立菜单暴露。
+// dashboard/tokenaggr 等彻底下线的 feature 已从 allFeatures 移除；alert 是唯一的通知管理入口。
+var shellHiddenIDs = map[string]bool{
+	"dashboard":          true,
+	"chquality":          true,
+	"logaggr":            true,
+	"errmon":             true,
+	"billingalert":       true,
+	"latmon":             true,
+	"tokenaggr":          true,
+	"userbalance":        true,
+	"datasource-monitor": true,
+	"logdegrade":         true,
 }
 
 // navExcluded 判断 feature 是否不进导航列表。
@@ -62,9 +87,10 @@ var authzExemptIDs = map[string]bool{
 func authzExempt(id string) bool { return authzExemptIDs[id] }
 
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
-// 顺序：渠道 → 监控 → 运营 → 入口 → 运维 → 测试。
+// 侧栏展示名称在 groupTitle 中统一为新的四组信息架构；保留旧的内部 key，
+// 这样旧路由、权限矩阵和迁移期测试仍能按 feature id 工作。
 var groupOrderMap = map[string]int{
-	groupChannel: 1, groupMonitor: 2, groupOperate: 3, groupEntry: 4, groupOps: 5, groupTest: 6, groupOther: 7,
+	groupChannel: 1, groupMonitor: 2, groupTest: 3, groupOps: 4, groupOperate: 5, groupEntry: 6, groupOther: 7,
 }
 
 // groupOf 返回 feature 的分组键，未登记的落「其他」。
@@ -81,4 +107,23 @@ func groupOrder(g string) int {
 		return o
 	}
 	return 99
+}
+
+// groupTitle 是运管站新的顶层信息架构。旧 feature 仍使用原来的分组 key，
+// 但对用户统一显示为四个入口组。
+func groupTitle(g string) string {
+	switch g {
+	case groupChannel:
+		return "渠道与运营"
+	case groupMonitor:
+		return "日志与监控"
+	case groupOperate:
+		return "渠道与运营"
+	case groupOps:
+		return "系统与运维"
+	case groupTest:
+		return "测试与监测"
+	default:
+		return g
+	}
 }
