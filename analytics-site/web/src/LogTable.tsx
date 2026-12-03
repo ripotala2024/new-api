@@ -2,6 +2,7 @@ import React,{useContext,useEffect,useId,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
 import {CurrencyContext,quotaCny} from './currency'
 import './log-table.css'
+import {useNarrowLayout} from './useNarrowLayout'
 
 type LogRow=Record<string,any>
 type Props={rows:LogRow[];columns:string[];labels:Record<string,string>;onRow:(row:LogRow)=>void;onCopy:(value:string)=>Promise<boolean>;empty?:React.ReactNode}
@@ -51,6 +52,7 @@ export async function copyLogText(value:string):Promise<boolean>{
 
 export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props){
  const currency=useContext(CurrencyContext)
+ const narrow=useNarrowLayout()
  const [tip,setTip]=useState<Tip|null>(null)
  const [copied,setCopied]=useState('')
  const tooltipID=useId()
@@ -64,7 +66,7 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
   window.addEventListener('resize',close)
   return()=>{window.removeEventListener('scroll',close,true);window.removeEventListener('resize',close);if(timer.current)clearTimeout(timer.current)}
  },[])
- useEffect(()=>{hideTip()},[rows,columns])
+ useEffect(()=>{hideTip()},[rows,columns,narrow])
  function showTip(el:HTMLElement,key:string,title:string,value:string){
   const bounds=el.getBoundingClientRect()
   const width=Math.min(340,window.innerWidth-24)
@@ -132,6 +134,34 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
   return valueButton(key,{field:col,label,value:raw(v),tone:tones[col],mono:monoFields.has(col)})
  }
  if(!rows.length)return <>{empty??null}</>
+ // Keep column selection authoritative. The compact list reorders selected
+ // fields by operational importance; all remaining selected fields are
+ // reachable in an inline disclosure, and the original detail is intact.
+ if(narrow)return <div className="lt-mobile" data-testid="log-mobile-list">
+  <p className="lt-mobile-hint">点击字段复制完整值 · 点击详情查看原始记录</p>
+  {rows.map((row,index)=>{
+   const key=String(row.site||'')+':'+String(row.source_id||row.id||index)+':'+index
+   const open=()=>{hideTip();onRow(row)}
+   const selected=(col:string)=>columns.includes(col)
+   const head=['model_name','type','status','quota'].filter(selected)
+   const times=['created_at','submit_time'].filter(selected)
+   const primary=['username','user_id','channel_id','channel_name','token_name','group_name','task_id','mj_id','login_method','platform','action','ip','performance','prompt_tokens','completion_tokens'].filter(selected)
+   // IP is an important login field but usually secondary for usage logs.
+   if(selected('model_name')&&primary.includes('ip'))primary.splice(primary.indexOf('ip'),1)
+   const shown=new Set([...head,...times,...primary])
+   const extra=columns.filter(col=>!shown.has(col))
+   const metric=(col:string)=><div key={col} className={'lt-mobile-field lt-mobile-'+col}><span className="lt-mobile-label">{col==='channel_id'?'渠道':labels[col]||col}</span><div>{cell(row,key,col)}</div></div>
+   return <article key={key} className="lt-mobile-row" data-testid="log-mobile-row" data-log-id={row.id}>
+    <div className="lt-mobile-head">
+     <div className="lt-mobile-name">{head.filter(col=>col!=='quota').map(col=><div key={col}>{cell(row,key,col)}</div>)}{times.map(col=><div className="lt-mobile-time" key={col}>{cell(row,key,col)}</div>)}</div>
+     <div className="lt-mobile-right">{selected('quota')&&<div className="lt-mobile-cost"><span className="lt-mobile-label">{labels.quota||'消费金额'}</span>{cell(row,key,'quota')}</div>}<button type="button" className="lt-detail lt-mobile-detail" onClick={open}>详情 <span aria-hidden="true">›</span></button></div>
+    </div>
+    {!!primary.length&&<div className="lt-mobile-grid">{primary.map(metric)}</div>}
+    {!!extra.length&&<details className="lt-mobile-more"><summary>更多字段</summary><div className="lt-mobile-grid">{extra.map(metric)}</div></details>}
+   </article>
+  })}
+  {tip&&createPortal(<div id={tooltipID} role="tooltip" className="lt-tooltip" style={{left:tip.left,top:tip.top,transform:tip.above?'translateY(-100%)':undefined}}><div className="lt-tooltip-label">{tip.title}</div><div className="lt-tooltip-value">{tip.value}</div><div className="lt-tooltip-note">点击复制</div></div>,document.body)}
+ </div>
  return <>
   <div className="lt-hint"><span>点击字段复制完整值</span><span className="lt-hint-dot">·</span><span>悬停查看原文 / 渠道名称</span><span className="lt-hint-dot">·</span><span>点击行空白处查看详情</span></div>
   <div className="lt-scroll scrollbar" data-testid="log-table-scroll"><table className="lt-table" data-testid="log-table"><thead><tr>
