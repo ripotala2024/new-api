@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -35,7 +36,7 @@ func GetConsumeUsageByRequestId(c *gin.Context) {
 		return
 	}
 
-	usage, err := model.GetConsumeUsageByRequestIdWithContext(c.Request.Context(), requestId, tokenId)
+	usage, err := service.ResolveConsumeUsageLookup(c.Request.Context(), requestId, tokenId, c.GetHeader(service.UsageLookupDirectHeader) != "1")
 	if err != nil {
 		if errors.Is(err, model.ErrUsageLookupNotFound) {
 			// 未找到是预期结果之一：日志可能还没落库，或该请求本就没产生消费日志。
