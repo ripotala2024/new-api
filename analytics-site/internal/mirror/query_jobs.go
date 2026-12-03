@@ -59,6 +59,7 @@ type QueryJobs struct {
  warmGeneration uint64
  // Direct HTTP reads bypass the QueryJobs queue, but still need to exclude warming.
  foreground int
+ gcScope func(string)func()
 }
 func NewQueryJobs()*QueryJobs{return &QueryJobs{entries:map[string]*jobEntry{},byKey:map[string]string{},gate:make(chan struct{},1)}}
 func jobActive(s string)bool{return s=="queued"||s=="running"||s=="canceling"}
@@ -186,8 +187,11 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
   // it overlap foreground work or another manual warm.
   if j.warmCancel!=nil{j.warmCancel()}
  }else{j.stopWarmLocked()}
+ releaseSnapshot:=func(){}
+ if j.gcScope!=nil{releaseSnapshot=j.gcScope(snapshot)}
  if managed{go j.watchWaiters(ctx,v)}
  go func(){
+  defer releaseSnapshot()
   defer cancel()
   finish:=func(result json.RawMessage,err error){
    j.mu.Lock();defer j.mu.Unlock()
