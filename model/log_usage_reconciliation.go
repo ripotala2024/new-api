@@ -66,6 +66,92 @@ func GetUsageReconciliation(requestId string) (*UsageReconciliation, error) {
 	return &receipt, err
 }
 
+type reconciliationCacheReservation struct {
+	userDelta  bool
+	tokenDelta bool
+	delta      int64
+}
+
+// reserveReconciliationCache reserves an additional charge in the live cache
+// before the durable SQL transaction. This makes Redis the same concurrency
+// authority used by normal request admission; the SQL transaction remains the
+// durable source and the reservation is compensated on any failure.
+func reserveReconciliationCache(delta int, billingSource string, userID int, token *Token) (reconciliationCacheReservation, error) {
+	reservation := reconciliationCacheReservation{delta: int64(delta)}
+	if delta <= 0 || !common.RedisEnabled {
+		return reservation, nil
+	}
+	if common.RDB == nil {
+		return reservation, fmt.Errorf("%w: Redis is enabled but not ready for live reconciliation", ErrUsageReconciliationConflict)
+	}
+	if billingSource == "" || billingSource == "wallet" {
+		result, err := cacheTryReserveUserQuota(userID, int64(delta))
+		if err == nil && result == cacheQuotaMiss {
+			if _, hydrateErr := GetUserCache(userID); hydrateErr == nil {
+				result, err = cacheTryReserveUserQuota(userID, int64(delta))
+			}
+		}
+		if err != nil || result != cacheQuotaOK {
+			return reservation, fmt.Errorf("%w: live user quota is unavailable for the additional charge", ErrUsageReconciliationConflict)
+		}
+		reservation.userDelta = true
+	}
+	if token != nil && !token.UnlimitedQuota {
+		result, err := cacheTryReserveTokenQuota(token.Id, token.Key, int64(delta))
+		if err == nil && result == cacheQuotaMiss {
+			// The token row is already locked by the surrounding transaction.
+			// Hydrate from that snapshot, never issue a second DB read here.
+			if _, initErr := cacheInitToken(*token); initErr == nil {
+				result, err = cacheTryReserveTokenQuota(token.Id, token.Key, int64(delta))
+			}
+		}
+		if err != nil || result != cacheQuotaOK {
+			compensateReconciliationCache(reservation, userID, token.Id, token.Key)
+			return reconciliationCacheReservation{}, fmt.Errorf("%w: live token quota is unavailable for the additional charge", ErrUsageReconciliationConflict)
+		}
+		reservation.tokenDelta = true
+	}
+	return reservation, nil
+}
+
+func compensateReconciliationCache(reservation reconciliationCacheReservation, userID int, tokenID int, tokenKey string) {
+	if reservation.delta <= 0 || !common.RedisEnabled {
+		return
+	}
+	if reservation.userDelta {
+		if _, err := cacheApplyUserQuotaDelta(userID, reservation.delta); err != nil {
+			common.SysLog(common.LogText("failed to compensate reconciliation user cache reservation: %s", err.Error()))
+		}
+	}
+	if reservation.tokenDelta {
+		if _, err := cacheApplyTokenQuotaDelta(tokenID, tokenKey, reservation.delta); err != nil {
+			common.SysLog(common.LogText("failed to compensate reconciliation token cache reservation: %s", err.Error()))
+		}
+	}
+}
+
+func applyReconciliationCacheDelta(receipt *UsageReconciliation, reservation reconciliationCacheReservation, billingSource string, userID int, token *Token, deptID int) {
+	if receipt == nil || receipt.Delta == 0 || !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	delta := int64(-receipt.Delta)
+	if (billingSource == "" || billingSource == "wallet") && !reservation.userDelta {
+		if _, err := cacheApplyUserQuotaDelta(userID, delta); err != nil {
+			common.SysLog(common.LogText("failed to sync reconciled user quota: %s", err.Error()))
+		}
+	}
+	if token != nil && !token.UnlimitedQuota && !reservation.tokenDelta {
+		if _, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, delta); err != nil {
+			common.SysLog(common.LogText("failed to sync reconciled token quota: %s", err.Error()))
+		}
+	}
+	if deptID > 0 {
+		if err := CacheIncrTokenDeptUsedQuota(deptID, receipt.Delta); err != nil {
+			_ = CacheDeleteTokenDept(deptID)
+		}
+	}
+}
+
 // ApplyUsageReconciliation adjusts user funding, token, department and channel
 // totals atomically. It never increases request_count. Concurrent duplicates
 // return the winning receipt without executing another adjustment.
@@ -110,6 +196,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	alreadyApplied := false
 	var token Token
 	var deptID int
+	var reservation reconciliationCacheReservation
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(receipt)
 		if insert.Error != nil {
@@ -129,11 +216,15 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
 		}
+		if receipt.Delta > 0 {
+			var reserveErr error
+			reservation, reserveErr = reserveReconciliationCache(receipt.Delta, other.BillingSource, original.UserId, &token)
+			if reserveErr != nil {
+				return reserveErr
+			}
+		}
 		delta := receipt.Delta
 		if delta != 0 {
-			if common.RedisEnabled || common.BatchUpdateEnabled {
-				return fmt.Errorf("%w: live quota-cache/batch reconciliation has not been enabled in this integration", ErrUsageReconciliationConflict)
-			}
 			snapshot := other.AdminInfo.TokenDeptID
 			if snapshot == nil || *snapshot < 0 {
 				return fmt.Errorf("%w: historical token department is unknown; audit required", ErrUsageReconciliationConflict)
@@ -148,7 +239,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			switch other.BillingSource {
 			case "", "wallet":
 				updates["quota"] = gorm.Expr("quota - ?", delta)
-				if delta > 0 {
+				if delta > 0 && !reservation.userDelta {
 					userQuery = userQuery.Where("quota >= ?", delta)
 				} else {
 					userQuery = userQuery.Where("quota <= ?", common.MaxWalletQuota+delta)
@@ -178,7 +269,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			if result.RowsAffected != 1 {
 				return errors.New("user unavailable or insufficient wallet quota")
 			}
-			if delta > 0 && !token.UnlimitedQuota && token.RemainQuota < delta {
+			if delta > 0 && !token.UnlimitedQuota && !reservation.tokenDelta && token.RemainQuota < delta {
 				return errors.New("insufficient token quota")
 			}
 			if err := tx.Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{
@@ -215,26 +306,15 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if err != nil {
 		return nil, false, err
 	}
-	if !alreadyApplied && common.RedisEnabled && receipt.Delta != 0 {
-		// Update cached quota by the same delta, preserving any concurrent/batched consumption.
-		if other.BillingSource == "" || other.BillingSource == "wallet" {
-			if err := cacheIncrUserQuota(original.UserId, int64(-receipt.Delta)); err != nil {
-				// The new quota cache can contain live reservations. Deleting it
-				// on a failed credit could discard those reservations.
-				common.SysLog(common.LogText("failed to sync reconciled user quota: %s", err.Error()))
-			}
-		}
-		// RelayKit-era quota accounting uses guarded atomic deltas; do not
-		// invalidate a live token hash or publish a stale balance snapshot.
-		if _, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, int64(-receipt.Delta)); err != nil {
-			common.SysLog(common.LogText("failed to sync reconciled token quota: %s", err.Error()))
-		}
-		if deptID > 0 {
-			if err := CacheIncrTokenDeptUsedQuota(deptID, int64(receipt.Delta)); err != nil {
-				_ = CacheDeleteTokenDept(deptID)
-			}
-		}
+	if err != nil {
+		compensateReconciliationCache(reservation, original.UserId, token.Id, token.Key)
+		return nil, false, err
 	}
+	if alreadyApplied {
+		compensateReconciliationCache(reservation, original.UserId, token.Id, token.Key)
+		return receipt, true, nil
+	}
+	applyReconciliationCacheDelta(receipt, reservation, other.BillingSource, original.UserId, &token, deptID)
 	return receipt, alreadyApplied, nil
 }
 
