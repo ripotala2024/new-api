@@ -9,17 +9,27 @@ export type ConfirmOptions={
  danger?:boolean
  details?:readonly {label:string;value:string}[]
 }
-type Request={owner:symbol;options:ConfirmOptions;resolve:(accepted:boolean)=>void;trigger:HTMLElement|null}
+type Request={id:number;owner:symbol;options:ConfirmOptions;resolve:(accepted:boolean)=>void;trigger:HTMLElement|null}
 type Service={request:(owner:symbol,options:ConfirmOptions)=>Promise<boolean>;cancel:(owner:symbol)=>void}
 const ConfirmContext=createContext<Service|null>(null)
+
+// Shared with existing detail/maintenance modals. Closing a nested
+// confirmation or unmounting its parent cannot leave the page scroll locked.
+let scrollLocks=0,previousOverflow=''
+export function lockDialogScroll(){
+ if(scrollLocks++===0){previousOverflow=document.body.style.overflow;document.body.style.overflow='hidden'}
+ let released=false
+ return()=>{if(released)return;released=true;if(--scrollLocks===0)document.body.style.overflow=previousOverflow}
+}
 
 // One confirmation at a time. If a page disappears (logout, navigation,
 // auth expiration), its pending action must resolve false, never proceed.
 export function useConfirm(){
  const service=useContext(ConfirmContext)
  const owner=useRef(Symbol('confirm-owner'))
- useEffect(()=>()=>{service?.cancel(owner.current)},[service])
- return useCallback((options:ConfirmOptions)=>service?service.request(owner.current,options):Promise.resolve(false),[service])
+ const mounted=useRef(false)
+ useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;service?.cancel(owner.current)}},[service])
+ return useCallback((options:ConfirmOptions)=>service&&mounted.current?service.request(owner.current,options):Promise.resolve(false),[service])
 }
 
 function Confirmation({request,finish,Btn,Icon}:{request:Request;finish:(accepted:boolean)=>void;Btn:any;Icon:any}){
@@ -34,11 +44,10 @@ function Confirmation({request,finish,Btn,Icon}:{request:Request;finish:(accepte
    node.showModal()
    node.querySelector<HTMLElement>('[data-confirm-cancel] button')?.focus({preventScroll:true})
   }catch{finish(false);return}
-  const oldOverflow=document.body.style.overflow
-  document.body.style.overflow='hidden'
+  const unlockScroll=lockDialogScroll()
   return()=>{
    if(node.open)node.close()
-   document.body.style.overflow=oldOverflow
+   unlockScroll()
    if(request.trigger?.isConnected&&!request.trigger.matches(':disabled'))request.trigger.focus({preventScroll:true})
   }
  },[request,finish])
@@ -68,6 +77,7 @@ function Confirmation({request,finish,Btn,Icon}:{request:Request;finish:(accepte
 
 export function ConfirmProvider({children,Btn,Icon}:{children:ReactNode;Btn:any;Icon:any}){
  const active=useRef<Request|null>(null)
+ const serial=useRef(0)
  const [pending,setPending]=useState<Request|null>(null)
  const settle=useCallback((request:Request,accepted:boolean)=>{
   if(active.current!==request)return
@@ -79,7 +89,7 @@ export function ConfirmProvider({children,Btn,Icon}:{children:ReactNode;Btn:any;
   request(owner,options){
    if(active.current)return Promise.resolve(false)
    return new Promise<boolean>(resolve=>{
-    const request:Request={owner,options,resolve,trigger:document.activeElement instanceof HTMLElement?document.activeElement:null}
+    const request:Request={id:++serial.current,owner,options,resolve,trigger:document.activeElement instanceof HTMLElement?document.activeElement:null}
     active.current=request;setPending(request)
    })
   },
@@ -89,5 +99,5 @@ export function ConfirmProvider({children,Btn,Icon}:{children:ReactNode;Btn:any;
  // The request-specific callback must remain stable while the same prompt is
  // open; otherwise status polling could close and re-open the dialog.
  const finish=useCallback((accepted:boolean)=>{if(pending)settle(pending,accepted)},[pending,settle])
- return <ConfirmContext.Provider value={service}>{children}{pending&&<Confirmation request={pending} finish={finish} Btn={Btn} Icon={Icon}/>}</ConfirmContext.Provider>
+ return <ConfirmContext.Provider value={service}>{children}{pending&&<Confirmation key={pending.id} request={pending} finish={finish} Btn={Btn} Icon={Icon}/>}</ConfirmContext.Provider>
 }
