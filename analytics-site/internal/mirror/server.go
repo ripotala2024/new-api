@@ -99,11 +99,12 @@ func readOptionsFrom(get func(string)string) (Options, error) {
 		}
 		if o.CCHMirrorEnabled {
 			if e := o.CCHSource.Validate(); e != nil { return o, e }
-			o.CCHMirrorBatch, e = envIntFrom(get, "ANALYTICS_CCH_MIRROR_BATCH_SIZE", 500, 1, MaxBatchRows)
-			if e != nil { return o, e }
+			var cchErr error
+			o.CCHMirrorBatch, cchErr = envIntFrom(get, "ANALYTICS_CCH_MIRROR_BATCH_SIZE", 500, 1, MaxBatchRows)
+			if cchErr != nil { return o, cchErr }
 			var seconds int
-			seconds, e = envIntFrom(get, "ANALYTICS_CCH_MIRROR_INTERVAL_SECONDS", 60, 10, 3600)
-			if e != nil { return o, e }
+			seconds, cchErr = envIntFrom(get, "ANALYTICS_CCH_MIRROR_INTERVAL_SECONDS", 60, 10, 3600)
+			if cchErr != nil { return o, cchErr }
 			o.CCHMirrorInterval = time.Duration(seconds) * time.Second
 		} else {
 			o.CCHMirrorBatch = 500
