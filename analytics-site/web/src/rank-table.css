@@ -65,3 +65,29 @@
 .rt-table[data-dimension="channel"] .rt-identity{width:300px;min-width:240px;max-width:340px}
 .rt-table[data-dimension="channel"] .rt-identity-content{max-width:285px;min-width:0}
 .rt-table[data-dimension="channel"] .rt-identity-main .rt-value{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;text-align:left}
+
+/* Phone list: show complete identities and money without sideways scrolling.
+   Full metric parity is retained in the per-row disclosure. */
+.rt-mobile{min-width:0;font-variant-numeric:tabular-nums}
+.rt-mobile-hint,.lt-mobile-hint{margin:0;padding:8px 12px;border-bottom:1px solid #edf1f6;color:#68788c;font-size:11px;line-height:1.45}
+.rt-mobile-row{display:grid;gap:8px;padding:12px;border-bottom:1px solid #e2e8f0;min-width:0}
+.rt-mobile-row:last-child{border-bottom:0}
+.rt-mobile .rt-identity-layout{align-items:flex-start}
+.rt-mobile .rt-identity-content{max-width:none;flex:1}
+.rt-mobile .rt-identity-meta{flex-wrap:wrap}
+.rt-mobile .rt-value{white-space:normal;overflow-wrap:anywhere;min-width:0;min-height:24px}
+.rt-mobile .rt-identity-content .rt-value{white-space:normal;overflow:visible;overflow-wrap:anywhere;text-align:left}
+.rt-mobile .rt-line{align-items:center;min-width:0}
+.rt-mobile .rt-label{font-size:11px;flex-shrink:0}
+.rt-mobile-cost{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;padding:8px 10px;background:#edf7f3;border-radius:8px}
+.rt-mobile-cost .rt-amount{font-size:17px;line-height:1.35}
+.rt-mobile-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.rt-mobile-metrics>div{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.rt-mobile-metrics>div>span{font-size:11px;color:#68788c}
+.rt-mobile-metrics .rt-value{font-size:14px;text-align:left}
+.rt-mobile-usage,.rt-mobile-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px;row-gap:4px}
+.rt-mobile-more{border-top:1px dashed #e2e8f0;padding-top:3px}
+.rt-mobile-more summary,.lt-mobile-more summary{cursor:pointer;color:#126f68;font-size:12px;font-weight:600;min-height:30px;padding:6px 0;touch-action:manipulation}
+.rt-mobile-more[open] summary{margin-bottom:6px}
+.rt-mobile-drill{justify-self:end;min-height:32px;padding:7px 10px}
+@media(max-width:360px){.rt-mobile-row{padding:10px}.rt-mobile-detail-grid{grid-template-columns:minmax(0,1fr)}}
