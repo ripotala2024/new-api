@@ -32,6 +32,9 @@ type CCHMirrorState struct {
 	RequestFiles []string `json:"request_files,omitempty"`
 	AttemptFiles []string `json:"attempt_files,omitempty"`
 	UsageFiles []string `json:"usage_files,omitempty"`
+	RequestRows int64 `json:"request_rows"`
+	AttemptRows int64 `json:"attempt_rows"`
+	UsageRows int64 `json:"usage_rows"`
 	UpdatedAt int64 `json:"updated_at"`
 }
 
@@ -71,7 +74,7 @@ func NewCCHMirror(root string, source CCHSource, batchSize int, interval time.Du
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	m.status = CCHMirrorStatus{Enabled:true, RequestCursor:m.state.RequestCursor, UsageCursor:m.state.UsageCursor, Root:root, ObservedAt:time.Now().Unix()}
+	m.status = CCHMirrorStatus{Enabled:true, RequestRows:m.state.RequestRows, AttemptRows:m.state.AttemptRows, UsageRows:m.state.UsageRows, RequestCursor:m.state.RequestCursor, UsageCursor:m.state.UsageCursor, Root:root, ObservedAt:time.Now().Unix()}
 	return m, nil
 }
 
@@ -163,12 +166,15 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 		if err := m.saveState(); err != nil { return m.finishError(err) }
 		if page.Exhausted { break }
 	}
+	m.state.RequestRows += requestRows
+	m.state.AttemptRows += attemptRows
+	m.state.UsageRows += usageRows
 	m.state.UpdatedAt = time.Now().Unix()
 	if err := m.saveState(); err != nil { return m.finishError(err) }
 	m.mu.Lock()
-	m.status.RequestRows += requestRows
-	m.status.AttemptRows += attemptRows
-	m.status.UsageRows += usageRows
+	m.status.RequestRows = m.state.RequestRows
+	m.status.AttemptRows = m.state.AttemptRows
+	m.status.UsageRows = m.state.UsageRows
 	m.status.RequestCursor = m.state.RequestCursor
 	m.status.UsageCursor = m.state.UsageCursor
 	m.status.DataAsOf = cutoff
