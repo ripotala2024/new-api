@@ -91,6 +91,7 @@ func reserveReconciliationCache(delta int, billingSource string, userID int, tok
 					return reservation, fmt.Errorf("%w: refund would exceed the live wallet quota limit", ErrUsageReconciliationConflict)
 			}
 		}
+		}
 		return reservation, nil
 	}
 	if common.RDB == nil {
