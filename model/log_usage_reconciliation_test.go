@@ -72,10 +72,10 @@ func setupUsageReconciliationDB(t *testing.T, separateLogs bool) (*Log, *Log) {
 		logs = open("logs")
 		require.NoError(t, logs.AutoMigrate(&Log{}))
 	}
-	oldDB, oldLogs, oldRedis, oldBatch := DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled
-	DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = db, logs, false, false
+	oldDB, oldLogs, oldRDB, oldRedis, oldBatch := DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+	DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = db, logs, nil, false, false
 	t.Cleanup(func() {
-		DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = oldDB, oldLogs, oldRedis, oldBatch
+		DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldDB, oldLogs, oldRDB, oldRedis, oldBatch
 	})
 	require.NoError(t, DB.Create(&User{Id: 1, Username: "reconcile", Quota: 9000, UsedQuota: 1000, RequestCount: 1}).Error)
 	require.NoError(t, DB.Create(&Token{Id: 1, UserId: 1, Key: "token", RemainQuota: 9000, UsedQuota: 1000, DeptId: 1}).Error)
