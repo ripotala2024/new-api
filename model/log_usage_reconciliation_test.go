@@ -489,3 +489,33 @@ func TestUsageReconciliationCompensatesRedisReservationOnRollback(t *testing.T) 
 	require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
 	assert.Zero(t, receipts)
 }
+
+func TestUsageReconciliationKeepsDurableWalletCapWithLiveCache(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	before.Quota, after.Quota = 1000, 800
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	oldRDB, oldRedis, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+	common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = client, true, true
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldRedis, oldBatch
+		require.NoError(t, client.Close())
+	})
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", 1).Update("quota", common.MaxWalletQuota).Error)
+	var cached User
+	require.NoError(t, DB.First(&cached, 1).Error)
+	cached.Quota = common.MaxWalletQuota - 1000
+	require.NoError(t, populateUserCache(cached))
+
+	_, _, err := ApplyUsageReconciliation(before, after, 9)
+	require.Error(t, err)
+	var stored User
+	require.NoError(t, DB.First(&stored, 1).Error)
+	assert.Equal(t, common.MaxWalletQuota, stored.Quota)
+	cachedUser, err := cacheGetUserBase(1)
+	require.NoError(t, err)
+	assert.Equal(t, common.MaxWalletQuota-1000, cachedUser.Quota)
+	var receipts int64
+	require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
+	assert.Zero(t, receipts)
+}
