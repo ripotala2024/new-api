@@ -1,0 +1,139 @@
+// Actual built ops SPA, isolated mock cross-origin analytics documents.
+// Real ticket/PG/Redis integration is tested separately by analytics-site.
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import {readFile} from 'node:fs/promises'
+import path from 'node:path'
+import {createRequire} from 'node:module'
+import {test} from 'node:test'
+
+const require=createRequire(path.join(process.env.OPS_BROWSER_MODULE_DIR,'package.json'))
+const {chromium}=require('playwright-core')
+const dist=path.resolve('ops-site/web/dist')
+const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心'}
+const stations=[{id:'a',name:'站点 A',is_default:true,analytics_configured:true},{id:'b',name:'站点 B',analytics_configured:true}]
+const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
+const originFor=id=>'https://analytics-'+id+'.example.test'
+const eventually=async(fn,timeout=10000)=>{
+ const end=Date.now()+timeout
+ while(Date.now()<end){if(await fn())return;await new Promise(r=>setTimeout(r,80))}
+ throw Error('condition did not become true')
+}
+test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound LRU',async()=>{
+ let server,browser
+ let parentOrigin='',issued=[]
+ const revisions={a:'a'.repeat(64),b:'b'.repeat(64)}
+ try{
+  server=http.createServer(async(req,res)=>{
+   const url=new URL(req.url,parentOrigin||'http://localhost')
+   function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
+   if(url.pathname==='/api/nav')return json(nav)
+   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,'read'])),has_linked_sites:false,has_ops_sites:false})
+   if(url.pathname==='/api/stations')return json({stations})
+   if(url.pathname==='/api/session/keepalive')return json({ok:true})
+   if(url.pathname==='/analytics/embed'){
+    const id=url.searchParams.get('station')||'a',p=url.searchParams.get('page')||'overview'
+    const revision=revisions[id]
+    if(!revision||!titles[p])return json({error:'invalid scope'},400)
+    if(url.searchParams.get('describe')==='1')return json({origin:originFor(id),station_id:id,revision})
+    if(url.searchParams.get('revision')!==revision)return json({error:'revision changed'},409)
+    const bridge=url.searchParams.get('bridge')
+    issued.push({id,p,bridge})
+    res.writeHead(303,{Location:originFor(id)+'/?'+new URLSearchParams({page:p,bridge})});return res.end()
+   }
+   if(url.pathname==='/f/fixture/'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<p>other page</p>')}
+   if(url.pathname.startsWith('/api/'))return json({})
+   const name=url.pathname==='/app/'?'index.html':url.pathname.replace(/^\/app\//,'')
+   try{
+    const file=path.resolve(dist,name)
+    if(!file.startsWith(dist+path.sep))throw Error('bad path')
+    const bytes=await readFile(file)
+    res.writeHead(200,{'Content-Type':name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})
+    res.end(bytes)
+   }catch{res.writeHead(404);res.end()}
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  parentOrigin='http://127.0.0.1:'+server.address().port
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
+  const context=await browser.newContext({viewport:{width:390,height:844}})
+  await context.route('https://analytics-*.example.test/**',route=>{
+   const u=new URL(route.request().url())
+   const channel=u.searchParams.get('bridge')
+   return route.fulfill({contentType:'text/html',body:'<!doctype html><input aria-label="draft"><script>'+
+    'window.active=false;window.refresh=0;window.boot=Math.random();const ch='+JSON.stringify(channel)+';const origin='+JSON.stringify(parentOrigin)+';'+
+    'window.addEventListener("message",e=>{if(e.source===parent&&e.origin===origin&&e.data?.channel===ch&&e.data.type==="analytics-embed-control"){window.active=e.data.active;window.refresh=e.data.refresh}});'+
+    'window.expire=()=>parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"expired"},origin);'+
+    'parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"ready",expiresIn:1800},origin);</script>'})
+  })
+  const page=await context.newPage()
+  const errors=[];page.on('pageerror',e=>errors.push(e.message))
+  const selector='iframe[data-testid="analytics-cached-frame"][aria-hidden="false"][data-frame-state="ready"]'
+  const visible=page.locator(selector)
+  const navigate=async p=>{
+   await page.evaluate(p=>{window.location.hash=encodeURIComponent(p)},p)
+   if(p.startsWith('/analytics/')){
+    const wanted=new URL(p,'http://fixture').searchParams.get('page')
+    await eventually(async()=>await visible.count()===1&&(await visible.getAttribute('src'))?.includes('page='+wanted))
+   }
+  }
+  const activeDocument=async()=>{
+   await visible.waitFor()
+   const handle=await visible.elementHandle()
+   const frame=await handle.contentFrame()
+   await frame.waitForFunction(()=>window.active===true)
+   return frame
+  }
+  await page.goto(parentOrigin+'/app/#'+encodeURIComponent('/analytics/embed?page=overview'))
+  const overview=await activeDocument()
+  await overview.getByLabel('draft').fill('preserve me')
+  const boot=await overview.evaluate(()=>window.boot)
+  assert.equal(issued.length,1)
+  await navigate('/analytics/embed?page=rank')
+  const rank=await activeDocument()
+  await overview.waitForFunction(()=>window.active===false)
+  assert.equal(issued.length,2)
+  await navigate('/analytics/embed?page=overview')
+  const same=await activeDocument()
+  assert.equal(await same.evaluate(()=>window.boot),boot,'DOM moved/reloaded instead of reused')
+  assert.equal(await same.getByLabel('draft').inputValue(),'preserve me')
+  assert.equal(issued.length,2)
+  await rank.waitForFunction(()=>window.active===false)
+  // Non-analytics pages also retain ready, sleeping frames.
+  await navigate('/f/fixture/')
+  await overview.waitForFunction(()=>window.active===false)
+  await navigate('/analytics/embed?page=overview')
+  assert.equal(await (await activeDocument()).evaluate(()=>window.boot),boot)
+  assert.equal(issued.length,2)
+  await page.getByTitle('刷新当前页面').click()
+  await overview.waitForFunction(()=>window.refresh===1)
+  assert.equal(issued.length,2,'normal refresh must not sign')
+  for(const p of ['logs','bills']){await navigate('/analytics/embed?page='+p);await activeDocument()}
+  assert.equal(issued.length,4)
+  await page.getByRole('combobox',{name:'选择分析站对应的运营站点'}).selectOption('b')
+  await eventually(async()=>await visible.count()===1&&(await visible.getAttribute('src'))?.includes('station=b'))
+  await activeDocument()
+  assert.equal(issued.length,5)
+  assert.equal(await page.getByTestId('analytics-cached-frame').count(),4)
+  assert.ok(!(await page.getByTestId('analytics-cached-frame').evaluateAll(els=>els.map(x=>x.getAttribute('src')))).some(src=>src.includes('page=rank')),'oldest rank frame should be evicted')
+  await page.getByRole('combobox',{name:'选择分析站对应的运营站点'}).selectOption('a')
+  await eventually(async()=>await visible.count()===1&&(await visible.getAttribute('src'))?.includes('station=a'))
+  let bill=await activeDocument()
+  assert.equal(issued.length,5,'return to previous site/page should reuse')
+  revisions.a='c'.repeat(64)
+  await page.getByTitle('刷新当前页面').click()
+  await eventually(()=>issued.length===6)
+  bill=await activeDocument()
+  assert.equal(await page.getByTestId('analytics-cached-frame').count(),2,'old station configuration must be invalidated across cached pages')
+  await bill.evaluate(()=>window.expire())
+  await eventually(()=>issued.length===7)
+  bill=await activeDocument()
+  await bill.evaluate(()=>window.expire())
+  await page.locator('iframe[data-frame-state="failed"]').waitFor()
+  assert.equal(issued.length,7,'repeated auth failure must not spin')
+  assert.deepEqual(errors,[])
+  await context.close()
+ }finally{
+  await browser?.close()
+  if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.()})
+ }
+})
