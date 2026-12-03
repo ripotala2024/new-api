@@ -15,10 +15,10 @@ func TestAdminHistoricalCacheWindowIdentity(t *testing.T){
  key:=func(m Manifest,shape string)string{return c.key(adminCacheQuery(m,q,shape),shape)}
  next:=m;next.ID=newID(2);next.DataAsOf+=120
  next.Files=append(append([]snapshot.File(nil),m.Files...),snapshot.File{Path:"immutable/"+next.ID+"/common/2024-10-02/rows.parquet",Rows:1,SHA256:"today"})
- for _,shape:=range []string{overviewHistoryShape,bundleWarmShape,"log-count"}{if key(m,shape)!=key(next,shape){t.Fatalf("unrelated date invalidated %s",shape)}}
+ for _,shape:=range []string{overviewHistoryShape,bundleWarmShape,"log-count",logSummaryShape,logDaySummaryShape}{if key(m,shape)!=key(next,shape){t.Fatalf("unrelated date invalidated %s",shape)}}
  if key(m,recentRateShape)==key(next,recentRateShape){t.Fatal("live metrics did not advance")}
  next.Files[0].SHA256="correction"
- for _,shape:=range []string{overviewHistoryShape,bundleWarmShape,"log-count"}{if key(m,shape)==key(next,shape){t.Fatalf("affected day reused %s",shape)}}
+ for _,shape:=range []string{overviewHistoryShape,bundleWarmShape,"log-count",logSummaryShape,logDaySummaryShape}{if key(m,shape)==key(next,shape){t.Fatalf("affected day reused %s",shape)}}
  raw,e:=mergeOverviewJSON([]byte(`{"quota":9007199254740993,"total":1}`),[]byte(`{"rpm":7,"tpm":8}`));if e!=nil{t.Fatal(e)}
  var got map[string]json.RawMessage;if e=json.Unmarshal(raw,&got);e!=nil||string(got["quota"])!="9007199254740993"||string(got["rpm"])!="7"{t.Fatalf("merged %s %v",raw,e)}
 }
@@ -53,4 +53,15 @@ func TestLogCountDayCacheIsolatedByRevisionDateAndFilters(t *testing.T){
  if key(m,other)==before{t.Fatal("partial day collided")}
  other=q;other.Category="task"
  if key(m,other)==before{t.Fatal("category collision")}
+}
+
+func TestLogSummaryCacheDoesNotReuseLegacyCountOnly(t *testing.T){
+ start:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ m:=Manifest{Manifest:snapshot.Manifest{ID:newID(1),SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai"}}
+ q:=Query{SnapshotID:m.ID,Category:"common",Start:start,End:start+86400}
+ c:=&ResultCache{prefix:"test:"}
+ for _,pair:=range [][2]string{{"log-count",logSummaryShape},{logDayCountShape,logDaySummaryShape}}{
+  if c.key(adminCacheQuery(m,q,pair[0]),pair[0])==c.key(adminCacheQuery(m,q,pair[1]),pair[1]){t.Fatal("count-only cache collided with summary")}
+ }
+ req:=queryJobRequest{Operation:"log-count"};if req.shape()!=logSummaryShape{t.Fatal("log-count job still uses legacy result shape")}
 }
