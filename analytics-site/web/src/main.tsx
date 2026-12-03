@@ -1,3 +1,4 @@
+import {ConfirmProvider,useConfirm,lockDialogScroll} from './ConfirmDialog'
 import React, {useEffect,useRef,useState,useContext} from 'react'
 import {createRoot} from 'react-dom/client'
 import './style.css'
@@ -88,9 +89,11 @@ function Modal({title,children,onClose,wide=false}:any){
  const panel=useRef<HTMLElement|null>(null),closeRef=useRef<HTMLButtonElement|null>(null),onCloseRef=useRef(onClose)
  onCloseRef.current=onClose
  useEffect(()=>{
-  const previous=document.activeElement as HTMLElement|null,overflow=document.body.style.overflow
-  document.body.style.overflow='hidden';closeRef.current?.focus()
+  const previous=document.activeElement as HTMLElement|null,unlockScroll=lockDialogScroll()
+  closeRef.current?.focus()
   const fn=(e:KeyboardEvent)=>{
+   // The top-layer confirmation owns keyboard navigation and Escape.
+   if(document.querySelector('dialog[data-analytics-confirm][open]'))return
    if(e.key==='Escape'){e.preventDefault();onCloseRef.current();return}
    if(e.key!=='Tab'||!panel.current)return
    const focusable=Array.from(panel.current.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex="0"]')).filter(el=>el.getClientRects().length>0)
@@ -100,7 +103,7 @@ function Modal({title,children,onClose,wide=false}:any){
    else if(!e.shiftKey&&(document.activeElement===last||!panel.current.contains(document.activeElement))){e.preventDefault();first.focus()}
   }
   document.addEventListener('keydown',fn)
-  return()=>{document.removeEventListener('keydown',fn);document.body.style.overflow=overflow;previous?.focus()}
+  return()=>{document.removeEventListener('keydown',fn);unlockScroll();if(previous?.isConnected&&!document.querySelector('dialog[data-analytics-confirm][open]'))previous.focus()}
  },[])
  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-2 sm:p-4" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section ref={panel} role="dialog" aria-modal="true" aria-label={title} className={'flex max-h-[calc(100dvh-16px)] w-full flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[90dvh] '+(wide==='rank'?'max-w-[min(96vw,1500px)]':wide?'max-w-[1000px]':'max-w-4xl')}><header className="shrink-0 flex items-center justify-between border-b border-line px-4 py-3 sm:px-6"><h3 className="font-semibold text-lg">{title}</h3><button ref={closeRef} aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100"><Icon name="close"/></button></header><div className="min-h-0 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div></section></div>
 }
@@ -262,6 +265,7 @@ function Ops({status,reload,reportError,toast}:any){
  </div>
 }
 function SnapshotStorage({reportError,toast}:any){
+ const confirmAction=useConfirm()
  const [value,setValue]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[loadError,setLoadError]=useState('')
  useEffect(()=>{let alive=true,running=false;async function load(){if(running)return;running=true;try{const v=await api('/admin/storage/gc');if(alive){setValue(v);setLoadError('')}}catch(e:any){if(alive)setLoadError(e.message)}finally{running=false}}
   void load();const timer=window.setInterval(()=>void load(),4000);return()=>{alive=false;window.clearInterval(timer)}
@@ -270,7 +274,8 @@ function SnapshotStorage({reportError,toast}:any){
  const running=busy||['queued','running'].includes(state.state),canApply=['manual','auto'].includes(cfg.mode)
  const used=value?.capacity_known?value.used_percent:undefined
  async function action(kind:'preview'|'apply'){
-  if(kind==='apply'&&(!plan||!window.confirm('确认按当前预览回收一批无引用历史文件？当前快照和任务引用受保护；计划变化会拒绝执行。')))return
+  if(busy)return
+  if(kind==='apply'&&(!plan||!await confirmAction({title:'确认安全回收',message:'将按当前预览回收一批无引用的历史文件。当前快照及任务引用受保护；如果计划发生变化，服务端将拒绝执行。',confirmLabel:'确认回收',danger:true,details:[{label:'回收范围',value:'一批无引用历史文件'},{label:'待回收清单',value:pretty(plan.expired_manifests||0)},{label:'待回收 Parquet',value:pretty(plan.unreferenced_parquet||0)},{label:'单批上限',value:pretty(cfg.batch||512)+' 项'}]})))return
   setBusy(true)
   try{const response=await post('/admin/storage/gc',kind==='apply'?{action:kind,current:plan.current,plan_sha256:plan.plan_sha256}:{action:kind});setValue(old=>old?{...old,status:response}:old);toast(kind==='preview'?'已提交存储检测':'已提交安全回收任务')}catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
@@ -297,11 +302,12 @@ function SnapshotStorage({reportError,toast}:any){
  </Panel>
 }
 function Snapshots({status,reload,reportError,toast}:any){
+ const confirmAction=useConfirm()
  const [rows,setRows]=useState<Obj[]>([]),[busy,setBusy]=useState(false)
  async function load(){try{setRows(await api('/snapshots'))}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load()},[status?.snapshot?.snapshot_id])
  async function verify(){setBusy(true);try{await post('/admin/verify',{});toast('当前快照文件校验通过')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- async function rollback(r:Obj){if(!window.confirm('确认发布一个引用此旧版本的回退快照？同步水位也将回退，原文件不会被删除。'))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
+ async function rollback(r:Obj){if(busy||!await confirmAction({title:'确认回退快照',message:'将发布一个引用所选旧版本的新快照，同步水位也将回退，原文件不会被删除。',confirmLabel:'确认回退',danger:true,details:[{label:'目标快照',value:String(r.snapshot_id)},{label:'当前快照',value:String(status.snapshot.snapshot_id)}]}))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
  return <div className="space-y-4">{status?.mode==='mirror'&&<SnapshotStorage reportError={reportError} toast={toast}/>}<Panel title="当前快照" extra={<Btn icon="check" onClick={verify} disabled={busy||!status?.snapshot?.snapshot_id}>校验快照</Btn>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['快照 ID',status?.snapshot?.snapshot_id],['数据截至',date(status?.snapshot?.data_as_of)],['生成时间',date(status?.snapshot?.generated_at)],['覆盖起点',date(status?.snapshot?.coverage_start)],['物理文件数',pretty(status?.snapshot?.files)],['物理事件行数（含版本）',pretty(status?.snapshot?.physical_rows)]].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v||'—'}</div></div>)}</div></Panel><Panel title="近期版本" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><div className="overflow-auto"><table><thead><tr><th>Snapshot</th><th>数据截至</th><th>生成时间</th><th>文件</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.snapshot_id}><td className="font-mono text-xs">{r.snapshot_id}</td><td>{date(r.data_as_of)}</td><td>{date(r.generated_at)}</td><td>{r.files}</td><td><Badge tone={r.snapshot_id===status?.snapshot?.snapshot_id?'good':'neutral'}>{r.snapshot_id===status?.snapshot?.snapshot_id?'当前':'旧版本'}</Badge></td><td><Btn disabled={busy||r.snapshot_id===status?.snapshot?.snapshot_id||!status?.sync?.paused||status?.sync?.running} onClick={()=>rollback(r)}>回退</Btn></td></tr>)}</tbody></table>{!rows.length&&<Empty/>}</div></Panel><Panel title="重建与历史保留"><div className="p-5 text-sm leading-7 text-muted">快照版本回收与业务日志保留是两件不同的事：GC 不删除当前有效日志，不改 PostgreSQL。完整源重建请使用新数据卷和相同只读镜像源重新同步；不覆盖当前数据卷。</div></Panel></div>
 }
 const backupTabs=[['create','创建备份'],['restore','恢复数据'],['verify','归档校验'],['history','备份记录']] as const
@@ -662,4 +668,4 @@ function App(){
  {modal&&<Modal title={modal.title} onClose={closeModal} wide={modal.kind==='rank'?'rank':modal.wide||modal.kind==='detail'}>{modal.kind==='loading'?<Loading/>:modal.kind==='error'?<ErrorBanner message={modal.error}/>:modal.kind==='ips'?<DataTable rows={modal.rows} columns={['ip','error_count','success_count']} actionLabel="日志下钻" action={errorLogs}/>:modal.kind==='error-logs'?<LogTable rows={modal.rows} columns={['created_at','channel_id','username','model_name','status_code','ip','request_id','upstream_request_id']} labels={labels} onRow={row=>detail(row,{code:modal.code,ip:modal.ip})} onCopy={copyLogField} empty={<Empty/>}/>:modal.kind==='rank'?<><RankTable rows={modal.rows||[]} dimension={modal.dimension||"token-model"} offset={modal.offset||0} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex items-center justify-between gap-3 py-3 text-xs text-muted"><span>共 {pretty(modal.total)} 条</span><div className="flex gap-2"><Btn disabled={busy||!modal.offset} onClick={()=>rankLoad(modal.dimension,Math.max(0,modal.offset-pageSize),modal.scope,modal.title)}>上一页</Btn><Btn disabled={busy||Number(modal.offset||0)+pageSize>=Number(modal.total||0)} onClick={()=>rankLoad(modal.dimension,Number(modal.offset||0)+pageSize,modal.scope,modal.title)}>下一页</Btn></div></footer></>:<LogDetail row={modal.row||{}} category={modal.category} onCopy={copyLogField}/>}</Modal>}
  </div></CurrencyContext.Provider>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<ConfirmProvider Btn={Btn} Icon={Icon}><App/></ConfirmProvider>)
