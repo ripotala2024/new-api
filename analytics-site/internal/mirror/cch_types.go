@@ -44,12 +44,15 @@ type CCHProviderAttemptFact struct {
 // New API remains the authority that recalculates quota and mutates balances.
 type CCHUsageFact struct {
 	SourceSite          string `json:"source_site_id"`
+	RequestID           string `json:"request_id,omitempty"`
 	CCHRequestID        string `json:"cch_request_id"`
 	UsageLedgerID       int64  `json:"usage_ledger_id"`
 	PromptTokens        int64  `json:"prompt_tokens"`
 	CompletionTokens    int64  `json:"completion_tokens"`
 	CacheReadTokens     int64  `json:"cache_read_tokens"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens"`
+	CacheCreation5mTokens int64 `json:"cache_creation_5m_tokens"`
+	CacheCreation1hTokens int64 `json:"cache_creation_1h_tokens"`
 	ImageTokens         int64  `json:"image_tokens"`
 	AudioTokens         int64  `json:"audio_tokens"`
 	CostUSD             float64 `json:"cost_usd"`
