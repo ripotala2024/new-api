@@ -453,3 +453,39 @@ func TestUsageReconciliationSupportsRedisAndBatchUpdates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 8800, cachedToken.RemainQuota)
 }
+
+func TestUsageReconciliationCompensatesRedisReservationOnRollback(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	before.Quota, after.Quota = 1000, 1200
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	oldRDB, oldRedis, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+	common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = client, true, true
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldRedis, oldBatch
+		require.NoError(t, client.Close())
+	})
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", 1).Update("auth_version", 1).Error)
+	var user User
+	require.NoError(t, DB.First(&user, 1).Error)
+	require.NoError(t, populateUserCache(user))
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+	// Force a failure after the cache reservation and after user/token updates
+	// would have been attempted, so the transaction must compensate the cache.
+	require.NoError(t, DB.Delete(&Channel{}, 1).Error)
+
+	_, _, err = ApplyUsageReconciliation(before, after, 9)
+	require.Error(t, err)
+	cachedUser, err := cacheGetUserBase(1)
+	require.NoError(t, err)
+	assert.Equal(t, 9000, cachedUser.Quota)
+	cachedToken, err := cacheGetTokenByKey("token")
+	require.NoError(t, err)
+	assert.Equal(t, 9000, cachedToken.RemainQuota)
+	var receipts int64
+	require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
+	assert.Zero(t, receipts)
+}
