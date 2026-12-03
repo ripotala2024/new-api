@@ -101,6 +101,8 @@ worker 将数据写入 analytics 数据目录下的 cch/requests、cch/attempts�
 
 ## DuckDB 查询示例
 
+完整的 fake 200 统计、usage 对账候选和待核查 SQL 见 [`cch-fake200-queries.md`](cch-fake200-queries.md)。下面保留最小的去重示例：
+
 请求分片可能因为 CCH 的 updated_at 修正而包含同一个 source_row_id 的多个版本，统计前应取最新版本：
 
     WITH latest AS (
