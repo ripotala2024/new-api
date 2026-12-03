@@ -80,3 +80,52 @@ test('本地 HTTP 父站可打开 HTTP 或 HTTPS 回源分析站',async()=>{
   await rm(tmp,{recursive:true,force:true})
  }
 })
+
+test('托管嵌入会话休眠时暂停轮询，恢复及刷新不再次换票',async()=>{
+ let browser,parent
+ const bridge='1234567890abcdef1234567890abcdef'
+ let target=''
+ try{
+  parent=http.createServer((req,res)=>{
+   res.setHeader('Content-Type','text/html; charset=utf-8')
+   res.end('<!doctype html><iframe id="analytics" width="1000" height="800"></iframe><script>'+
+    'const frame=document.getElementById("analytics");window.events=[];const target='+JSON.stringify(target)+';const channel='+JSON.stringify(bridge)+';'+
+    'window.addEventListener("message",e=>{if(e.source===frame.contentWindow&&e.origin===new URL(target).origin&&e.data?.channel===channel)window.events.push(e.data)});'+
+    'window.control=(active,refresh,override)=>frame.contentWindow.postMessage({type:"analytics-embed-control",version:1,channel:override||channel,active,refresh},new URL(target).origin);frame.src=target;</script>')
+  })
+  const port=await listen(parent),parentOrigin='http://localhost:'+port
+  const u=new URL(frameURL(base.origin,await issue(parentOrigin)));u.searchParams.set('bridge',bridge);target=u.href
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
+  const page=await browser.newPage({viewport:{width:1200,height:950}})
+  const requests=[]
+  page.on('request',req=>{const u=new URL(req.url());if(u.pathname.startsWith(api))requests.push(u.pathname)})
+  const total=path=>requests.filter(v=>v===api+path).length
+  await page.goto(parentOrigin)
+  await page.waitForFunction(()=>window.events.some(e=>e.event==='ready'),{},{timeout:20000})
+  assert.equal(total('/embed/session'),1)
+  assert.equal(total('/status'),0,'managed frame must wait for parent activation')
+  await page.evaluate(()=>window.control(true,0,'wrong-channel'))
+  await page.waitForTimeout(500)
+  assert.equal(total('/status'),0,'wrong channel must not activate')
+  const initial=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/status'&&r.ok())
+  await page.evaluate(()=>window.control(true,0))
+  await initial
+  const frame=page.frameLocator('#analytics')
+  await frame.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:45000})
+  const before=total('/queries')
+  await page.evaluate(()=>window.control(false,0))
+  await page.waitForTimeout(300)
+  const sleeping=total('/status')
+  await page.waitForTimeout(6000)
+  assert.equal(total('/status'),sleeping,'sleeping iframe still polls status')
+  assert.equal(total('/queries'),before,'sleeping iframe started a new business query')
+  const resumed=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/status'&&r.ok())
+  await page.evaluate(()=>window.control(true,0))
+  await resumed
+  assert.equal(total('/embed/session'),1)
+  const refresh=page.waitForRequest(r=>new URL(r.url()).pathname===api+'/queries'&&r.method()==='POST')
+  await page.evaluate(()=>window.control(true,1))
+  await refresh
+  assert.equal(total('/embed/session'),1,'business refresh must not exchange session again')
+ }finally{await browser?.close();if(parent)await close(parent)}
+})
