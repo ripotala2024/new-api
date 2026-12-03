@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -101,7 +103,7 @@ func TestGetConsumeUsageByRequestId_IgnoresNonConsumeLog(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
 }
 
-// other 为空或非法 JSON 时,prompt/completion 仍要可用,缓存拆分退化为 0
+// 空 other 兼容旧无缓存日志；损坏 JSON 必须拒绝，不能把丢失缓存误当成 0。
 func TestGetConsumeUsageByRequestId_TolerantToOther(t *testing.T) {
 	setupLogTestDB(t)
 
@@ -121,7 +123,70 @@ func TestGetConsumeUsageByRequestId_TolerantToOther(t *testing.T) {
 	assert.Equal(t, 0, got.CacheReadTokens)
 
 	got, err = GetConsumeUsageByRequestId("req-bad-other", 10)
+	require.ErrorIs(t, err, ErrUsageLookupInvalidMetadata)
+	assert.Nil(t, got)
+}
+
+func TestGetConsumeUsageByRequestId_ReportsUpstreamStreamStatus(t *testing.T) {
+	setupLogTestDB(t)
+	cases := []struct {
+		name      string
+		other     string
+		wantNil   bool
+		wantState string
+		wantEnd   string
+	}{
+		{"abnormal stream", `{"stream_status":{"status":"error","end_reason":"client_gone"}}`, false, "error", "client_gone"},
+		{"normal stream", `{"stream_status":{"status":"ok","end_reason":"done"}}`, false, "ok", "done"},
+		{"legacy log without stream status", `{"cache_tokens":0}`, true, "", ""},
+	}
+	for i, tc := range cases {
+		requestID := fmt.Sprintf("req-stream-%d", i)
+		require.NoError(t, LOG_DB.Create(&Log{
+			UserId: 1, TokenId: 10, Type: LogTypeConsume, RequestId: requestID,
+			PromptTokens: 10, CompletionTokens: 2, Other: tc.other,
+		}).Error)
+		got, err := GetConsumeUsageByRequestId(requestID, 10)
+		require.NoError(t, err)
+		if tc.wantNil {
+			assert.Nil(t, got.StreamStatus)
+			continue
+		}
+		require.NotNil(t, got.StreamStatus)
+		assert.Equal(t, tc.wantState, got.StreamStatus.Status)
+		assert.Equal(t, tc.wantEnd, got.StreamStatus.EndReason)
+	}
+}
+
+func TestGetConsumeUsageByRequestId_MultipleRowsAndContextCancel(t *testing.T) {
+	setupLogTestDB(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeError,
+		RequestId: "req-multi", PromptTokens: 1, CompletionTokens: 1,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeConsume,
+		RequestId: "req-multi", PromptTokens: 100, CompletionTokens: 10,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeConsume,
+		RequestId: "req-multi", PromptTokens: 200, CompletionTokens: 20,
+		Other: `{"stream_status":{"status":"error","end_reason":"client_gone"}}`,
+	}).Error)
+
+	got, err := GetConsumeUsageByRequestId("req-multi", 10)
 	require.NoError(t, err)
-	assert.Equal(t, 700000, got.PromptTokens)
-	assert.Equal(t, 0, got.CacheReadTokens)
+	assert.Equal(t, 200, got.PromptTokens)
+	assert.Equal(t, 20, got.CompletionTokens)
+	require.NotNil(t, got.StreamStatus)
+	assert.Equal(t, "error", got.StreamStatus.Status)
+
+	_, err = GetConsumeUsageByRequestId("req-multi", 99)
+	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = GetConsumeUsageByRequestIdWithContext(ctx, "req-multi", 10)
+	assert.ErrorIs(t, err, context.Canceled)
 }
