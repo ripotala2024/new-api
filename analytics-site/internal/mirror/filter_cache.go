@@ -58,8 +58,8 @@ func (c *ResultCache) FilterOptions(ctx context.Context, source, category, field
         c.failures.Add(1)
         return empty, false, err
     }
-    if value, ok, err := decode(ctx); ok || err != nil {
-        return value, err
+    if value, ok, _ := decode(ctx); ok {
+        return value, nil
     }
     c.misses.Add(1)
     result := c.group.DoChan(key, func() (any, error) {
