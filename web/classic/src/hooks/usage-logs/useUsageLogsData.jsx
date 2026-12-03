@@ -45,6 +45,7 @@ import {
 } from '../../constants/console.constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import ParamOverrideEntry from '../../components/table/usage-logs/components/ParamOverrideEntry';
+import MultiModelBilling, { hasMultiModelBilling } from '../../components/table/usage-logs/components/MultiModelBilling';
 
 // 日志类型下拉的“流异常”哨兵值：它不是真实 logType，而是消费日志(type=2)内
 // stream_status=error 的子筛选。后端通过独立的 stream_status 查询参数过滤。
@@ -580,7 +581,9 @@ export const useLogsData = () => {
         });
       }
       if (logs[i].type === 2) {
-        if (other?.billing_mode !== 'tiered_expr') {
+        if (hasMultiModelBilling(other)) {
+          expandDataLocal.push({ key: t('计费过程'), value: <MultiModelBilling other={other} recordedQuota={logs[i].quota} /> });
+        } else if (other?.billing_mode !== 'tiered_expr') {
           expandDataLocal.push({
             key: t('日志详情'),
             value: other?.claude
@@ -623,7 +626,7 @@ export const useLogsData = () => {
           Boolean(other?.violation_fee_marker);
 
         let content = '';
-        if (!isViolationFeeLog && other?.billing_mode !== 'tiered_expr') {
+        if (!hasMultiModelBilling(other) && !isViolationFeeLog && other?.billing_mode !== 'tiered_expr') {
           const logOpts = {
             ...other,
             prompt_tokens: logs[i].prompt_tokens,
@@ -651,7 +654,7 @@ export const useLogsData = () => {
             value: other.reasoning_effort,
           });
         }
-        if (other?.billing_mode === 'tiered_expr' && other?.expr_b64) {
+        if (!hasMultiModelBilling(other) && other?.billing_mode === 'tiered_expr' && other?.expr_b64) {
           expandDataLocal.push({
             key: t('计费过程'),
             value: renderTieredModelPrice({

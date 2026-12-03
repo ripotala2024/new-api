@@ -63,6 +63,8 @@ import {
   isTimingLogType,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
+import { hasMultiModelBilling } from '../../lib/multi-model-billing'
+import { MultiModelBillingPanel } from '../multi-model-billing-panel'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -435,6 +437,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
+  const multiModel = hasMultiModelBilling(other)
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -1058,12 +1061,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Token breakdown (for consume/error types with token data) */}
-        {isDisplayableType(props.log.type) && other && (
+        {isDisplayableType(props.log.type) && other && !multiModel && (
           <TokenBreakdown log={props.log} other={other} />
         )}
 
         {/* Billing breakdown (consume type) */}
-        {isConsume && other && !isViolation && (
+        {isConsume && multiModel && <MultiModelBillingPanel other={other} recordedQuota={props.log.quota} />}
+        {isConsume && other && !isViolation && !multiModel && (
           <BillingBreakdown
             log={props.log}
             other={other}
@@ -1072,7 +1076,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Tiered pricing breakdown (when billing_mode is tiered_expr) */}
-        {isTieredBilling && other?.expr_b64 && (
+        {isTieredBilling && !multiModel && other?.expr_b64 && (
           <div className='bg-muted/30 min-w-0 overflow-hidden rounded-md border px-3 max-sm:px-2'>
             <DynamicPricingBreakdown
               billingExpr={decodeBillingExprB64(other.expr_b64)}

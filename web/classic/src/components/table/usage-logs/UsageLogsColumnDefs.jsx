@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
+import { hasMultiModelBilling, readMultiModelBilling } from './components/MultiModelBilling';
 import {
   Avatar,
   Space,
@@ -469,6 +470,11 @@ function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
     };
   }
 
+  if (hasMultiModelBilling(other)) {
+    const b = readMultiModelBilling(other);
+    return { segments: [{ text: b ? `Advisor × ${b.calls} · ${renderQuota(record.quota,6)}` : t('Multi-model billing'), tone: 'primary' },
+      ...(!b || !b.consistent || b.total!==record.quota || b.status!=='complete' || b.settlement!=='settled' ? [{ text: t('Billing totals require review'), tone: 'secondary' }] : [])] };
+  }
   const summaryOpts = { ...other, displayMode: billingDisplayMode, outputMode: 'segments' };
 
   if (other?.billing_mode === 'tiered_expr') {
@@ -696,7 +702,7 @@ export const getLogsColumns = ({
           record.type === 2 ||
           record.type === 5 ||
           record.type === 6 ? (
-          <>{renderModelName(record, copyText, t)}</>
+          <>{renderModelName(record, copyText, t)}{(() => { const b = readMultiModelBilling(getLogOther(record.other)); return b?.calls ? <Tag color='purple' size='small'>Advisor × {b.calls}</Tag> : null; })()}</>
         ) : (
           <></>
         );

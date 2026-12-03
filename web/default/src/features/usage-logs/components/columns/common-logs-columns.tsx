@@ -62,6 +62,7 @@ import {
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
+import { hasMultiModelBilling, readMultiModelBilling } from '../../lib/multi-model-billing'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { ModelBadge } from '../model-badge'
 import { useUsageLogsContext } from '../usage-logs-provider'
@@ -139,6 +140,11 @@ function buildDetailSegments(
   }
 
   if (!other) return []
+  if (hasMultiModelBilling(other)) {
+    const bill = readMultiModelBilling(other)
+    return [{ text: bill ? `Advisor × ${bill.calls} · ${formatLogQuota(log.quota)}` : t('Multi-model billing') },
+      ...(!bill || bill.status !== 'complete' || bill.settlement !== 'settled' || !bill.consistent || bill.total !== log.quota ? [{ text: t('Billing totals require review'), danger: true }] : [])]
+  }
 
   const segments: DetailSegment[] = []
 
@@ -589,6 +595,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         if (!isDisplayableLogType(log.type)) return null
 
         const modelInfo = formatModelName(log)
+        const multi = readMultiModelBilling(parseLogOther(log.other))
 
         return (
           <div className='flex w-fit flex-col gap-0.5'>
@@ -596,6 +603,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
               modelName={modelInfo.name}
               actualModel={modelInfo.actualModel}
             />
+            {!!multi?.calls && <span className='text-[11px] text-muted-foreground'>Advisor × {multi.calls}</span>}
           </div>
         )
       },

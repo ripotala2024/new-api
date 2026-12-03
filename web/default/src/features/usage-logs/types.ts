@@ -105,6 +105,7 @@ export interface ClientInfoData {
 }
 
 export interface LogOtherData {
+  multi_model_billing?: unknown
   client_info?: ClientInfoData
   admin_info?: {
     is_multi_key?: boolean
