@@ -222,7 +222,7 @@ func (m *CCHMirror) saveState() error {
 
 const cchRequestParquetSchema = `source_site_id VARCHAR,source_row_id BIGINT,cch_request_id VARCHAR,upstream_request_id VARCHAR,created_at BIGINT,updated_at BIGINT,final_status_code INTEGER,error_message VARCHAR,fake200_detected BOOLEAN,fake200_code VARCHAR,fake200_status_inferred BOOLEAN,fake200_evidence VARCHAR,effective_status_code INTEGER,fallback_succeeded BOOLEAN,terminal_failure BOOLEAN,cost_usd DOUBLE,provider_chain_json VARCHAR`
 const cchAttemptParquetSchema = `source_site_id VARCHAR,cch_request_id VARCHAR,attempt_index INTEGER,upstream_request_id VARCHAR,status_code INTEGER,status_code_inferred BOOLEAN,fake200_detected BOOLEAN,fake200_code VARCHAR,error_message VARCHAR,retry_reason VARCHAR,is_final_attempt BOOLEAN`
-const cchUsageParquetSchema = `source_site_id VARCHAR,request_id VARCHAR,cch_request_id VARCHAR,usage_ledger_id BIGINT,prompt_tokens BIGINT,completion_tokens BIGINT,cache_read_tokens BIGINT,cache_creation_tokens BIGINT,cache_creation_5m_tokens BIGINT,cache_creation_1h_tokens BIGINT,image_tokens BIGINT,audio_tokens BIGINT,cost_usd DOUBLE,status_code INTEGER,is_success BOOLEAN,created_at BIGINT`
+const cchUsageParquetSchema = `source_site_id VARCHAR,request_id VARCHAR,cch_request_id VARCHAR,usage_ledger_id BIGINT,prompt_tokens BIGINT,completion_tokens BIGINT,cache_read_tokens BIGINT,cache_creation_tokens BIGINT,cache_creation_5m_tokens BIGINT,cache_creation_1h_tokens BIGINT,cost_usd DOUBLE,status_code INTEGER,is_success BOOLEAN,created_at BIGINT`
 
 func (m *CCHMirror) writeRequests(ctx context.Context, rows []CCHRequestFact) (string, error) {
 	rel := filepath.Join("requests", fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
@@ -246,7 +246,7 @@ func (m *CCHMirror) writeUsage(ctx context.Context, rows []CCHUsageFact) (string
 	rel := filepath.Join("usage", fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
 	return m.writeParquet(ctx, rel, cchUsageParquetSchema, func(stmt *sql.Stmt) error {
 		for _, r := range rows {
-			if _, err := stmt.ExecContext(ctx, r.SourceSite,r.RequestID,r.CCHRequestID,r.UsageLedgerID,r.PromptTokens,r.CompletionTokens,r.CacheReadTokens,r.CacheCreationTokens,r.CacheCreation5mTokens,r.CacheCreation1hTokens,r.ImageTokens,r.AudioTokens,r.CostUSD,intPtrValue(r.StatusCode),r.IsSuccess,r.CreatedAt); err != nil { return err }
+			if _, err := stmt.ExecContext(ctx, r.SourceSite,r.RequestID,r.CCHRequestID,r.UsageLedgerID,r.PromptTokens,r.CompletionTokens,r.CacheReadTokens,r.CacheCreationTokens,r.CacheCreation5mTokens,r.CacheCreation1hTokens,r.CostUSD,intPtrValue(r.StatusCode),r.IsSuccess,r.CreatedAt); err != nil { return err }
 		}
 		return nil
 	})
