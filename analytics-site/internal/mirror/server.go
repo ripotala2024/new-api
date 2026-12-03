@@ -165,6 +165,7 @@ type Server struct {
 	rate         float64
 	store        *Store
 	syncer       *Syncer
+	cchMirror    *CCHMirror
 	cache        *ResultCache
 	secret       [32]byte
  embedLastAccepted atomic.Int64
@@ -394,6 +395,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/admin/sync/status", s.auth(func(w http.ResponseWriter,r *http.Request){
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
+ m.HandleFunc("GET "+apiPrefix+"/admin/cch-mirror/status",s.auth(s.cchMirrorStatus))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))
@@ -513,6 +515,11 @@ func (s *Server) billPreflight(w http.ResponseWriter, r *http.Request) {
   fail(w,503,"BILL_PREFLIGHT_FAILED"); return
  }
  writeJSON(w,200,result)
+}
+
+func (s *Server) cchMirrorStatus(w http.ResponseWriter, r *http.Request) {
+	if s.cchMirror == nil { writeJSON(w, http.StatusOK, CCHMirrorStatus{Enabled:false, ObservedAt:time.Now().Unix()}); return }
+	writeJSON(w, http.StatusOK, s.cchMirror.Status())
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
