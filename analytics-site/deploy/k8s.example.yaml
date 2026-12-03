@@ -1,0 +1,88 @@
+# PVC alternative (not the hostPath deployment). For K3s/Kuboard hostPath,
+# use deploy/k3s/statefulset.yaml and service.yaml instead. Do not mix storage layouts.
+# Mirror-test-only example. Replace image, namespace, Secret and storage class
+# for the isolated environment. Do not apply to the production namespace.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: analytics-site
+spec:
+  serviceName: analytics-site
+  replicas: 1
+  selector:
+    matchLabels: {app: analytics-site}
+  template:
+    metadata:
+      labels: {app: analytics-site}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: analytics
+        image: analytics-site:mirror-test
+        args: ["serve"]
+        ports:
+        - {name: http, containerPort: 3004}
+        envFrom:
+        - secretRef: {name: analytics-site-mirror}
+        env:
+        - {name: ANALYTICS_DATA_DIR, value: "/data"}
+        - {name: ANALYTICS_RESTORE_CONTROL_DIR, value: "/data"}
+        - {name: ANALYTICS_CONFIG_DIR, value: "/data/.runtime-config"}
+        # ANALYTICS_CONFIG_MASTER_KEY and optional ANALYTICS_CONFIG_LOCKED belong in the existing Secret.
+        - {name: ANALYTICS_MODE, value: "mirror"}
+        - {name: ANALYTICS_MIRROR_ACK, value: "isolated-readonly"}
+        - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}
+        - {name: ANALYTICS_IO_BYTES_PER_SEC, value: "4000000"}
+        # For the isolated customer API trial, set ANALYTICS_CUSTOMER_API_*
+        # plus ANALYTICS_SELF_RANKING_ACK and ANALYTICS_LOG_COMPAT_ACK through
+        # the deployment Secret; omitted means disabled.
+        resources:
+          requests: {cpu: "1", memory: "1Gi"}
+          limits: {cpu: "1", memory: "1Gi"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+        startupProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 60
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 15
+          timeoutSeconds: 10
+          failureThreshold: 6
+        # Allow management UI to be used while initial import is pending.
+        # /readyz remains available for analytical data readiness checks.
+        readinessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: tmp
+        emptyDir: {sizeLimit: 128Mi}
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests: {storage: 20Gi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: analytics-site}
+spec:
+  type: ClusterIP
+  selector: {app: analytics-site}
+  ports:
+  - {name: http, port: 3004, targetPort: http}

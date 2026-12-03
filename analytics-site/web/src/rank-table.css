@@ -1,0 +1,67 @@
+/* Operational ranking: one scan-friendly column per metric family.
+   Scoped separately from LogTable and other administrative tables. */
+.rt-hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:9px 16px;border-bottom:1px solid #edf1f6;color:#68788c;font-size:11px;line-height:1.5}
+.rt-hint-separator{color:#a9b6c4}
+.rt-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.rt-table{width:100%;min-width:990px;border-collapse:separate;border-spacing:0;table-layout:auto;font-variant-numeric:tabular-nums}
+.rt-table th{padding:10px 12px;background:#f8fafc;white-space:nowrap;vertical-align:middle}
+.rt-head-title{display:block;font-size:12px;font-weight:650;color:#33465a}
+.rt-table th small{display:block;margin-top:3px;font-size:10px;font-weight:400;color:#78879a}
+.rt-table td{padding:10px 12px;font-size:12px;vertical-align:middle;border-bottom:1px solid #eaf0f5;background:#fff}
+.rt-table tbody tr:hover td{background:#f3f8fa}
+.rt-table .rt-identity{position:sticky;left:0;z-index:2;width:214px;min-width:182px;max-width:238px;border-right:1px solid #e6edf3;box-shadow:4px 0 9px -8px #33415566}
+.rt-table th.rt-identity{z-index:3}
+.rt-identity-layout{display:flex;align-items:flex-start;gap:9px;min-width:0}
+.rt-position{display:inline-flex;justify-content:center;align-items:center;flex:0 0 26px;height:25px;border-radius:6px;background:#f0f3f7;color:#63768a;font-size:11px;font-weight:650}
+.rt-position.rt-top-1{background:#fbefd5;color:#936315}
+.rt-position.rt-top-2{background:#e9eef6;color:#4b617d}
+.rt-position.rt-top-3{background:#f7e7de;color:#9b5b38}
+.rt-identity-content{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;max-width:180px}
+.rt-identity-main{max-width:100%;font-weight:650}
+.rt-identity-meta{display:flex;gap:4px;align-items:center;max-width:100%}
+.rt-identity-content .rt-value{display:block;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.rt-stack{display:flex;flex-direction:column;gap:4px}
+.rt-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.rt-label{font-size:10px;color:#77879a;white-space:nowrap}
+.rt-value{display:inline-block;max-width:100%;white-space:nowrap;line-height:1.5;font-size:12px;font-weight:550;font-variant-numeric:tabular-nums;background:transparent;border:1px solid transparent;border-radius:4px;padding:1px 3px;cursor:copy;text-align:right;color:#25394e}
+.rt-value:hover{background:#edf4f5;box-shadow:0 0 0 1px #96b2bc55}
+.rt-value:focus-visible,.rt-drill:focus-visible{outline:2px solid #0d9488;outline-offset:2px}
+.rt-missing,.rt-value.rt-muted{color:#8795a6;font-weight:450;font-size:11px}
+.rt-value.rt-amount{color:#126f68;font-weight:700;font-size:13px}
+.rt-value.rt-input{color:#285e9d}
+.rt-value.rt-output{color:#793d91}
+.rt-value.rt-cache{color:#23785c;background:#e5f3ed}
+.rt-value.rt-create{color:#96571e;background:#f8ecdd}
+.rt-value.rt-good{color:#296f45;background:#e2f3e8}
+.rt-value.rt-bad{color:#b33c38;background:#fde7e7}
+.rt-value.rt-timing{color:#296f45;background:#e2f3e8}
+.rt-value.rt-model,.rt-value.rt-group,.rt-value.rt-token,.rt-value.rt-channel{border-radius:999px;padding:2px 8px;text-align:left}
+.rt-value.rt-model{background:#f2e6f8;color:#793d91}
+.rt-value.rt-group{background:#e0f2f0;color:#16695f}
+.rt-value.rt-token{background:#edf0f3;color:#405264}
+.rt-value.rt-channel{background:#dff0f5;color:#125d75}
+.rt-table .rt-cost-col{min-width:158px}
+.rt-table .rt-quality-col{min-width:128px}
+.rt-table .rt-usage-col,.rt-table .rt-cache-col{min-width:122px}
+.rt-table .rt-time-col{min-width:80px;text-align:right}
+.rt-table .rt-retry-col{min-width:142px}
+.rt-table .rt-action{min-width:88px;text-align:center}
+.rt-table th.rt-cost-col{background:#eaf5f2}
+.rt-table th.rt-cost-col .rt-head-title{color:#126f68}
+.rt-table th.rt-usage-col{background:#edf2fa}
+.rt-table th.rt-cache-col{background:#edf6f1}
+.rt-drill{border:0;border-radius:5px;background:#edf5f3;color:#126f68;padding:5px 8px;font-size:11px;font-weight:650;white-space:nowrap}
+.rt-drill:hover{background:#dceee9}
+@media(max-width:640px){
+ .rt-hint{padding:8px 11px;font-size:10px}
+ .rt-table td,.rt-table th{padding:9px 10px}
+ /* A sticky identity is helpful on desktop, but would hide too much of
+    the selected metric on narrow screens. Scroll all columns on mobile. */
+ .rt-table .rt-identity{position:static;box-shadow:none}
+ .rt-value{min-height:24px}
+}
+
+/* Channel identities wrap instead of truncating; keep full copy value. */
+.rt-table[data-dimension="channel"] .rt-identity{width:300px;min-width:240px;max-width:340px}
+.rt-table[data-dimension="channel"] .rt-identity-content{max-width:285px;min-width:0}
+.rt-table[data-dimension="channel"] .rt-identity-main .rt-value{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;text-align:left}

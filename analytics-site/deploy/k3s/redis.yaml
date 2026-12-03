@@ -1,0 +1,89 @@
+# 可选的分析站专用 Redis；已有独立认证实例则不应用此文件。
+# 先创建 REDIS_PASSWORD Secret（generate-secret.py 生成配套密码和应用 URL）。
+# 上线前应将镜像地址替换成已验证、可拉取的固定摘要。Redis 仅缓存，无持久化。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-site-redis
+  namespace: newapi-master
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: analytics-site-redis}
+  template:
+    metadata:
+      labels: {app: analytics-site-redis}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: redis
+        image: redis:7.4.9-alpine
+        command: ["sh", "-ec"]
+        args:
+        - |
+          case "$REDIS_PASSWORD" in ''|*[!A-Za-z0-9_-]*) exit 1;; esac
+          umask 077
+          printf 'port 6379\nprotected-mode yes\nsave ""\nappendonly no\nmaxmemory 128mb\nmaxmemory-policy allkeys-lru\nrequirepass %s\ndir /tmp\n' "$REDIS_PASSWORD" > /tmp/redis.conf
+          unset REDIS_PASSWORD
+          exec redis-server /tmp/redis.conf
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: analytics-site-redis, key: REDIS_PASSWORD}
+        ports:
+        - {name: redis, containerPort: 6379}
+        readinessProbe:
+          exec:
+            command: ["sh", "-ec", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket: {port: redis}
+          initialDelaySeconds: 10
+        resources:
+          requests: {cpu: "100m", memory: "192Mi"}
+          limits: {cpu: "500m", memory: "256Mi"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: scratch, mountPath: /tmp}
+      volumes:
+      - name: scratch
+        emptyDir: {medium: Memory, sizeLimit: 8Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-site-redis
+  namespace: newapi-master
+spec:
+  type: ClusterIP
+  selector: {app: analytics-site-redis}
+  ports:
+  - {name: redis, port: 6379, targetPort: redis}
+---
+# 需由集群网络插件实际执行。重命名分析站时保持 app 与 StatefulSet 一致。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: analytics-site-redis-ingress
+  namespace: newapi-master
+spec:
+  podSelector:
+    matchLabels: {app: analytics-site-redis}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels: {app: analytics-site}
+    ports:
+    - {protocol: TCP, port: 6379}

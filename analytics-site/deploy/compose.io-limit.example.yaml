@@ -1,0 +1,13 @@
+# Optional host-specific hard block-device limits. Copy to a local ignored
+# override and supply the actual backing block device. Verify with cgroup
+# io.max/io.stat; not all storage drivers support these settings.
+# The 2+2 MB/s split is a candidate, not per-direction 4 MB/s.
+services:
+  analytics:
+    blkio_config:
+      device_read_bps:
+        - path: ${ANALYTICS_BLOCK_DEVICE:?specify the actual host block device}
+          rate: 2000000
+      device_write_bps:
+        - path: ${ANALYTICS_BLOCK_DEVICE:?specify the actual host block device}
+          rate: 2000000
