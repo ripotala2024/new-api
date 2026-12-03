@@ -87,6 +87,17 @@ try{
  await page.getByRole('button',{name:'取消统计',exact:true}).click()
  await eventually(()=>released.some(v=>v.id===countJobs()[1].id))
  await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
+ // Complete the same async operation with a full-window summary, not a
+ // page-local amount. Retry still uses the existing count waiter contract.
+ await page.getByRole('button',{name:'统计总数',exact:true}).click()
+ await eventually(()=>countJobs().length===3)
+ Object.assign(countJobs()[2],{state:'success',phase:'done',result:{total:12345,consume_quota:'500000'}})
+ const summary=page.getByTestId('log-query-summary')
+ await summary.getByTestId('log-summary-total').getByText('12,345 条',{exact:true}).waitFor()
+ await summary.getByTestId('log-summary-consume').getByText('¥6.90',{exact:true}).waitFor()
+ assert.equal(await page.getByRole('button',{name:'统计总数',exact:true}).count(),0)
+ assert.ok(await page.getByRole('button',{name:'列设置',exact:true}).isVisible())
+ assert.ok(await page.getByRole('button',{name:'CSV 导出',exact:true}).isVisible())
  // Observe the actual browser fetch signal, not just ignored responses.
  await page.evaluate(()=>{
   const original=window.fetch.bind(window)
