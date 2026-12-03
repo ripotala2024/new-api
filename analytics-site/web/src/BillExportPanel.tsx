@@ -1,3 +1,4 @@
+import {useConfirm} from './ConfirmDialog'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import BillPreviewTables from './BillPreviewTables'
 import DateRangePicker,{parseShanghaiRange} from './DateRangePicker'
@@ -62,6 +63,7 @@ function billAmount(job:Obj){
 }
 
 export default function BillExportPanel({api,post,embedded=false,downloadFile,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
+ const confirmAction=useConfirm()
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
  const [start,setStart]=useState(()=>previousMonthStart(latest))
@@ -172,14 +174,14 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
  }
 
  async function voidBill(id:string){
-  if(embedded||!window.confirm('确认作废这张账单？作废后文件不可下载，但原始日志不会改变。'))return
+  if(embedded||busy||!await confirmAction({title:'确认作废账单',message:'作废后账单文件不可下载，但原始日志不会改变。',confirmLabel:'作废账单',danger:true,details:[{label:'账单 ID',value:id}]}))return
   setBusy(true)
   try{const next=await post('/bills/'+encodeURIComponent(id)+'/void',{});setJob(current=>current?.id===id?next:current);setHistoryDetail(current=>current?.id===id?next:current);await load();toast('账单已作废')}
   catch(error:any){reportError(error.message||'账单作废失败')}
   finally{setBusy(false)}
  }
  async function deleteBill(id:string){
-  if(embedded||!window.confirm('确认删除这张账单记录及其导出文件？'))return
+  if(embedded||busy||!await confirmAction({title:'确认删除账单',message:'将删除这张账单记录及其导出文件。',confirmLabel:'删除账单',danger:true,details:[{label:'账单 ID',value:id}]}))return
   setBusy(true)
   try{await api('/bills/'+encodeURIComponent(id),{method:'DELETE'});if(job?.id===id)setJob(null);if(historyDetail?.id===id)setHistoryDetail(null);await load();toast('账单已删除')}
   catch(error:any){reportError(error.message||'账单删除失败')}
