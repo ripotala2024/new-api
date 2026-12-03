@@ -44,7 +44,13 @@ type filterOptionsResult struct{
  SnapshotID string `json:"snapshot_id"`
 }
 
-func filterOptionTermAllowed(field,term string)bool{\n term=strings.TrimSpace(term)\n if field=="mj_id"||field=="task_id"{return len([]rune(term))>=2}\n return true\n}\n\nfunc escapeFilterOptionLike(value string)string{
+func filterOptionTermAllowed(field,term string)bool{
+ term=strings.TrimSpace(term)
+ if field=="mj_id"||field=="task_id"{return len([]rune(term))>=2}
+ return true
+}
+
+func escapeFilterOptionLike(value string)string{
  return strings.NewReplacer("!","!!","%","!%","_","!_").Replace(value)
 }
 
