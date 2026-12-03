@@ -1,3 +1,4 @@
+import {useConfirm} from './ConfirmDialog'
 import React,{useEffect,useState} from 'react'
 type Obj=Record<string,any>
 export const queryJobErrors:Obj={
@@ -64,6 +65,7 @@ export function JobProgress({job,onCancel}:{job:Obj;onCancel:()=>void}){
  </section>
 }
 export default function QueryMaintenance({status,api,post,reload,reportError,toast,Panel,Btn,Badge}:any){
+ const confirmAction=useConfirm()
  const [view,setView]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[preset,setPreset]=useState('30d'),[dailyOverview,setDailyOverview]=useState(true),[dailyRanking,setDailyRanking]=useState(true)
  async function load(){try{setView(await api('/preaggregates'))}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load();const timer=setInterval(load,5000);return()=>clearInterval(timer)},[])
@@ -107,7 +109,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
    <div className="max-h-72 overflow-auto"><table><thead><tr><th>日期</th><th>经营总览</th><th>五维排行</th></tr></thead><tbody>{dailyRows.map((r:Obj)=><tr key={r.preset}><td>{r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div>
   </Panel>
   <Panel title="后台任务" extra={<span className="text-xs text-muted">最多4个活动任务 · 单计算队列</span>}>
-   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count','self-ranking','self-identity'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
+   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count','self-ranking','self-identity'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={async()=>{if(!busy&&await confirmAction({title:'确认停止后台任务',message:'将停止整个后台任务，该操作会影响所有共享等待者。',confirmLabel:'停止任务',danger:true,details:[{label:'任务',value:operations[j.operation]||String(j.operation)},{label:'任务 ID',value:String(j.id)}]}))await act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
   </Panel>
  </div>
 }
