@@ -10,10 +10,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,27 @@ import (
 
 func commonPointer[T any](value T) *T {
 	return &value
+}
+
+// Exercise the host suffix normalization and RelayKit-backed adaptor, rather
+// than the removed pre-RelayKit converter. Keep all business assertions in
+// the original tests.
+func convertOpenAIRequestForTest(t *testing.T, request dto.GeneralOpenAIRequest) *dto.ClaudeRequest {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: request.Model,
+		RelayFormat:     types.RelayFormatOpenAI,
+		Request:         &request,
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: request.Model},
+	}
+	require.NoError(t, helper.ApplyReasoningModelSuffix(c, info, &request))
+	value, err := (&Adaptor{}).ConvertOpenAIRequest(c, info, &request)
+	require.NoError(t, err)
+	converted, ok := value.(*dto.ClaudeRequest)
+	require.True(t, ok, "unexpected converted request type %T", value)
+	return converted
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
@@ -60,7 +82,12 @@ func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
 
 			require.Len(t, resp.Content, 1)
 			assert.Equal(t, "tool_use", resp.Content[0].Type)
-			assert.Equal(t, tt.want, resp.Content[0].Input)
+			// RelayKit preserves tool arguments as raw JSON to avoid losing numeric precision.
+			wantJSON, err := common.Marshal(tt.want)
+			require.NoError(t, err)
+			gotJSON, err := common.Marshal(resp.Content[0].Input)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(wantJSON), string(gotJSON))
 		})
 	}
 }
@@ -369,8 +396,7 @@ func TestRequestOpenAI2ClaudeMessage_ClaudeOpus48HighUsesAdaptiveThinking(t *tes
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
-	require.NoError(t, err)
+	claudeRequest := convertOpenAIRequestForTest(t, request)
 	require.Equal(t, "claude-opus-4-8", claudeRequest.Model)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
@@ -395,8 +421,7 @@ func TestRequestOpenAI2ClaudeMessage_ClaudeOpus48ThinkingUsesAdaptiveHighEffort(
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
-	require.NoError(t, err)
+	claudeRequest := convertOpenAIRequestForTest(t, request)
 	require.Equal(t, "claude-opus-4-8", claudeRequest.Model)
 	require.NotNil(t, claudeRequest.Thinking)
 	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
@@ -430,8 +455,7 @@ func TestRequestOpenAI2ClaudeMessage_SupportsPDFFileContent(t *testing.T) {
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
-	require.NoError(t, err)
+	claudeRequest := convertOpenAIRequestForTest(t, request)
 	require.Len(t, claudeRequest.Messages, 1)
 
 	content, ok := claudeRequest.Messages[0].Content.([]dto.ClaudeMediaMessage)
@@ -447,7 +471,7 @@ func TestRequestOpenAI2ClaudeMessage_SupportsPDFFileContent(t *testing.T) {
 	require.Equal(t, "summarize it", *content[1].Text)
 }
 
-func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T) {
+func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToTextDocument(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model: "claude-3-5-sonnet",
 		Messages: []dto.Message{
@@ -466,16 +490,19 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 		},
 	}
 
-	claudeRequest, err := RequestOpenAI2ClaudeMessage(nil, request)
-	require.NoError(t, err)
+	claudeRequest := convertOpenAIRequestForTest(t, request)
 	require.Len(t, claudeRequest.Messages, 1)
 
 	content, ok := claudeRequest.Messages[0].Content.([]dto.ClaudeMediaMessage)
 	require.True(t, ok)
 	require.Len(t, content, 1)
-	require.Equal(t, "text", content[0].Type)
-	require.NotNil(t, content[0].Text)
-	require.Equal(t, "alpha\nbeta", *content[0].Text)
+	// The new upstream intentionally represents text files as plaintext documents.
+	// Preserve the complete decoded file payload, not just a generic text marker.
+	require.Equal(t, "document", content[0].Type)
+	require.NotNil(t, content[0].Source)
+	require.Equal(t, "text", content[0].Source.Type)
+	require.Equal(t, "text/plain", content[0].Source.MediaType)
+	require.Equal(t, "alpha\nbeta", content[0].Source.Data)
 }
 
 func TestHandleClaudeResponseData_ModelMaskingWithPreInterceptModel(t *testing.T) {
