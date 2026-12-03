@@ -315,6 +315,7 @@ func decodeCCHRequestRow(raw []byte, localSite string) (CCHRequestFact, []CCHPro
 		cchID = fmt.Sprintf("cch-row:%d", id)
 	}
 	row := CCHRequestFact{
+		SourceRowID:           id,
 		SourceSite:            localSite,
 		CCHRequestID:          cchID,
 		UpstreamRequestID:     stringValue(value["upstream_request_id"]),
