@@ -7,6 +7,7 @@ import(
  "encoding/json"
  "errors"
  "fmt"
+ "math"
  "sort"
  "strconv"
  "strings"
@@ -67,40 +68,72 @@ func(s *Store) countLogDays(ctx context.Context,db *sql.DB,m Manifest,q Query)(i
 const maxLogCountSegments=64
 type logDayCountLoader func(context.Context,Query,func(context.Context)(int64,error))(int64,error)
 func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(int64,error){return s.countLogsWithDays(ctx,m,q,nil)}
+// Log summaries count exact latest event revisions (not request identities).
+// ConsumeQuota uses original quota units, including only type=2 consumption.
+// A decimal string preserves the integral amount across JSON transport.
+type logQuerySummary struct{
+ Total int64 `json:"total"`
+ ConsumeQuota int64 `json:"consume_quota,string"`
+}
+type logDaySummaryLoader func(context.Context,Query,func(context.Context)(logQuerySummary,error))(logQuerySummary,error)
+func addLogSummary(a,b logQuerySummary)(logQuerySummary,error){
+ add:=func(x,y int64)(int64,error){
+  if y>0&&x>math.MaxInt64-y||y<0&&x<math.MinInt64-y{return 0,errors.New("log summary exceeds integer range")}
+  return x+y,nil
+ }
+ count,e:=add(a.Total,b.Total);if e!=nil{return logQuerySummary{},e}
+ quota,e:=add(a.ConsumeQuota,b.ConsumeQuota);if e!=nil{return logQuerySummary{},e}
+ return logQuerySummary{Total:count,ConsumeQuota:quota},nil
+}
 func(s *Store) countLogsWithDays(ctx context.Context,m Manifest,q Query,load logDayCountLoader)(int64,error){
- if _,e:=plan(q);e!=nil{return 0,e}
- days:=logDays(m,q);var total int64
+ var adapter logDaySummaryLoader
+ if load!=nil{
+  adapter=func(work context.Context,daily Query,compute func(context.Context)(logQuerySummary,error))(logQuerySummary,error){
+   n,e:=load(work,daily,func(slice context.Context)(int64,error){v,e:=compute(slice);return v.Total,e})
+   return logQuerySummary{Total:n},e
+  }
+ }
+ v,e:=s.summarizeLogsWithDays(ctx,m,q,false,adapter)
+ return v.Total,e
+}
+func(s *Store) summarizeLogsWithDays(ctx context.Context,m Manifest,q Query,amount bool,load logDaySummaryLoader)(logQuerySummary,error){
+ if _,e:=plan(q);e!=nil{return logQuerySummary{},e}
+ days:=logDays(m,q);var total logQuerySummary
  projection:=logFilterColumns(q)
+ if amount{projection+=",quota"}
  for i,d:=range days{
-  p,e:=dayLogPlan(q,d);if e!=nil{return 0,e}
-  var count func(int,int)(int64,error)
-  count=func(parts,bucket int)(int64,error){
-   if e:=ctx.Err();e!=nil{return 0,e}
-   var n int64
+  p,e:=dayLogPlan(q,d);if e!=nil{return logQuerySummary{},e}
+  var count func(int,int)(logQuerySummary,error)
+  count=func(parts,bucket int)(logQuerySummary,error){
+   if e:=ctx.Err();e!=nil{return logQuerySummary{},e}
+   var n logQuerySummary
    e:=s.readCountSlice(ctx,func(work context.Context,db *sql.DB)error{
     reportQueryPhase(work,"log_count",i,len(days))
     base:=s.projectedRelation(m,q.Category,d.start,d.end,false,parts,bucket,projection)
-    return db.QueryRowContext(work,"SELECT count(*) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&n)
+    if amount{
+     return db.QueryRowContext(work,"SELECT count(*),CAST(coalesce(sum(quota) FILTER(WHERE type=2),0) AS BIGINT) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&n.Total,&n.ConsumeQuota)
+    }
+    return db.QueryRowContext(work,"SELECT count(*) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&n.Total)
    })
    if e==nil{return n,nil}
-   if ctx.Err()!=nil{return 0,ctx.Err()}
-   if parts>=maxLogCountSegments||(!errors.Is(e,context.DeadlineExceeded)&&!resourceRetryable(e)){return 0,e}
+   if ctx.Err()!=nil{return logQuerySummary{},ctx.Err()}
+   if parts>=maxLogCountSegments||(!errors.Is(e,context.DeadlineExceeded)&&!resourceRetryable(e)){return logQuerySummary{},e}
    // A particularly dense day should not monopolize the engine. Split
    // only the failed shard; hash(site,source_id) mod N keeps every revision
    // of an identity in one bucket. Never double-count a successful shard.
-   a,e:=count(parts*2,bucket);if e!=nil{return 0,e}
-   b,e:=count(parts*2,bucket+parts);if e!=nil{return 0,e}
-   return a+b,nil
+   a,e:=count(parts*2,bucket);if e!=nil{return logQuerySummary{},e}
+   b,e:=count(parts*2,bucket+parts);if e!=nil{return logQuerySummary{},e}
+   return addLogSummary(a,b)
   }
-  var n int64
+  var n logQuerySummary
   if load!=nil{
    daily:=q;daily.Start,daily.End,daily.Preset=d.start,d.end,""
-   n,e=load(ctx,daily,func(work context.Context)(int64,error){if err:=work.Err();err!=nil{return 0,err};return count(1,0)})
+   n,e=load(ctx,daily,func(work context.Context)(logQuerySummary,error){if err:=work.Err();err!=nil{return logQuerySummary{},err};return count(1,0)})
   }else{n,e=count(1,0)}
-  if e!=nil{return 0,fmt.Errorf("count logs %s: %w",day(d.start),e)}
-  total+=n
+  if e!=nil{return logQuerySummary{},fmt.Errorf("count logs %s: %w",day(d.start),e)}
+  total,e=addLogSummary(total,n);if e!=nil{return logQuerySummary{},e}
  }
- if e:=ctx.Err();e!=nil{return 0,e}
+ if e:=ctx.Err();e!=nil{return logQuerySummary{},e}
  reportQueryPhase(ctx,"log_count",len(days),len(days))
  return total,nil
 }
