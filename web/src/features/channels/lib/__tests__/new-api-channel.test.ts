@@ -258,3 +258,23 @@ describe('New API channel task plugin extensions', () => {
     )
   })
 })
+
+describe('Channel estimated token billing', () => {
+  test('preserves an explicitly disabled setting and accepts legacy missing values', () => {
+    const channel = {
+      id: 1,
+      type: 1,
+      key: '',
+      status: 1,
+      name: 'fixture',
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+    }
+    expect(channelSchema.parse(channel).estimate_token_billing).toBeUndefined()
+    expect(channelSchema.parse({ ...channel, estimate_token_billing: false }).estimate_token_billing).toBe(false)
+    expect(channelSchema.parse({ ...channel, estimate_token_billing: true }).estimate_token_billing).toBe(true)
+    expect(channelSchema.safeParse({ ...channel, estimate_token_billing: 'false' }).success).toBe(false)
+  })
+})

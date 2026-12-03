@@ -179,6 +179,29 @@ export async function handleToggleChannelStatus(
   }
 }
 
+/** Toggle the existing channel estimate-token billing policy. */
+export async function handleToggleEstimateTokenBilling(
+  id: number,
+  enabled: boolean,
+  queryClient?: QueryClient
+): Promise<void> {
+  try {
+    const response = await updateChannel(id, { estimate_token_billing: enabled })
+    if (response.success) {
+      toast.success(
+        enabled
+          ? i18next.t('Estimated token billing enabled')
+          : i18next.t('Estimated token billing disabled')
+      )
+      await queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    } else {
+      handleServerError(response, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
+    }
+  } catch (error) {
+    handleServerError(error, i18next.t(ERROR_MESSAGES.UPDATE_FAILED))
+  }
+}
+
 /**
  * Delete a channel
  */
