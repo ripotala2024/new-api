@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
+import { useAnalyticsFrames, type FramePage } from './useAnalyticsFrames'
 import { useApp } from '../../app/context'
 import type { Route } from '../../app/route'
 import { Icon } from '../../components/Icon'
@@ -6,7 +7,7 @@ import { Badge, Btn, ErrorBanner, Panel, Skeleton } from '../../components/ui'
 import { getJSON } from '../../lib/api'
 import { useRemote } from '../../lib/useRemote'
 
-type AnalyticsPageKey = 'overview' | 'rank' | 'bills' | 'logs'
+type AnalyticsPageKey = FramePage
 
 type StationSummary = {
   id: string
@@ -51,18 +52,18 @@ function parsePageKey(raw: string | null): AnalyticsPageKey {
   return 'overview'
 }
 
-export function AnalyticsEmbedPage({ route }: { route: Route }) {
+export function AnalyticsEmbedPage({ route, active = true }: { route: Route; active?: boolean }) {
   const { navigate, levelOf, refreshToken } = useApp()
   const canConfigOperate = Boolean(levelOf('datasource-operate'))
   const page = parsePageKey(route.query.get('page'))
   const title = pageTitles[page]
-  const stationsState = useRemote('analytics-stations', (signal) => getJSON<StationsResponse>('/api/stations', { signal }))
+  const stationsState = useRemote('analytics-stations', (signal) => getJSON<StationsResponse>('/api/stations', { signal }), { enabled: active })
   const stations = stationsState.data?.stations ?? []
   const envConfigured = Boolean(stationsState.data?.analytics_env_configured)
 
   const [selectedId, setSelectedId] = useState<string>(() => route.query.get('station') || readSavedStation())
-  const [frameReload, setFrameReload] = useState(0)
-  const [frameLoading, setFrameLoading] = useState(false)
+  const requestedStation = active ? route.query.get('station') : null
+  useLayoutEffect(() => { if (requestedStation) setSelectedId(requestedStation) }, [active, requestedStation])
 
   // 站点列表返回后确定有效默认选中：优先 URL/记忆值 -> 已配分析站的默认站 -> 首个已配分析站的站点 -> 默认站 -> 首个站点。
   const effectiveStation = useMemo(() => {
@@ -86,12 +87,9 @@ export function AnalyticsEmbedPage({ route }: { route: Route }) {
     return `/analytics/embed?${params.toString()}`
   }, [canEmbed, effectiveStation, page])
 
-  const frameKey = `${embedSrc}:${refreshToken}:${frameReload}`
-
-  useEffect(() => {
-    if (canEmbed) setFrameLoading(true)
-    else setFrameLoading(false)
-  }, [canEmbed, frameKey])
+  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => Boolean(levelOf('analytics-' + p)) })
+  const current = pool.activeFrame
+  const frameLoading = pool.checking && !current || current?.state === 'loading' && !current.loadedAt || current?.state === 'expired'
 
   function handleSelectStation(nextId: string) {
     setSelectedId(nextId)
@@ -153,7 +151,7 @@ export function AnalyticsEmbedPage({ route }: { route: Route }) {
             icon="refresh"
             onClick={() => {
               void stationsState.reload()
-              setFrameReload((v) => v + 1)
+              pool.reissue()
             }}
           >
             重新签发
@@ -162,29 +160,40 @@ export function AnalyticsEmbedPage({ route }: { route: Route }) {
       </div>
 
       <ErrorBanner message={stationsState.error} onRetry={() => void stationsState.reload()} />
+      <ErrorBanner message={pool.error} onRetry={pool.reissue} />
 
-      {stationsState.loading ? (
-        <Panel bodyClassName="p-5">
-          <Skeleton rows={4} />
-        </Panel>
-      ) : canEmbed ? (
+      {stationsState.loading && !stationsState.data && <Panel bodyClassName="p-5"><Skeleton rows={4} /></Panel>}
+      {/* Keep the container and each keyed iframe mounted across navigation.
+          Inactive entries are invisible and get an explicit sleep message. */}
+      <div hidden={!canEmbed || !active} data-testid="analytics-frame-pool">
         <Panel className="relative min-h-[calc(100vh-9rem)] overflow-hidden" bodyClassName="h-[calc(100vh-9rem)] min-h-[600px]">
           {frameLoading && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/85 text-sm text-muted">
               <span className="mr-2 size-4 animate-spin rounded-full border-2 border-slate-300 border-t-accent" />
-              正在签发分析站嵌入会话…
+              {current?.state === 'expired' ? '分析站会话已过期，正在重新签发…' : '正在连接分析站…'}
             </div>
           )}
-          <iframe
-            key={frameKey}
-            title={`${effectiveStation?.name ?? '分析站'} · ${title}`}
-            src={embedSrc}
-            onLoad={() => setFrameLoading(false)}
-            className="h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]"
-            referrerPolicy="no-referrer"
-          />
+          {!current && !frameLoading && <p className="p-6 text-sm text-muted">请重新签发分析站连接。</p>}
+          {current?.state === 'failed' && <div role="status" className="absolute inset-x-0 top-0 z-10 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">分析站会话连接失败，请使用「重新签发」。</div>}
+          {pool.entries.map(frame => (
+            <iframe
+              key={frame.id}
+              ref={el => pool.bind(frame.id, el)}
+              title={frame.title}
+              src={frame.src}
+              onLoad={() => pool.loaded(frame.id)}
+              data-testid="analytics-cached-frame"
+              data-frame-state={frame.state}
+              aria-hidden={current?.id !== frame.id}
+              tabIndex={current?.id === frame.id ? 0 : -1}
+              style={{ display: current?.id === frame.id ? 'block' : 'none' }}
+              className="h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]"
+              referrerPolicy="no-referrer"
+            />
+          ))}
         </Panel>
-      ) : (
+      </div>
+      {!stationsState.loading && !canEmbed && (
         <Panel bodyClassName="p-6">
           <div className="space-y-3 text-sm">
             <div className="font-semibold text-ink">
