@@ -227,6 +227,10 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 // effectiveBillingUsage; PostTextConsumeQuota performs that remap once and shares
 // the result with tiered billing, affinity observation and logging.
 func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textQuotaSummary {
+	return calculateTextQuotaSummaryWithReplay(ctx, relayInfo, usage, common.QuotaPerUnit, nil)
+}
+
+func calculateTextQuotaSummaryWithReplay(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, quotaPerUnit float64, frozenSurcharge *decimal.Decimal) textQuotaSummary {
 	summary := textQuotaSummary{
 		ModelName:             relayInfo.GetBillingModelName(),
 		TokenName:             ctx.GetString("token_name"),
@@ -306,10 +310,14 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	dCacheCreationRatio5m := decimal.NewFromFloat(summary.CacheCreationRatio5m)
 	dCacheCreationRatio1h := decimal.NewFromFloat(summary.CacheCreationRatio1h)
 	dCacheCreationRatio12h := decimal.NewFromFloat(summary.CacheCreationRatio12h)
-	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+	dQuotaPerUnit := decimal.NewFromFloat(quotaPerUnit)
 
 	ratio := dModelRatio.Mul(dGroupRatio)
-	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
+	if frozenSurcharge != nil {
+		summary.ToolCallSurchargeQuota = *frozenSurcharge
+	} else {
+		summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
+	}
 
 	var audioInputQuota decimal.Decimal
 	if !relayInfo.PriceData.UsePrice {
@@ -512,6 +520,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
 	other.SetAdmin("billing_settlement_status", settlementStatus)
+	appendReconciliationPricingSnapshot(ctx, relayInfo, billingUsage, summary, tieredBillingApplied, tieredResult, other)
 	if originUsage != nil && (originUsage.UsageSource == "anthropic" || originUsage.UsageSource == "upstream_backfill") {
 		other.SetPublic("upstream_input_usage", true)
 	}
@@ -595,4 +604,37 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	// 上游把性能采样收口到 relay 边界的 perfmetrics.RecordRelayResult，这里只负责
 	// 把输出 token 数交给它（原先我方在此直接 RecordRelaySample，该函数上游已删除）。
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
+}
+
+// Capture pricing, not request bodies or channel secrets. The legacy lookup
+// cannot express every new billing dimension, so unsupported cases remain
+// eligible for inspection but cannot be automatically repriced.
+func appendReconciliationPricingSnapshot(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, summary textQuotaSummary, tiered bool, result *billingexpr.TieredResult, other *model.LogOther) {
+	other.SetAdmin("reconciliation_pricing", info.PriceData)
+	other.SetAdmin("reconciliation_other_ratios", info.PriceData.OtherRatios())
+	other.SetAdmin("reconciliation_quota_per_unit", common.QuotaPerUnit)
+	other.SetAdmin("reconciliation_tool_surcharge_quota", summary.ToolCallSurchargeQuota.String())
+	other.SetAdmin("token_dept_id", info.TokenDeptId)
+	if info.ChannelMeta != nil && info.ApiKey != "" {
+		other.SetAdmin("upstream_key_fingerprint", reconciliationKeyFingerprint(info.ApiKey))
+	}
+	if tiered && info.TieredBillingSnapshot != nil {
+		other.SetAdmin("reconciliation_quota_per_unit", info.TieredBillingSnapshot.QuotaPerUnit)
+		other.SetAdmin("reconciliation_tier_group_ratio", info.TieredBillingSnapshot.GroupRatio)
+	}
+	switch {
+	case info.QuotaClamp != nil:
+		other.SetAdmin("reconciliation_replay_block", "quota_saturation")
+	case tiered && result == nil:
+		other.SetAdmin("reconciliation_replay_block", "tiered_evaluation_failed")
+	case common.GetContextKeyString(ctx, constant.ContextKeyPreInterceptModel) != "":
+		other.SetAdmin("reconciliation_replay_block", "masked_model")
+	case info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenRouter:
+		other.SetAdmin("reconciliation_replay_block", "provider_specific_usage")
+	case usage != nil && (summary.UsageSemantic == "gemini" || usage.PromptTokensDetails.ImageTokens != 0 ||
+		usage.PromptTokensDetails.AudioTokens != 0 || usage.CompletionTokenDetails.ImageTokens != 0 ||
+		usage.CompletionTokenDetails.AudioTokens != 0 || usage.PromptTokensDetails.CacheWrite12hTokens() != 0 ||
+		(usage.PromptTokensDetails.CachedTokensDetails != nil && usage.PromptTokensDetails.CachedTokensDetails.HasTokens())):
+		other.SetAdmin("reconciliation_replay_block", "incomplete_legacy_usage_dimensions")
+	}
 }

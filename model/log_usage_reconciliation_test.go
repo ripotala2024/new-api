@@ -385,3 +385,22 @@ func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
 	// Column creation must not fabricate a historical backfill result.
 	assert.Empty(t, historical.UsageBackfillStatus)
 }
+
+func TestUsageReconciliationRejectsUnvalidatedLiveCacheAndBatch(t *testing.T) {
+	for _, mode := range []string{"redis", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			before, after := setupUsageReconciliationDB(t, false)
+			common.RedisEnabled = mode == "redis"
+			common.BatchUpdateEnabled = mode == "batch"
+			_, _, err := ApplyUsageReconciliation(before, after, 9)
+			require.ErrorIs(t, err, ErrUsageReconciliationConflict)
+			common.RedisEnabled, common.BatchUpdateEnabled = false, false
+			var receipts int64
+			require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
+			assert.Zero(t, receipts)
+			var user User
+			require.NoError(t, DB.First(&user, 1).Error)
+			assert.Equal(t, 9000, user.Quota)
+		})
+	}
+}

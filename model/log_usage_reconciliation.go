@@ -131,6 +131,9 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		}
 		delta := receipt.Delta
 		if delta != 0 {
+			if common.RedisEnabled || common.BatchUpdateEnabled {
+				return fmt.Errorf("%w: live quota-cache/batch reconciliation has not been enabled in this integration", ErrUsageReconciliationConflict)
+			}
 			snapshot := other.AdminInfo.TokenDeptID
 			if snapshot == nil || *snapshot < 0 {
 				return fmt.Errorf("%w: historical token department is unknown; audit required", ErrUsageReconciliationConflict)
@@ -260,7 +263,10 @@ func projectUsageReconciliationLog(db *gorm.DB, receipt *UsageReconciliation) er
 			current.UsageBackfillStatus == corrected.UsageBackfillStatus {
 			return nil
 		}
-		if current.Quota != original.Quota {
+		originalWithRecovery, err := preserveUsageLookupRecovery(current.Other, original.Other)
+		if err != nil { return err }
+		if current.Quota != original.Quota || current.PromptTokens != original.PromptTokens ||
+			current.CompletionTokens != original.CompletionTokens || current.Other != originalWithRecovery {
 			return ErrUsageReconciliationConflict
 		}
 		result := row.Session(&gorm.Session{}).Where("quota = ? AND other = ?", current.Quota, current.Other).
