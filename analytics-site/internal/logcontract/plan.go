@@ -36,7 +36,7 @@ var categories=map[string]category{
 		map[string]string{"username":"like","user_id":"int","login_method":"eq","ip":"eq"},
 		map[string]string{"login_method":"eq","ip":"eq"}},
 	"drawing":{"drawing_header","submit_time",
-		map[string]string{"mj_id":"eq","user_id":"int","channel_id":"int","channel_name":"like"},
+		map[string]string{"mj_id":"eq","user_id":"int","channel_id":"int","channel_name":"eq","channel_name":"like"},
 		map[string]string{"mj_id":"eq"}},
 	"task":{"task_header","submit_time",
 		map[string]string{"task_id":"eq","user_id":"int","username":"like","platform":"eq","status":"eq","action":"eq","channel_id":"int","channel_name":"like"},
