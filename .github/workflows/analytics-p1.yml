@@ -1,0 +1,58 @@
+name: Analytics P1 isolated checks
+on:
+  push:
+    branches: [feat/ranking-duckdb-lab]
+    paths:
+      - 'analytics-site/**'
+      - 'tools/ranking-lab/**'
+      - '.github/workflows/analytics-p1.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.1'
+          cache: false
+      - name: Python resource probe unit tests
+        working-directory: tools/ranking-lab
+        run: python3 -m unittest -v test_phase1_low_resource test_phase1_mixed_rollup test_phase1_checkpoint test_phase1_scale_gate test_phase3_incremental test_phase3_gg test_phase3_h3 test_phase3_real
+      - name: Go dependency resolution and unit tests
+        working-directory: analytics-site
+        env:
+          ANALYTICS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+        run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          go test -mod=readonly ./...
+          go build -mod=readonly -o /tmp/analytics-site ./cmd/analytics-site
+          /tmp/analytics-site check
+      - name: Build local-only image
+        run: docker build -t analytics-site:p1-local analytics-site
+      - name: Smoke under hard CPU and memory limits
+        env:
+          ANALYTICS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+        run: |
+          docker run --rm --network host --cpus=1 --memory=1g -e ANALYTICS_TEST_REDIS_URL analytics-site:p1-local smoke
+      - name: Record resolved module files
+        uses: actions/upload-artifact@v4
+        with:
+          name: analytics-p1-go-dependencies
+          path: |
+            analytics-site/go.mod
+            analytics-site/go.sum

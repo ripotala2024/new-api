@@ -1,0 +1,23 @@
+name: Ops analytics embedding
+on:
+  pull_request:
+    paths:
+      - 'ops-site/**'
+      - '.github/workflows/ops-analytics-embed.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  embed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ops-site
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ops-site/go.mod
+          cache-dependency-path: ops-site/go.sum
+      - run: go test ./internal/shell/server -count=1
