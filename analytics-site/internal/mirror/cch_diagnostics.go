@@ -142,6 +142,21 @@ func stringValue(value any) string {
 		return strings.TrimSpace(typed)
 	case []byte:
 		return strings.TrimSpace(string(typed))
+	case json.Number:
+		return strings.TrimSpace(typed.String())
+	case float64:
+		// PostgreSQL JSONB decoded through encoding/json represents integer
+		// request IDs as float64. Format with 'f' so IDs never become
+		// scientific notation before they are used for an exact join.
+		return strings.TrimSpace(strconv.FormatFloat(typed, 'f', -1, 64))
+	case float32:
+		return strings.TrimSpace(strconv.FormatFloat(float64(typed), 'f', -1, 32))
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case int32:
+		return strconv.FormatInt(int64(typed), 10)
 	default:
 		return ""
 	}
