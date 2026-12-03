@@ -51,6 +51,7 @@ func TestDecodeCCHRequestRowUsesStableFallbackIdentity(t *testing.T) {
 func TestDecodeCCHUsageRow(t *testing.T) {
 	row, err := decodeCCHUsageRow([]byte(`{
 		"id": 7,
+		"request_id": 123456789,
 		"cch_request_id": "cch-7",
 		"status_code": 200,
 		"is_success": true,
@@ -64,8 +65,14 @@ func TestDecodeCCHUsageRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.UsageLedgerID != 7 || row.CCHRequestID != "cch-7" || row.PromptTokens != 10 ||
+	if row.UsageLedgerID != 7 || row.RequestID != "123456789" || row.CCHRequestID != "cch-7" || row.PromptTokens != 10 ||
 		row.CompletionTokens != 4 || row.CacheReadTokens != 2 || row.CacheCreationTokens != 3 {
 		t.Fatalf("unexpected usage row: %+v", row)
+	}
+}
+
+func TestStringValueKeepsNumericIDDecimal(t *testing.T) {
+	if got := stringValue(float64(900719925)); got != "900719925" {
+		t.Fatalf("numeric request ID=%q", got)
 	}
 }
