@@ -1,6 +1,7 @@
 import {Fragment,useId,useRef,useState} from 'react'
 import {quotaCny} from './currency'
 import {compactTokens,exactNumber} from './rank-format.mjs'
+import {useNarrowLayout} from './useNarrowLayout'
 
 type Numeric=number|string|null
 
@@ -16,12 +17,17 @@ const tokenFields=[['输入','prompt_tokens'],['输出','completion_tokens'],['�
 export default function BillPreviewTables({preview}:{preview:Preview}){
  const id=useId(),tabButtons=useRef<(HTMLButtonElement|null)[]>([])
  const [tab,setTab]=useState(0),[expanded,setExpanded]=useState<Record<string,boolean>>({})
+ const narrow=useNarrowLayout()
  const currency=preview.currency
  const canConvert=currency&&Number.isFinite(currency.Rate)&&Number.isFinite(currency.QuotaPerUnit)&&Number(currency.Rate)>0&&Number(currency.QuotaPerUnit)>0
  const totals=(row:Amounts)=><>{(['consume','refund','net'] as const).map(key=><td key={key} className={'text-right whitespace-nowrap '+(key==='net'?'bg-slate-100/80 font-semibold text-ink':'text-slate-700')} title={row[key]==null?undefined:`原始 quota：${exactNumber(row[key])}`}>
   {canConvert?quotaCny(row[key],currency):'—'}
  </td>)}</>
 
+ const mobileAmounts=(row:Amounts)=><dl className="bill-mobile-amounts">
+  <div className="bill-mobile-net"><dt>净消费（人民币）</dt><dd>{canConvert?quotaCny(row.net,currency):'—'}</dd></div>
+  {([['consume','消费'],['refund','退款']] as const).map(([field,label])=><div key={field}><dt>{label}</dt><dd title={row[field]==null?undefined:'原始 quota：'+exactNumber(row[field])}>{canConvert?quotaCny(row[field],currency):'—'}</dd></div>)}
+ </dl>
  return <div className="rounded-lg border border-line bg-white">
   <div role="tablist" aria-label="账单预览统计维度" className="flex flex-wrap gap-1 border-b border-line bg-slate-50 px-3 pt-2">
    {tabs.map(({key,label},index)=><button key={key} ref={node=>{tabButtons.current[index]=node}} type="button" role="tab" id={`${id}-${key}-tab`} aria-selected={tab===index} aria-controls={`${id}-${key}-panel`} tabIndex={tab===index?0:-1}
@@ -33,7 +39,24 @@ export default function BillPreviewTables({preview}:{preview:Preview}){
   {tabs.map(({key,label},index)=>{
    const rows:Token[]=(key==='group'?preview.groups:preview.tokens)??[]
    return <div key={key} id={`${id}-${key}-panel`} role="tabpanel" aria-labelledby={`${id}-${key}-tab`} hidden={tab!==index}>
-    {tab===index&&(rows.length===0?<p className="p-5 text-center text-sm text-muted">{key==='group'?'暂无分组数据':'暂无令牌数据'}</p>:<div className="overflow-x-auto">
+    {tab===index&&(rows.length===0?<p className="p-5 text-center text-sm text-muted">{key==='group'?'暂无分组数据':'暂无令牌数据'}</p>:narrow?<div data-testid="bill-preview-mobile" className="bill-mobile-list">
+     {rows.map(row=>{
+      const rowKey=key==='group'?JSON.stringify([key,row.name]):JSON.stringify([key,row.user_id,row.token_id]);const models=row.models??[],open=!!expanded[rowKey]
+      const name=row.name||(key==='group'?'未分组':'未关联令牌'),groups=row.groups?.map(group=>group.name||'未分组').join('、')||'—'
+      return <article key={rowKey} className="bill-mobile-row">
+       <div className="bill-mobile-heading"><strong>{name}</strong><span>{exactNumber(row.rows)} 行</span></div>
+       {key==='token'&&<p className="bill-mobile-meta">令牌 ID {row.token_id??'—'} · 用户 ID {row.user_id??'—'}<br/>分组：{groups}</p>}
+       {mobileAmounts(row)}
+       {models.length>0&&<button type="button" aria-expanded={open} className="bill-mobile-expand" onClick={()=>setExpanded(previous=>({...previous,[rowKey]:!previous[rowKey]}))}>{open?'收起':'展开'} {models.length} 个模型 <span aria-hidden="true">{open?'▴':'▾'}</span></button>}
+       {open&&<div className="bill-mobile-models">{models.map(model=><section className="bill-mobile-model" key={JSON.stringify([model.group,model.name])}>
+        <div className="bill-mobile-heading"><strong>{model.name||'未记录模型'}</strong><span>{exactNumber(model.rows)} 行</span></div>
+        {key==='token'&&<p className="bill-mobile-meta">{model.group||'未分组'}</p>}
+        {mobileAmounts(model)}
+        <dl className="bill-mobile-tokens">{tokenFields.map(([metric,field])=><div key={field}><dt>{metric}</dt><dd title={exactNumber(model[field])}>{compactTokens(model[field])}</dd></div>)}</dl>
+       </section>)}</div>}
+      </article>
+     })}
+    </div>:<div className="overflow-x-auto">
      <table aria-label={`${label}账单汇总`} className="min-w-[760px] tabular-nums">
       <thead className="bg-slate-50"><tr><th scope="col" className="min-w-[12rem]">{key==='group'?'分组 / 模型':'令牌 / 模型'}</th><th scope="col">{key==='group'?'层级':'归属分组'}</th><th scope="col" className="text-right">行数</th><th scope="col" className="min-w-[8rem]">Token 用量</th><th scope="col" className="text-right whitespace-nowrap">消费（人民币）</th><th scope="col" className="text-right whitespace-nowrap">退款（人民币）</th><th scope="col" className="bg-slate-100 text-right whitespace-nowrap font-semibold">净消费（人民币）</th></tr></thead>
       <tbody>{rows.map(row=>{
