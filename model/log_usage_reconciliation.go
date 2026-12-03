@@ -304,9 +304,6 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		return nil
 	})
 	if err != nil {
-		return nil, false, err
-	}
-	if err != nil {
 		compensateReconciliationCache(reservation, original.UserId, token.Id, token.Key)
 		return nil, false, err
 	}
