@@ -125,7 +125,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// Advisor stays closed until independent settlement and downstream readers
 	// are available. Reject before reserving funds or selecting another attempt.
 	if claudeRequest, ok := request.(*dto.ClaudeRequest); ok {
-		if err := dto.RejectClaudeAdvisorUntilBillingReady(claudeRequest.Tools); err != nil {
+		if err := service.CheckClaudeAdvisorAdmission(c, claudeRequest); err != nil {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			return
 		}
@@ -188,9 +188,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	// Freeze Advisor prices and reserve its independent risk budget before
+	// the first upstream attempt, including when the executor is free.
+	var advisorPlan *service.ClaudeAdvisorBillingPlan
+	if claudeRequest, ok := request.(*dto.ClaudeRequest); ok {
+		advisorPlan, err = service.PrepareClaudeAdvisorBilling(c, relayInfo, claudeRequest, estimateTokenBilling)
+		if err != nil {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
+	}
+
 	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)
 
-	if priceData.FreeModel {
+	if advisorPlan != nil {
+		newAPIError = service.PreConsumeBilling(c, advisorPlan.TotalReservation, relayInfo)
+		if newAPIError != nil { return }
+	} else if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
 	} else if !estimateTokenBilling {
 		logger.LogInfo(c, fmt.Sprintf("渠道 %d 关闭预估token计费，跳过预扣费", common.GetContextKeyInt(c, constant.ContextKeyChannelId)))

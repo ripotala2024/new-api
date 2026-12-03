@@ -29,6 +29,11 @@ type ClaudeAdvisorBillingPlan struct {
 	MaxInputTokens int64
 	MaxOutputTokens int64
 	UsageRecovered bool
+	ExecutorWireModel string
+	AdvisorWireModel string
+	CapabilityFingerprint string
+	TotalReservation int
+	GroupRatio float64
 }
 
 func CurrentClaudeAdvisorPlan(c *gin.Context) *ClaudeAdvisorBillingPlan {
