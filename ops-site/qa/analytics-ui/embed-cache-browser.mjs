@@ -2,7 +2,10 @@
 // Real ticket/PG/Redis integration is tested separately by analytics-site.
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import {readFile} from 'node:fs/promises'
+import https from 'node:https'
+import {execFileSync} from 'node:child_process'
+import {mkdtemp,readFile,rm} from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import {createRequire} from 'node:module'
 import {test} from 'node:test'
@@ -13,17 +16,37 @@ const dist=path.resolve('ops-site/web/dist')
 const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心'}
 const stations=[{id:'a',name:'站点 A',is_default:true,analytics_configured:true},{id:'b',name:'站点 B',analytics_configured:true}]
 const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
-const originFor=id=>'https://analytics-'+id+'.example.test'
+const origins={}
+const originFor=id=>origins[id]
+const listen=server=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve(server.address().port))})
+const close=server=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.()})
 const eventually=async(fn,timeout=10000)=>{
  const end=Date.now()+timeout
  while(Date.now()<end){if(await fn())return;await new Promise(r=>setTimeout(r,80))}
  throw Error('condition did not become true')
 }
 test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound LRU',async()=>{
- let server,browser
+ let server,browser,page,tmp
+ const children=[]
  let parentOrigin='',issued=[]
  const revisions={a:'a'.repeat(64),b:'b'.repeat(64)}
  try{
+  tmp=await mkdtemp(path.join(os.tmpdir(),'ops-embed-cache-'))
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',path.join(tmp,'key.pem'),'-out',path.join(tmp,'cert.pem')],{stdio:'ignore'})
+  const tls={key:await readFile(path.join(tmp,'key.pem')),cert:await readFile(path.join(tmp,'cert.pem'))}
+  for(const id of ['a','b']){
+   const child=https.createServer(tls,(req,res)=>{
+    const u=new URL(req.url,originFor(id))
+    const channel=u.searchParams.get('bridge')
+    res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'})
+    res.end('<!doctype html><input aria-label="draft"><script>'+
+     'window.active=false;window.refresh=0;window.boot=Math.random();const ch='+JSON.stringify(channel)+';const origin='+JSON.stringify(parentOrigin)+';'+
+     'window.addEventListener("message",e=>{if(e.source===parent&&e.origin===origin&&e.data?.channel===ch&&e.data.type==="analytics-embed-control"){window.active=e.data.active;window.refresh=e.data.refresh}});'+
+     'window.expire=()=>parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"expired"},origin);'+
+     'parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"ready",expiresIn:1800},origin);</script>')
+   })
+   children.push(child);origins[id]='https://127.0.0.1:'+await listen(child)
+  }
   server=http.createServer(async(req,res)=>{
    const url=new URL(req.url,parentOrigin||'http://localhost')
    function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
@@ -55,17 +78,8 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   parentOrigin='http://127.0.0.1:'+server.address().port
   browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
-  const context=await browser.newContext({viewport:{width:390,height:844}})
-  await context.route('https://analytics-*.example.test/**',route=>{
-   const u=new URL(route.request().url())
-   const channel=u.searchParams.get('bridge')
-   return route.fulfill({contentType:'text/html',body:'<!doctype html><input aria-label="draft"><script>'+
-    'window.active=false;window.refresh=0;window.boot=Math.random();const ch='+JSON.stringify(channel)+';const origin='+JSON.stringify(parentOrigin)+';'+
-    'window.addEventListener("message",e=>{if(e.source===parent&&e.origin===origin&&e.data?.channel===ch&&e.data.type==="analytics-embed-control"){window.active=e.data.active;window.refresh=e.data.refresh}});'+
-    'window.expire=()=>parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"expired"},origin);'+
-    'parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"ready",expiresIn:1800},origin);</script>'})
-  })
-  const page=await context.newPage()
+  const context=await browser.newContext({viewport:{width:390,height:844},ignoreHTTPSErrors:true})
+  page=await context.newPage()
   const errors=[];page.on('pageerror',e=>errors.push(e.message))
   const selector='iframe[data-testid="analytics-cached-frame"][aria-hidden="false"][data-frame-state="ready"]'
   const visible=page.locator(selector)
@@ -132,8 +146,14 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.equal(issued.length,7,'repeated auth failure must not spin')
   assert.deepEqual(errors,[])
   await context.close()
+ }catch(error){
+  console.error('Issued fixture scopes:',JSON.stringify(issued.map(({id,p})=>({id,p}))))
+  if(page){console.error('Parent text:',(await page.locator('body').innerText().catch(()=>'' )).slice(0,1800));console.error('Frame states:',await page.getByTestId('analytics-cached-frame').evaluateAll(els=>els.map(el=>({state:el.dataset.frameState,hidden:el.getAttribute('aria-hidden')}))).catch(()=>[]));console.error('Frame origins:',page.frames().map(f=>{try{return new URL(f.url()).origin}catch{return 'unavailable'}}))}
+  throw error
  }finally{
   await browser?.close()
-  if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.()})
+  if(server)await close(server)
+  for(const child of children)await close(child)
+  if(tmp)await rm(tmp,{recursive:true,force:true})
  }
 })
