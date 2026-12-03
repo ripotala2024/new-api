@@ -30,16 +30,16 @@ type category struct {
 
 var categories=map[string]category{
 	"common":{"log_header","created_at",
-		map[string]string{"username":"like","model_name":"like","token_name":"eq","group_name":"eq","channel_id":"int","request_id":"eq","upstream_request_id":"eq","ip":"eq","stream_status":"stream","type":"type"},
+		map[string]string{"username":"like","user_id":"int","model_name":"like","token_name":"eq","token_id":"int","group_name":"eq","channel_id":"int","request_id":"eq","upstream_request_id":"eq","ip":"eq","stream_status":"stream","type":"type"},
 		map[string]string{"model_name":"like","token_name":"eq","group_name":"eq","request_id":"eq","upstream_request_id":"eq","stream_status":"stream","type":"type"}},
 	"login":{"login_header","created_at",
-		map[string]string{"username":"like","login_method":"eq","ip":"eq"},
+		map[string]string{"username":"like","user_id":"int","login_method":"eq","ip":"eq"},
 		map[string]string{"login_method":"eq","ip":"eq"}},
 	"drawing":{"drawing_header","submit_time",
-		map[string]string{"mj_id":"eq","channel_id":"int"},
+		map[string]string{"mj_id":"eq","user_id":"int","channel_id":"int"},
 		map[string]string{"mj_id":"eq"}},
 	"task":{"task_header","submit_time",
-		map[string]string{"task_id":"eq","platform":"eq","status":"eq","action":"eq","channel_id":"int"},
+		map[string]string{"task_id":"eq","user_id":"int","platform":"eq","status":"eq","action":"eq","channel_id":"int"},
 		map[string]string{"task_id":"eq","platform":"eq","status":"eq","action":"eq"}},
 }
 
