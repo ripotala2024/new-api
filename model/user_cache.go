@@ -113,6 +113,11 @@ func GetUserCache(userId int) (*UserBase, error) {
 				return nil, err
 			}
 			common.SysLog(common.LogText("failed to synchronously populate user cache: %s", err.Error()))
+		} else if refreshed, cacheErr := cacheGetUserBase(userId); cacheErr == nil {
+			// A metadata-only repair may have preserved a live reserved quota.
+			return refreshed, nil
+		} else if errors.Is(cacheErr, ErrUserAuthCachePending) {
+			return nil, cacheErr
 		}
 	}
 	return user.ToBaseUser(), nil

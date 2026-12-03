@@ -69,13 +69,26 @@ end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
-if ARGV[10] == '0' and redis.call('EXISTS', KEYS[1]) == 0 then
+local exists = redis.call('EXISTS', KEYS[1])
+if exists == 1 then
+  local id = tonumber(redis.call('HGET', KEYS[1], 'Id') or '0')
+  local schema = tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0')
+  if id ~= tonumber(ARGV[2]) or schema ~= tonumber(ARGV[9]) or current <= 0 then
+    if ARGV[10] == '0' then
+      return 1
+    end
+    -- Do not promote a legacy quota-only hash into an authenticated cache.
+    redis.call('DEL', KEYS[1])
+    exists = 0
+  end
+end
+if ARGV[10] == '0' and exists == 0 then
   return 1
 end
 redis.call('HSET', KEYS[1],
   'Id', ARGV[2], 'Group', ARGV[3], 'Email', ARGV[4],
   'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
-  'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9])
+  'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9], 'Tag', ARGV[13])
 if ARGV[10] == '1' and redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
   redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
 end
@@ -84,7 +97,7 @@ return 1`
 	result, err := common.RDB.Eval(context.Background(), script,
 		[]string{getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id)},
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
-		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl,
+		user.Username, user.Setting, user.CacheSchema, includeQuotaArg, user.Quota, ttl, user.Tag,
 	).Int()
 	if err != nil {
 		return err

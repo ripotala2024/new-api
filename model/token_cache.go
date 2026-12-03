@@ -50,8 +50,8 @@ func invalidateTokenCacheForMutation(key string) error {
 // cacheInitToken publishes a database snapshot only when no mutation fence is
 // active and the hash is cold. An existing hash only gets its TTL refreshed:
 // its RemainQuota may already be ahead of this snapshot because atomic
-// pre-consume decrements Redis first, so a snapshot must never overwrite any
-// field of a live hash.
+// pre-consume decrements Redis first. Backfill missing metadata only; never
+// overwrite existing live fields.
 // 返回值：0=被 fence 拦截，1=完成初始化，2=哈希已存在，仅刷新 TTL。
 func cacheInitToken(token Token) (int, error) {
 	if !common.RedisEnabled {
@@ -66,8 +66,27 @@ if redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 if redis.call('EXISTS', KEYS[1]) == 1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[18])
-  return 2
+  local id = tonumber(redis.call('HGET', KEYS[1], 'Id') or '0')
+  if id == tonumber(ARGV[1]) then
+    if redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0 or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
+      -- Never synthesize an incomplete live quota snapshot or prolong its TTL.
+      return 0
+    end
+    local metadata = {'UserId','Status','Name','CreatedTime','AccessedTime','ExpiredTime','UnlimitedQuota','ModelLimitsEnabled','ModelLimits','AllowIps','Group','CrossGroupRetry','AutoGroups'}
+    for i, field in ipairs(metadata) do
+      redis.call('HSETNX', KEYS[1], field, ARGV[i+1])
+    end
+    redis.call('HSETNX', KEYS[1], 'AllowUserQuotaQuery', ARGV[17])
+    local private = {'Groups','SmartRouteEnabled','DeptId','Remark','RPMLimit','ChannelRouteEnabled','ChannelRouteId'}
+    for i, field in ipairs(private) do
+      redis.call('HSETNX', KEYS[1], field, ARGV[i+18])
+    end
+    redis.call('HDEL', KEYS[1], 'Key')
+    redis.call('EXPIRE', KEYS[1], ARGV[18])
+    return 2
+  end
+  -- A quota-only or foreign-identity hash is not authoritative.
+  redis.call('DEL', KEYS[1])
 end
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
@@ -75,7 +94,9 @@ redis.call('HSET', KEYS[1],
   'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
   'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
   'AutoGroups', ARGV[14], 'RemainQuota', ARGV[15], 'UsedQuota', ARGV[16],
-  'AllowUserQuotaQuery', ARGV[17])
+  'AllowUserQuotaQuery', ARGV[17], 'Groups', ARGV[19], 'SmartRouteEnabled', ARGV[20],
+  'DeptId', ARGV[21], 'Remark', ARGV[22], 'RPMLimit', ARGV[23],
+  'ChannelRouteEnabled', ARGV[24], 'ChannelRouteId', ARGV[25])
 redis.call('EXPIRE', KEYS[1], ARGV[18])
 return 1`
 
@@ -88,7 +109,8 @@ return 1`
 		token.ModelLimits, allowIps, token.Group, strconv.FormatBool(token.CrossGroupRetry),
 		token.AutoGroups, token.RemainQuota, token.UsedQuota,
 		strconv.FormatBool(token.AllowUserQuotaQuery),
-		tokenCacheTTLSeconds(),
+		tokenCacheTTLSeconds(), token.Groups, strconv.FormatBool(token.SmartRouteEnabled), token.DeptId,
+		token.Remark, token.RPMLimit, strconv.FormatBool(token.ChannelRouteEnabled), token.ChannelRouteId,
 	).Int()
 }
 
@@ -98,7 +120,7 @@ func cacheGetTokenByKey(key string) (*Token, error) {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
 	var token Token
-	if err := common.RedisHGetObj(getTokenCacheKey(key), &token); err != nil {
+	if err := common.RedisHGetObj(getTokenCacheKey(key), &token, "Key", "DeptName", "Username"); err != nil {
 		return nil, err
 	}
 	if token.Id <= 0 {

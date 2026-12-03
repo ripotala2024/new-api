@@ -366,8 +366,12 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if common.RedisEnabled {
 		// 冷缓存时用数据库快照初始化；已存在的哈希只刷新 TTL，
 		// 避免快照覆盖 Redis 中已被原子预扣的余额。初始化失败不影响本次读取。
-		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
+		if initialized, cacheErr := cacheInitToken(*token); cacheErr != nil {
 			common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
+		} else if initialized == 2 && !fromDB {
+			if refreshed, readErr := cacheGetTokenByKey(key); readErr == nil {
+				return refreshed, nil
+			}
 		}
 	}
 	return token, nil
