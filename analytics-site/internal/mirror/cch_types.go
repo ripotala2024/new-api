@@ -53,8 +53,6 @@ type CCHUsageFact struct {
 	CacheCreationTokens int64  `json:"cache_creation_tokens"`
 	CacheCreation5mTokens int64 `json:"cache_creation_5m_tokens"`
 	CacheCreation1hTokens int64 `json:"cache_creation_1h_tokens"`
-	ImageTokens         int64  `json:"image_tokens"`
-	AudioTokens         int64  `json:"audio_tokens"`
 	CostUSD             float64 `json:"cost_usd"`
 	StatusCode          *int   `json:"status_code,omitempty"`
 	IsSuccess           bool   `json:"is_success"`
