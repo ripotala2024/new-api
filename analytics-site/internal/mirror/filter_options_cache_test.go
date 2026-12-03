@@ -11,7 +11,19 @@ func TestFilterOptionsCacheKeySeparatesCategory(t *testing.T) {
     }
 }
 
-func TestFilterOptionTermThreshold(t *testing.T) {\n    if filterOptionTermAllowed("task_id", "a") { t.Fatal("single-character task id must not query PG") }\n    if !filterOptionTermAllowed("task_id", "ab") { t.Fatal("two-character task id should query PG") }\n    if !filterOptionTermAllowed("user_id", "") { t.Fatal("directory fields allow empty-keyword candidates") }\n}\n\nfunc TestFilterOptionCategoryScope(t *testing.T) {
+func TestFilterOptionTermThreshold(t *testing.T) {
+    if filterOptionTermAllowed("task_id", "a") {
+        t.Fatal("single-character task id must not query PG")
+    }
+    if !filterOptionTermAllowed("task_id", "ab") {
+        t.Fatal("two-character task id should query PG")
+    }
+    if !filterOptionTermAllowed("user_id", "") {
+        t.Fatal("directory fields allow empty-keyword candidates")
+    }
+}
+
+func TestFilterOptionCategoryScope(t *testing.T) {
     cases := []struct {
         category string
         field    string
