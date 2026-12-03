@@ -68,7 +68,6 @@ func GetUsageReconciliation(requestId string) (*UsageReconciliation, error) {
 
 type reconciliationCacheReservation struct {
 	userDelta  bool
-	userLive   bool
 	tokenDelta bool
 	delta      int64
 }
@@ -90,8 +89,6 @@ func reserveReconciliationCache(delta int, billingSource string, userID int, tok
 			if cached, err := cacheGetUserBase(userID); err == nil {
 				if int64(cached.Quota)-int64(delta) > int64(common.MaxWalletQuota) {
 					return reservation, fmt.Errorf("%w: refund would exceed the live wallet quota limit", ErrUsageReconciliationConflict)
-				}
-				reservation.userLive = true
 			}
 		}
 		return reservation, nil
@@ -256,7 +253,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 				updates["quota"] = gorm.Expr("quota - ?", delta)
 				if delta > 0 && !reservation.userDelta {
 					userQuery = userQuery.Where("quota >= ?", delta)
-				} else if delta < 0 && !reservation.userLive {
+				} else if delta < 0 {
 					userQuery = userQuery.Where("quota <= ?", common.MaxWalletQuota+delta)
 				}
 			case "subscription":
