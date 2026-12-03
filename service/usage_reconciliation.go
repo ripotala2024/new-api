@@ -57,6 +57,9 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	if err := common.UnmarshalJsonStr(log.Other, &other); err != nil {
 		return nil, errors.New("consume log metadata is invalid; cannot safely reprice")
 	}
+	if dto.HasMultiModelBilling(other) {
+		return nil, errors.New("multi_model_reconciliation_required: single-model reconciliation is unsafe for this log")
+	}
 	if admin, ok := other["admin_info"].(map[string]any); ok && admin["billing_settlement_status"] == "failed" {
 		return nil, errors.New("original billing settlement is incomplete; audit required before reconciliation")
 	}
@@ -184,6 +187,9 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 	var other map[string]any
 	if err := common.UnmarshalJsonStr(log.Other, &other); err != nil {
 		return nil, errors.New("consume log metadata is invalid; cannot safely adjust")
+	}
+	if dto.HasMultiModelBilling(other) {
+		return nil, errors.New("multi_model_reconciliation_required: single-model adjustment is unsafe for this log")
 	}
 	if other["is_task"] == true {
 		return nil, errors.New("task logs do not support usage adjustment")
@@ -345,6 +351,10 @@ func reconciliationInt(values map[string]any, key string) int {
 }
 
 func repriceReconciledUsage(log *model.Log, other map[string]any, recovered *dto.Usage) (int, error) {
+	// Also protect internal callers of the old scalar repricing path.
+	if dto.HasMultiModelBilling(other) {
+		return 0, errors.New("multi_model_reconciliation_required: preserve all model charges")
+	}
 	// The upstream lookup contract currently supplies text/cache dimensions. Do not
 	// silently reprice image/audio requests with missing dimensions.
 	for _, key := range []string{"image", "image_output", "audio_input_token_count", "audio", "audio_input_seperate_price"} {

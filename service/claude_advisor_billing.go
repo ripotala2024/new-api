@@ -17,12 +17,12 @@ import (
 // selected from the executor's context. WireModel is private routing metadata.
 // The final chosen group and model mapping must be checked before dispatch.
 type ClaudeAdvisorPriceSnapshot struct {
-	BillingModel string
-	WireModel    string
-	Price        types.PriceData
-	QuotaPerUnit float64
-	DynamicTiers []ratio_setting.DynamicPricingTier
-	Tiered       *billingexpr.BillingSnapshot
+	BillingModel string `json:"billing_model"`
+	WireModel    string `json:"wire_model"`
+	Price        types.PriceData `json:"price"`
+	QuotaPerUnit float64 `json:"quota_per_unit"`
+	DynamicTiers []ratio_setting.DynamicPricingTier `json:"dynamic_tiers,omitempty"`
+	Tiered       *billingexpr.BillingSnapshot `json:"tiered,omitempty"`
 }
 
 // FreezeClaudeAdvisorPrice requires an explicit model price. In particular,

@@ -85,6 +85,12 @@ func recoverAbnormalLookup(ctx context.Context, entry *model.Log, local *model.U
 	if common.UnmarshalJsonStr(entry.Other, &other) != nil {
 		return nil
 	}
+	// The scalar recovery path must never project a single-model receipt
+	// onto a multi-model log. A dedicated recovery path will provide the
+	// complete iteration evidence before any adjustment.
+	if dto.HasMultiModelBilling(other) {
+		return nil
+	}
 	channel, err := model.GetChannelById(entry.ChannelId, true)
 	if err != nil || channel.GetBaseURL() == "" {
 		return nil
@@ -119,6 +125,9 @@ func recoverAbnormalLookup(ctx context.Context, entry *model.Log, local *model.U
 func applyDownstreamUsageRecovery(entry *model.Log, other map[string]any, local, recovered *upstreamUsageData) error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil
+	}
+	if dto.HasMultiModelBilling(other) {
+		return errors.New("multi_model_reconciliation_required: automatic scalar correction refused")
 	}
 	admin, _ := other["admin_info"].(map[string]any)
 	if admin["billing_settlement_status"] != "settled" || other["is_task"] == true {
