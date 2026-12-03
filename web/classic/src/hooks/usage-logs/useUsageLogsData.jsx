@@ -582,7 +582,7 @@ export const useLogsData = () => {
       }
       if (logs[i].type === 2) {
         if (hasMultiModelBilling(other)) {
-          expandDataLocal.push({ key: t('计费过程'), value: <MultiModelBilling other={other} recordedQuota={logs[i].quota} /> });
+          expandDataLocal.push({ key: t('计费过程'), value: <MultiModelBilling other={other} recordedQuota={logs[i].quota} requestId={logs[i].request_id} isAdmin={isAdminUser} /> });
         } else if (other?.billing_mode !== 'tiered_expr') {
           expandDataLocal.push({
             key: t('日志详情'),

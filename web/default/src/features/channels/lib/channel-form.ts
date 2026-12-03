@@ -542,6 +542,13 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     system_prompt_override: formData.system_prompt_override || false,
   }
 
+  if (formData.setting) {
+    const original = JSON.parse(formData.setting)
+    if (original?.advisor_billing && typeof original.advisor_billing === 'object' && !Array.isArray(original.advisor_billing)) {
+      settingObj.advisor_billing = original.advisor_billing
+    }
+  }
+
   // Only emit backoff_retry_enabled when the channel overrides the global
   // default; 'inherit' omits the key so the backend falls back to the global.
   if (formData.backoff_retry_mode === 'on') {

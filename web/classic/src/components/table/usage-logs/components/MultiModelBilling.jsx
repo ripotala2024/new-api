@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Button, Modal } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
-import { convertUSDToCurrency, renderQuota } from '../../../../helpers';
+import { API, convertUSDToCurrency, renderQuota } from '../../../../helpers';
 
 const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : undefined;
 const integer = v => Number.isSafeInteger(v) && v >= 0 ? v : undefined;
@@ -22,7 +23,35 @@ export function readMultiModelBilling(other) {
   return { calls,total,executor,advisor,otherQuota,rounding,unit,consistent,items:b.items,status:str(b.status),settlement:str(b.settlement_status),reasons:Array.isArray(b.reason_codes)?b.reason_codes.filter(v=>typeof v==='string'):[] };
 }
 
-export default function MultiModelBilling({other,recordedQuota}) {
+function MultiModelReconcile({requestId}) {
+  const {t}=useTranslation();
+  const [busy,setBusy]=useState(false),[result,setResult]=useState(null),[failed,setFailed]=useState(false);
+  const confirm=()=>Modal.confirm({
+    title:t('Reconcile upstream usage'),
+    content:t('Recalculate this request using its original prices. The confirmed difference may debit or refund the account. Repeated requests use the same settlement receipt.'),
+    onOk:async()=>{
+      if(busy)return;
+      setBusy(true);setFailed(false);
+      try {
+        const {data}=await API.post('/api/log/usage_backfill/reconcile',{request_id:requestId});
+        if(data?.success===true&&data.data)setResult(data.data);else setFailed(true);
+      }catch{setFailed(true)}finally{setBusy(false)}
+    }
+  });
+  const receipt=obj(result?.receipt);
+  const original=readMultiModelBilling({multi_model_billing:result?.original_multi_model_billing}),corrected=readMultiModelBilling({multi_model_billing:result?.corrected_multi_model_billing});
+  return <div style={{borderTop:'1px solid var(--semi-color-border)',marginTop:8,paddingTop:8}}>
+    <Button size='small' loading={busy} disabled={busy} onClick={confirm}>{t('Reconcile upstream usage')}</Button>
+    {failed&&<div style={{color:'var(--semi-color-warning)'}}>{t('Reconciliation failed or its result is unknown. Check the receipt before retrying.')}</div>}
+    {result&&<div>
+      <div>{t('Settlement status')}: {str(result.status)} · {result.already_applied===true?t('Existing receipt'):t('Reconciliation result')}</div>
+      {receipt&&<div>{t('Previous quota')}: {receipt.old_quota??'—'} · {t('Corrected quota')}: {receipt.new_quota??'—'} · {t('Difference')}: {receipt.delta??'—'}</div>}
+      {original&&corrected&&<div>Advisor quota: {original.advisor.toLocaleString()} → {corrected.advisor.toLocaleString()}</div>}
+      <div>{result.status==='applied_log_pending'?t('Financial adjustment applied; log update pending. Retry the same request to recover the existing receipt.'):t('Refresh logs to view the latest persisted billing details.')}</div>
+    </div>}
+  </div>
+}
+export default function MultiModelBilling({other,recordedQuota,requestId,isAdmin}) {
   const {t}=useTranslation();
   const b=readMultiModelBilling(other);
   if (!b) return <div>{t('Multi-model billing')} · {renderQuota(recordedQuota,6)}<br/>{t('Billing details unavailable or unsupported')}</div>;
@@ -55,5 +84,6 @@ export default function MultiModelBilling({other,recordedQuota}) {
     <div>{t('Executor model')} {money(b.executor)} + Advisor {money(b.advisor)} + {t('Other charges')} {money(b.otherQuota)} + {t('Rounding adjustment')} {money(b.rounding)}</div>
     <div><b>{t('Total')}: {money(b.total)} · {b.total.toLocaleString()} quota</b></div>
     <small>{t('Recorded amounts use the original quota conversion. Pricing factors are explanatory only.')}</small>
+    {isAdmin&&requestId&&b.settlement==='settled'&&<MultiModelReconcile key={requestId} requestId={requestId}/>}
   </div>;
 }

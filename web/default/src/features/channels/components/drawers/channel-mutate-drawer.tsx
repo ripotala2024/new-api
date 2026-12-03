@@ -729,6 +729,8 @@ export function ChannelMutateDrawer({
     'upstream_model_update_check_enabled'
   )
   const currentSettings = form.watch('settings')
+  const advisorSettings = parseSettingsRecord(form.watch('setting'))
+  const advisorPolicy = advisorSettings.advisor_billing as { enabled?: boolean; capabilities?: unknown[] } | undefined
   const interceptEnabled = form.watch('intent_intercept_enabled')
   const interceptRoutes = form.watch('intent_intercept_routes')
   const currentFamily = resolveIntentProtocolFamily(currentType ?? undefined)
@@ -3970,6 +3972,13 @@ export function ChannelMutateDrawer({
                             disabled={sensitiveLocked}
                             className='space-y-4 disabled:opacity-60'
                           >
+                            {currentType === 14 && <div className='space-y-2 rounded-md border p-3 text-sm'>
+                              <div className='font-medium'>Advisor · {t('Independent billing')}</div>
+                              <p className='text-muted-foreground'>{t('Disabled until channel verification and release acceptance are complete.')}</p>
+                              <div>{t('Saved policy')}: {advisorPolicy?.enabled===true?t('Enabled'):t('Disabled')} · {t('Stored capability records')}: {Array.isArray(advisorPolicy?.capabilities)?advisorPolicy.capabilities.length:0}</div>
+                              {advisorPolicy?.enabled===true && <Button type='button' variant='outline' size='sm' onClick={()=>form.setValue('setting',JSON.stringify({...advisorSettings,advisor_billing:{...advisorPolicy,enabled:false}}),{shouldDirty:true})}>{t('Disable Advisor')}</Button>}
+                              <p className='text-xs text-muted-foreground'>{t('Save the channel to apply changes. Stored capability records are not proof of current upstream availability.')}</p>
+                            </div>}
                             <div className='divide-border space-y-0 divide-y border-y'>
                               {currentType === 1 && (
                                 <FormField

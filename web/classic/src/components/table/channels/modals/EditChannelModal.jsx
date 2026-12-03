@@ -1010,6 +1010,7 @@ const EditChannelModal = (props) => {
       if (data.setting) {
         try {
           const parsedSettings = JSON.parse(data.setting);
+          data.advisor_billing = parsedSettings.advisor_billing && typeof parsedSettings.advisor_billing === 'object' && !Array.isArray(parsedSettings.advisor_billing) ? parsedSettings.advisor_billing : undefined;
           data.force_format = parsedSettings.force_format || false;
           data.thinking_to_content =
             parsedSettings.thinking_to_content || false;
@@ -1153,6 +1154,7 @@ const EditChannelModal = (props) => {
       setBasicModels(getChannelModels(data.type));
       // 同步更新channelSettings状态显示
       setChannelSettings({
+        advisor_billing: data.advisor_billing,
         force_format: data.force_format,
         thinking_to_content: data.thinking_to_content,
         proxy: data.proxy,
@@ -1928,6 +1930,9 @@ const EditChannelModal = (props) => {
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
+    if (channelSettings.advisor_billing && typeof channelSettings.advisor_billing === 'object') {
+      channelExtraSettings.advisor_billing = channelSettings.advisor_billing;
+    }
     // 重试退避渠道级覆盖：'inherit' 跟随全局（不写字段），'on'/'off' 强制开关
     if (localInputs.backoff_retry_mode === 'on') {
       channelExtraSettings.backoff_retry_enabled = true;
@@ -2770,6 +2775,14 @@ const EditChannelModal = (props) => {
                   <Text className='text-sm font-medium text-gray-500 mb-3 block'>
                     {t('额外设置')}
                   </Text>
+
+                  {inputs.type === 14 && <div style={{border:'1px solid var(--semi-color-border)',borderRadius:6,padding:10,marginBottom:10}}>
+                    <b>Advisor · {t('Independent billing')}</b>
+                    <p style={{color:'var(--semi-color-text-2)'}}>{t('Disabled until channel verification and release acceptance are complete.')}</p>
+                    <div>{t('Saved policy')}: {channelSettings.advisor_billing?.enabled===true?t('Enabled'):t('Disabled')} · {t('Stored capability records')}: {Array.isArray(channelSettings.advisor_billing?.capabilities)?channelSettings.advisor_billing.capabilities.length:0}</div>
+                    {channelSettings.advisor_billing?.enabled===true && <Button size='small' onClick={()=>setChannelSettings(prev=>({...prev,advisor_billing:{...prev.advisor_billing,enabled:false}}))}>{t('Disable Advisor')}</Button>}
+                    <small>{t('Save the channel to apply changes. Stored capability records are not proof of current upstream availability.')}</small>
+                  </div>}
 
                   {inputs.type === 14 && (
                     <Form.Switch field='claude_beta_query' label={t('Claude 强制 beta=true')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelOtherSettingsChange('claude_beta_query', value)} extraText={t('开启后，该渠道请求 Claude 时将强制追加 ?beta=true（无需客户端手动传参）')} />

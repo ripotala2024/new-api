@@ -1066,7 +1066,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Billing breakdown (consume type) */}
-        {isConsume && multiModel && <MultiModelBillingPanel other={other} recordedQuota={props.log.quota} />}
+        {isConsume && multiModel && <MultiModelBillingPanel other={other} recordedQuota={props.log.quota} requestId={props.log.request_id} isAdmin={props.isAdmin} />}
         {isConsume && other && !isViolation && !multiModel && (
           <BillingBreakdown
             log={props.log}
