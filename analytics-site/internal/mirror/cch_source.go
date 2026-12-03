@@ -327,7 +327,7 @@ func decodeCCHRequestRow(raw []byte, localSite string) (CCHRequestFact, []CCHPro
 		Fake200Evidence:       diagnostics.Evidence,
 		FallbackSucceeded:     diagnostics.Fallback,
 		TerminalFailure:       diagnostics.Terminal,
-		CostUSD:               floatValue(value["cost_usd"]),
+		CostUSD:               cchFloatValue(value["cost_usd"]),
 		ProviderChainJSON:     chain,
 	}
 	row.EffectiveStatusCode = finalStatus
@@ -347,7 +347,7 @@ func decodeCCHUsageRow(raw []byte, localSite string) (CCHUsageFact, error) {
 		CompletionTokens:    int64Value(value["output_tokens"]),
 		CacheReadTokens:     int64Value(value["cache_read_input_tokens"]),
 		CacheCreationTokens: int64Value(value["cache_creation_input_tokens"]),
-		CostUSD:              floatValue(value["cost_usd"]),
+		CostUSD:              cchFloatValue(value["cost_usd"]),
 		StatusCode:          intPointer(value["status_code"]),
 		IsSuccess:            boolValue(value["is_success"]),
 		CreatedAt:            int64Value(value["created_at"]),
@@ -382,7 +382,7 @@ func int64Value(value any) int64 {
 	}
 }
 
-func floatValue(value any) float64 {
+func cchFloatValue(value any) float64 {
 	switch typed := value.(type) {
 	case float64:
 		return typed
