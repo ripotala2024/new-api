@@ -38,6 +38,10 @@ type ClaudeIterationSnapshot struct {
 	TerminalReported  bool
 	AdvisorToolSeen   bool
 	UnrecognizedType  bool
+	// Positions is set only for recovered usage-only records; native arrays
+	// use their original array positions directly.
+	Positions []int
+	AdvisorResultIDs map[string]bool
 }
 
 func (s *ClaudeIterationSnapshot) Observe(raw json.RawMessage) {
@@ -81,6 +85,7 @@ func (s *ClaudeIterationSnapshot) Observe(raw json.RawMessage) {
 		}
 	}
 	s.Items = next
+	s.Positions = nil
 	for _, item := range next {
 		switch item.Type {
 		case "message", "advisor_message":
@@ -138,6 +143,15 @@ func sameClaudeIterationTokens(a, b ClaudeUsageIteration) bool {
 	return *a.CacheCreation == *b.CacheCreation
 }
 
+// IterationPosition retains a provider's stable array index when a usage
+// lookup returns only the additional-model rows.
+func (s ClaudeIterationSnapshot) IterationPosition(i int) int {
+	if len(s.Positions) == len(s.Items) {
+		return s.Positions[i]
+	}
+	return i
+}
+
 // Finish records whether the terminal usage itself carried iterations.
 // A missing final report is distinguishable from a valid empty report.
 func (s *ClaudeIterationSnapshot) Finish(raw json.RawMessage, terminal bool) {
@@ -155,9 +169,26 @@ func (s *ClaudeIterationSnapshot) ObserveResponse(response *ClaudeResponse) {
 		return
 	}
 	observeBlock := func(block *ClaudeMediaMessage) {
-		if block != nil && ((block.Type == "server_tool_use" && block.Name == "advisor") ||
-			block.Type == "advisor_tool_result") {
+		if block == nil { return }
+		if block.Type == "server_tool_use" && block.Name == "advisor" {
 			s.AdvisorToolSeen = true
+			return
+		}
+		if block.Type != "advisor_tool_result" { return }
+		s.AdvisorToolSeen = true
+		// Count only confirmed successful result IDs. Error blocks may have
+		// no billable sub-inference. Do not retain any advice or ciphertext.
+		var kind string
+		if content, ok := block.Content.(map[string]any); ok {
+			kind, _ = content["type"].(string)
+		}
+		if (kind == "advisor_result" || kind == "advisor_redacted_result") && block.ToolUseId != "" {
+			if s.AdvisorResultIDs == nil { s.AdvisorResultIDs = map[string]bool{} }
+			if len(s.AdvisorResultIDs) < claudeIterationMaxItems {
+				s.AdvisorResultIDs[block.ToolUseId] = true
+			} else if !s.AdvisorResultIDs[block.ToolUseId] {
+				s.Invalid = true
+			}
 		}
 	}
 	switch response.Type {

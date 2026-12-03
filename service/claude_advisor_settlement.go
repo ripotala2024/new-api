@@ -191,9 +191,9 @@ func buildClaudeMultiModelBilling(c *gin.Context, info *relaycommon.RelayInfo, s
 	for i, it := range evidence.Items {
 		if it.Type != "advisor_message" { continue }
 		b.AdvisorCalls++
-		index := i
+		index := evidence.IterationPosition(i)
 		item := dto.MultiModelBillingItem{
-			Type: "advisor", ItemID: fmt.Sprintf("iteration:%d", i), IterationIndex: &index,
+			Type: "advisor", ItemID: fmt.Sprintf("iteration:%d", index), IterationIndex: &index,
 			InputTokens: it.InputTokens, OutputTokens: it.OutputTokens,
 			CacheReadInputTokens: it.CacheReadInputTokens, CacheCreationInputTokens: it.CacheCreationInputTokens,
 			PricingStatus: "pending", UsageSource: "upstream",
@@ -213,7 +213,7 @@ func buildClaudeMultiModelBilling(c *gin.Context, info *relaycommon.RelayInfo, s
 			continue
 		}
 		item.Model = snap.BillingModel
-		charge, err := PriceClaudeAdvisorIteration(i, it, snap)
+		charge, err := PriceClaudeAdvisorIteration(index, it, snap)
 		if err != nil {
 			markAdvisorIncomplete(b, dto.MultiModelPending, "advisor_pricing_failed")
 			b.Items = append(b.Items, item)
@@ -232,6 +232,9 @@ func buildClaudeMultiModelBilling(c *gin.Context, info *relaycommon.RelayInfo, s
 		charges = append(charges, charge)
 		chargeRows = append(chargeRows, len(b.Items))
 		b.Items = append(b.Items, item)
+	}
+	if len(evidence.AdvisorResultIDs) > b.AdvisorCalls {
+		markAdvisorIncomplete(b, dto.MultiModelPending, "advisor_result_usage_missing")
 	}
 	if plan != nil && plan.AuthorizedCalls > 0 && int64(b.AdvisorCalls) > plan.AuthorizedCalls {
 		markAdvisorIncomplete(b, dto.MultiModelPending, "advisor_call_limit_exceeded")
@@ -266,6 +269,8 @@ func attachClaudeMultiModelBilling(c *gin.Context, info *relaycommon.RelayInfo, 
 	}
 	evidence := map[string]any{
 		"iterations": info.ClaudeIterations.Items,
+		"positions": info.ClaudeIterations.Positions,
+		"successful_result_count": len(info.ClaudeIterations.AdvisorResultIDs),
 		"terminal": info.ClaudeIterations.Terminal,
 		"terminal_reported": info.ClaudeIterations.TerminalReported,
 		"advisor_tool_seen": info.ClaudeIterations.AdvisorToolSeen,
@@ -278,6 +283,9 @@ func attachClaudeMultiModelBilling(c *gin.Context, info *relaycommon.RelayInfo, 
 		evidence["authorized_calls"] = plan.AuthorizedCalls
 		evidence["max_input_tokens"] = plan.MaxInputTokens
 		evidence["max_output_tokens"] = plan.MaxOutputTokens
+		evidence["requested_model"] = plan.RequestedModel
+		evidence["advisor_wire_model"] = plan.AdvisorWireModel
+		evidence["executor_wire_model"] = plan.ExecutorWireModel
 	}
 	admin["multi_model_billing_evidence"] = evidence
 	if b.Status != dto.MultiModelComplete || b.SettlementStatus != "settled" {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -55,7 +56,9 @@ func usableUpstreamUsage(result *upstreamUsageData) bool {
 		result.CacheReadTokens >= 0 && result.CacheCreationTokens >= 0 && result.CacheCreationTokens5m >= 0 && result.CacheCreationTokens1h >= 0 &&
 		result.ImageTokens >= 0 && result.AudioInputTokens >= 0 && result.InputTokensTotal >= 0 &&
 		(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
-			result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0)
+			result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0 ||
+			(result.MultiModelUsage != nil && result.MultiModelUsage.Version == dto.MultiModelBillingVersion &&
+				result.MultiModelUsage.Status == dto.MultiModelComplete && result.MultiModelUsage.AdvisorCalls > 0))
 }
 
 // ResolveConsumeUsageLookup checks ownership before trying one extra hop for an abnormal stream.
@@ -171,7 +174,9 @@ func applyDownstreamUsageRecovery(entry *model.Log, other map[string]any, local,
 func sameUpstreamTokenUsage(a, b *upstreamUsageData) bool {
 	first, second := *a, *b
 	first.StreamStatus, second.StreamStatus = nil, nil
-	return first == second
+	firstMulti, secondMulti := first.MultiModelUsage, second.MultiModelUsage
+	first.MultiModelUsage, second.MultiModelUsage = nil, nil
+	return first == second && reflect.DeepEqual(firstMulti, secondMulti)
 }
 
 // upstreamUsageResponse 上游 /api/log/usage_by_request_id 的响应体。
@@ -188,6 +193,10 @@ type upstreamUsageResponse struct {
 //   - PromptTokens <= 0：部分兜底分支（如 openai 非流式）直接填估算值而没打标记，靠这一条兜住。
 func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) {
 	if usage == nil || relayInfo == nil {
+		return
+	}
+	if advisorUsageNeedsBackfill(CurrentClaudeAdvisorPlan(ctx), relayInfo.ClaudeIterations) {
+		TryBackfillUsageFromUpstream(ctx, relayInfo, usage)
 		return
 	}
 	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens)
@@ -221,6 +230,21 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 
 	result := waitAndFetchUpstreamUsage(c, info, upstreamRequestId)
 	if result == nil {
+		return false
+	}
+	if plan := CurrentClaudeAdvisorPlan(c); plan != nil {
+		if result.LocalCountTokens || result.UsageSemantic != "anthropic" ||
+			(result.StreamStatus != nil && result.StreamStatus.Status != "ok" && !result.UsageRecoveredFromUpstream) {
+			return false
+		}
+		recovered, err := validateRecoveredAdvisorUsage(plan, info.ClaudeIterations, result.MultiModelUsage)
+		if err != nil { return false }
+		// Replace both dimensions only after the entire report is validated.
+		info.ClaudeIterations = recovered
+		plan.UsageRecovered = true
+	} else if result.MultiModelUsage != nil {
+		// An older/unadmitted caller must not mistake multi-model usage for
+		// a complete scalar snapshot. Keep its existing fallback untouched.
 		return false
 	}
 	copyUpstreamUsage(usage, result)
@@ -313,6 +337,21 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 		attempts++
 		result, err := fetchUpstreamUsage(ctx, info, upstreamRequestId, false)
 		if err == nil && usableUpstreamUsage(result) {
+			if plan := CurrentClaudeAdvisorPlan(c); plan != nil {
+				if result.MultiModelUsage == nil || result.MultiModelUsage.Version != dto.MultiModelBillingVersion {
+					reason = "multi_model_usage_unsupported"
+					return nil
+				}
+				if _, validationErr := validateRecoveredAdvisorUsage(plan, info.ClaudeIterations, result.MultiModelUsage); validationErr != nil ||
+					result.LocalCountTokens || result.UsageSemantic != "anthropic" ||
+					(result.StreamStatus != nil && result.StreamStatus.Status != "ok" && !result.UsageRecoveredFromUpstream) {
+					reason = "multi_model_usage_incomplete"
+					continue
+				}
+			} else if result.MultiModelUsage != nil {
+				reason = "multi_model_admission_missing"
+				return nil
+			}
 			status, reason = "success", "usage_found"
 			if result.StreamStatus != nil {
 				upstreamStreamStatus = result.StreamStatus.Status

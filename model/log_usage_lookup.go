@@ -5,12 +5,14 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 )
 
 // UpstreamUsageLookup 是按 request_id 回查到的一条消费日志的真实 usage。
 // 供下游在流式末帧 usage 丢失时补齐计费用量，避免回落到本地估算。
 // 字段与 dto.Usage 的计费相关部分对应，缓存拆分从 logs.other 还原。
 type UpstreamUsageLookup struct {
+	MultiModelUsage *dto.MultiModelUsageLookup `json:"multi_model_usage,omitempty"`
 	LocalCountTokens bool `json:"local_count_tokens,omitempty"`
 	PromptTokens     int  `json:"prompt_tokens"`
 	CompletionTokens int  `json:"completion_tokens"`
@@ -126,6 +128,12 @@ func (logEntry *Log) UsageForLookup() (*UpstreamUsageLookup, error) {
 			result.UsageRecoveredFromUpstream = backfill["source"] == UsageBackfillSourceDownstreamLookup &&
 				backfill["status"] == "success" && backfill["usage_recovered_from_upstream"] == true
 		}
+	}
+
+	var multiModelErr error
+	result.MultiModelUsage, multiModelErr = dto.MultiModelUsageForLookup(other)
+	if multiModelErr != nil {
+		return nil, ErrUsageLookupInvalidMetadata
 	}
 
 	result.CacheReadTokens = otherInt(other, "cache_tokens")
