@@ -138,6 +138,7 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	}
 	if total:=tokenCount(d["input_tokens_total"]);total!=nil&&b.TotalInput!=nil&&*total!=*b.TotalInput{b.UncachedInput=nil;b.TotalInput=nil}
 	if intValue(r["type"])!=2 {b.Mode="not_consumption";b.Status="not_applicable";b.Reason="该日志不是消费结算记录。";return b}
+	if raw,ok:=d[multiModelKey];ok{explainMultiModelBilling(&b,raw,c);return b}
 	billingMode:=textValue(d["billing_mode"])
 	switch {
 	case billingMode=="tiered_expr":

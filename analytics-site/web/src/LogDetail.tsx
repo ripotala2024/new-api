@@ -40,6 +40,24 @@ function Fields({items,onCopy}:{items:Item[];onCopy?:(text:string)=>void}){
 function Notice({children,kind='info'}:{children:React.ReactNode;kind?:'info'|'warn'|'good'}){
  return <div className={'ld-notice ld-notice-'+kind}><span className="ld-notice-icon"><Glyph name={kind==='warn'?'alert':'info'} size={17}/></span><div>{children}</div></div>
 }
+function MultiModelPanel({b,d,row}:{b?:Billing;d:Obj;row:Obj}){
+ const m=d.multi_model_billing
+ const valid=m&&m.version===1&&Array.isArray(m.items)&&m.items.length<=128
+ const c={Rate:b?.currency_rate??1,QuotaPerUnit:b?.quota_per_unit??0}
+ const money=(v:any)=>present(v)&&c.QuotaPerUnit>0?quotaCny(v,c):'—'
+ const fields=[['输入','input_tokens'],['输出','output_tokens'],['缓存读取','cache_read_input_tokens'],['缓存创建','cache_creation_input_tokens'],['5m 缓存','cache_creation_5m_input_tokens'],['1h 缓存','cache_creation_1h_input_tokens']]
+ const ratios=[['模型倍率','model_ratio'],['输出倍率','completion_ratio'],['缓存读倍率','cache_ratio'],['缓存创建倍率','cache_creation_ratio'],['5m 倍率','cache_creation_ratio_5m'],['1h 倍率','cache_creation_ratio_1h'],['分组倍率','group_ratio']]
+ return <Section title="多模型费用明细" icon="bill" meta={valid?'Advisor × '+num(m.advisor_calls,0):undefined}>
+  <div className="ld-billing-hero"><div className="ld-billing-label">日志记录总费用</div><div className="ld-amount ld-num">{money(row.quota)}</div><div className="ld-muted">{num(row.quota,0)} quota · {valid?'按原始换算单位展示':'明细未确认'}</div></div>
+  <Notice kind={b?.status==='matched'?'good':'warn'}>{b?.reason||'多模型明细缺失或版本不支持。'}{valid&&<div>用量：{String(m.status||'—')} · 结算：{String(m.settlement_status||'—')}</div>}</Notice>
+  {valid&&<>
+   <div className="ld-table-wrap"><table className="ld-bill-table"><thead><tr><th>模型 / 用途</th>{fields.map(([label])=><th key={label}>{label}</th>)}<th>记录额度</th></tr></thead><tbody>{m.items.map((it:Obj,i:number)=><tr key={String(it.item_id||i)}><td>{it.type==='advisor'?'Advisor':it.type==='executor'?'执行模型':'其他工具费用'}<small>{String(it.model||'')} {present(it.iteration_index)?'#'+num(it.iteration_index,0):''}</small><small>{String(it.pricing_status||'')}</small></td>{fields.map(([,key])=><td key={key}>{num(it[key],0)}</td>)}<td>{money(it.quota)}<small>{num(it.quota,0)} quota</small></td></tr>)}</tbody></table></div>
+   {m.items.filter((it:Obj)=>it.pricing).map((it:Obj,i:number)=><details key={String(it.item_id||i)}><summary>{String(it.model||it.type)} · 历史计费参数</summary><Fields items={[{label:'计费模式',value:it.billing_mode},{label:'固定单价 USD / 次',value:it.billing_mode==='fixed'?it.pricing.model_price:undefined},{label:'命中档位',value:it.matched_tier},...ratios.filter(([,key])=>it.billing_mode==='ratio'||key==='group_ratio').map(([label,key])=>({label,value:present(it.pricing[key])?ratio(it.pricing[key]):undefined})),{label:'动态输入倍率',value:ratio(it.dynamic_pricing?.input_ratio)},{label:'动态输出倍率',value:ratio(it.dynamic_pricing?.output_ratio)}]}/>{it.billing_mode==='tiered_expr'&&it.pricing.expression&&<pre className="ld-expression-code">{String(it.pricing.expression)}</pre>}</details>)}
+   <div className="ld-formula"><div className="ld-formula-caption">记录额度合计（不再次扣费）</div><div>执行 {num(m.executor_quota,0)} + Advisor {num(m.advisor_quota,0)} + 其他 {num(m.other_quota,0)} + 取整 {num(m.rounding_adjustment_quota,0)} = <strong>{num(m.total_quota,0)} quota</strong></div></div>
+   <p className="ld-footnote">一条客户端请求；顾问调用独立展示。未知分项不视为零用量；以上金额以服务端历史记录为准。</p>
+  </>}
+ </Section>
+}
 function BillingPanel({b,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
  if(!b)return <Notice kind="warn">当前后端未返回费用解释数据，请更新服务版本。实际额度仍以日志记录为准。</Notice>
  const c={Rate:b.currency_rate,QuotaPerUnit:b.quota_per_unit}
@@ -120,7 +138,7 @@ export default function LogDetail({row,category,onCopy}:{row:Obj;category?:strin
  const diagnostics:Item[]=[{label:'日志 ID',value:row.id,copy:true},{label:'源事件 ID',value:row.source_id,copy:true},{label:'来源站点',value:row.site},{label:'记录错误码',value:row.status_code},{label:'结算状态',value:d.billing_settlement_status},{label:'历史额度换算单位',value:d.reconciliation_quota_per_unit},{label:'错误类型',value:d.error_type},{label:'错误代码',value:d.error_code},{label:'拒绝阶段',value:d.stage},{label:'令牌部门 ID',value:d.token_dept_id},{label:'本地估算 Token',value:present(d.local_count_tokens)?(d.local_count_tokens?'是':'否'):undefined},{label:'多密钥渠道',value:present(d.is_multi_key)?(d.is_multi_key?'是':'否'):undefined},{label:'密钥序号',value:d.multi_key_index},{label:'用量回填',value:d.usage_backfill_status},{label:'流结束原因',value:d.stream_end_reason},{label:'流异常次数',value:d.stream_error_count},{label:'记录更新时间',value:Number(row.updated_at)>0?date(row.updated_at):undefined}]
  return <article className="log-detail" data-testid="request-inspector" data-category={cat}>
   <header className="ld-intro"><div><div className="ld-eyebrow">{request?'REQUEST INSPECTOR':'LOG INSPECTOR'} / #{row.id??'—'}</div><div className="ld-title-line"><h2>{title}</h2><span className={'ld-tag '+(error?'ld-tag-error':consume?'ld-tag-good':'ld-tag-muted')}>{tag}</span></div><div className="ld-intro-meta"><span>{date(row.created_at||row.submit_time)}</span><span className="ld-dot"/><span>{categories[cat]||cat}</span>{request&&row.is_stream===true&&<><span className="ld-dot"/><span>流式请求</span></>}</div></div>{demo&&<span className="ld-demo">演示日志</span>}</header>
-  {consume&&<BillingPanel b={b} d={d} demo={demo}/>}
+  {consume&&(Object.prototype.hasOwnProperty.call(d,'multi_model_billing')?<MultiModelPanel b={b} d={d} row={row}/>:<BillingPanel b={b} d={d} demo={demo}/>)}
   {error&&<div className="ld-error-hero"><span className="ld-icon"><Glyph name="alert" size={23}/></span><div><div className="ld-muted">请求异常 · {present(row.status_code)?'HTTP '+row.status_code:'错误码未记录'}</div><h3>{d.error_code||d.error_type||d.stream_end_reason||'请求错误记录'}</h3>{(d.error_type||d.stage)&&<p>{[d.error_type,d.stage].filter(Boolean).join(' · ')}</p>}<p>{d.content||d.fail_reason||'错误原文未记录或未开启日志文本同步。'}</p></div></div>}
   {common&&!request&&<div className="ld-ledger"><div className="ld-small-heading">账务 / 系统记录</div><strong>{quotaCny(row.quota,currency)}</strong><p>{d.content||'此类记录不适用消费 Token 计费公式。'}</p></div>}
   {request&&<TokenUsage row={row} b={b} d={d}/>}
