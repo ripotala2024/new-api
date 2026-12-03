@@ -101,9 +101,10 @@ func(s *Server) executeBulkSnapshotGC(parent context.Context,req snapshotGCReque
  g.mu.Unlock()
  publish:=func(v snapshotGCBulkProgress){
   g.mu.Lock();defer g.mu.Unlock()
+  previous:=g.state.Bulk
   g.state.Bulk=&v
   result:=v.result();g.state.Result=&result
-  if v.Batches>0{g.state.LastApplyAt=time.Now().Unix();g.state.LastApply=&result}
+  if previous!=nil&&v.Batches>previous.Batches{g.state.LastApplyAt=time.Now().Unix();g.state.LastApply=&result}
  }
  build:=func(ctx context.Context)(*snapshotgc.Plan,error){
   if !s.gcEligible()||s.store.waiting.Load()>0{return nil,errSnapshotGCDeferred}
