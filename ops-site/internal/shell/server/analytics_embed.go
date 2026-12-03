@@ -370,8 +370,8 @@ var analyticsFrameRevisionKey = func() [32]byte {
  if _,err:=rand.Read(key[:]);err!=nil{panic("analytics frame revision entropy unavailable")}
  return key
 }()
-func analyticsFrameRevision(target,parent string,st station.Station) string {
- raw,_:=json.Marshal([]any{target,parent,st.ID,st.UID,st.SK,st.BaseURL})
+func analyticsFrameRevision(target,parent,user string,st station.Station) string {
+ raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL})
  mac:=hmac.New(sha256.New,analyticsFrameRevisionKey[:])
  _,_=mac.Write(raw)
  return hex.EncodeToString(mac.Sum(nil))
@@ -412,7 +412,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 
  // A local permission/configuration check on every activation; no upstream
  // request, no PG validation or Redis nonce allocation on this path.
- revision:=analyticsFrameRevision(target.String(),parent,st)
+ revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st)
  if r.URL.Query().Get("describe")=="1"{
   w.Header().Set("Content-Type","application/json")
   _=json.NewEncoder(w).Encode(map[string]string{"origin":target.String(),"revision":revision,"station_id":st.ID})
