@@ -51,6 +51,10 @@ func patchGeminiZeroCompletionUsage(c *gin.Context, info *relaycommon.RelayInfo,
 	if responseText == "" && imageCount == 0 {
 		return
 	}
+	if info.IsEstimateTokenBillingDisabled() || service.IsChannelEstimateTokenBillingDisabled(c) {
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		return
+	}
 	estimated := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, usage.PromptTokens)
 	usage.CompletionTokens = estimated.CompletionTokens
 	if imageCount != 0 && usage.CompletionTokens == 0 {
@@ -274,7 +278,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		} else {
 			usage = &dto.Usage{}
 		}
-		if imageCount != 0 && usage.CompletionTokens == 0 {
+		if imageCount != 0 && usage.CompletionTokens == 0 && !info.IsEstimateTokenBillingDisabled() && !service.IsChannelEstimateTokenBillingDisabled(c) {
 			usage.CompletionTokens = imageCount * 1400
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)

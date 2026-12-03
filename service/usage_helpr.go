@@ -20,9 +20,18 @@ import (
 //	return 0, errors.New("unknown relay mode")
 //}
 
+func IsChannelEstimateTokenBillingDisabled(c *gin.Context) bool {
+	if c == nil { return false }
+	enabled, ok := common.GetContextKeyType[bool](c, constant.ContextKeyChannelEstimateTokenBilling)
+	return ok && !enabled
+}
+
 func ResponseText2Usage(c *gin.Context, responseText string, modeName string, promptTokens int) *dto.Usage {
 	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	usage := &dto.Usage{}
+	if IsChannelEstimateTokenBillingDisabled(c) {
+		return usage
+	}
 	usage.PromptTokens = promptTokens
 	usage.CompletionTokens = tokenkit.Estimate(modeName, responseText)
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens

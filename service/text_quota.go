@@ -417,6 +417,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	// 流式响应把真实 usage 放在最后一帧，断流（客户端断开 / 网络抖断 / 超时）时下游读不到它，
 	// 只能按本地估算计费，与上游真实用量不一致。这里在结算前用 upstream_request_id 回查上游真实用量。
 	// 结算尚未发生，补齐后即按真实值扣一次，无需事后冲正。回查失败则沿用既有估算兜底。
+	if relayInfo.UsageEstimateSuppressed {
+		common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+	}
+	if usage == nil && (relayInfo.IsEstimateTokenBillingDisabled() || IsChannelEstimateTokenBillingDisabled(ctx)) {
+		usage = &dto.Usage{}
+		common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+	}
 	backfillUpstreamUsageIfEstimated(ctx, relayInfo, usage)
 
 	originUsage := usage
@@ -520,6 +527,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
 	other.SetAdmin("billing_settlement_status", settlementStatus)
+	if relayInfo.IsEstimateTokenBillingDisabled() || IsChannelEstimateTokenBillingDisabled(ctx) {
+		other.SetAdmin("estimate_token_billing", false)
+	}
 	appendReconciliationPricingSnapshot(ctx, relayInfo, billingUsage, summary, tieredBillingApplied, tieredResult, other)
 	if originUsage != nil && (originUsage.UsageSource == "anthropic" || originUsage.UsageSource == "upstream_backfill") {
 		other.SetPublic("upstream_input_usage", true)

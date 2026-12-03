@@ -188,7 +188,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		usage.CompletionTokens += toolCount * 7
+		if !info.IsEstimateTokenBillingDisabled() && !service.IsChannelEstimateTokenBillingDisabled(c) {
+			usage.CompletionTokens += toolCount * 7
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
 	}
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
@@ -319,20 +322,23 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	usageModified := false
-	if simpleResponse.Usage.PromptTokens == 0 {
+	if simpleResponse.Usage.PromptTokens == 0 && simpleResponse.Usage.InputTokens == 0 && simpleResponse.Usage.PromptTokensDetails.CachedTokens == 0 && simpleResponse.Usage.GetCacheCreationTokens() == 0 {
 		completionTokens := simpleResponse.Usage.CompletionTokens
-		if completionTokens == 0 {
+		disabled := info.IsEstimateTokenBillingDisabled() || service.IsChannelEstimateTokenBillingDisabled(c)
+		if completionTokens == 0 && !disabled {
 			for _, choice := range simpleResponse.Choices {
 				ctkm := tokenkit.Count(info.UpstreamModelName, choice.Message.StringContent()+choice.Message.GetReasoningContent())
 				completionTokens += ctkm
 			}
 		}
-		fallbackUsage := &dto.Usage{
-			PromptTokens:     info.GetEstimatePromptTokens(),
-			CompletionTokens: completionTokens,
-			TotalTokens:      info.GetEstimatePromptTokens() + completionTokens,
-		}
-		simpleResponse.Usage = *fallbackUsage
+		promptTokens := info.GetEstimatePromptTokens()
+		if disabled { promptTokens = 0 }
+		// Preserve any reported completion/cache dimensions instead of replacing
+		// the entire upstream DTO with a lossy estimated one.
+		simpleResponse.Usage.PromptTokens = promptTokens
+		simpleResponse.Usage.CompletionTokens = completionTokens
+		simpleResponse.Usage.TotalTokens = promptTokens + completionTokens
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		usageModified = true
 	}
 

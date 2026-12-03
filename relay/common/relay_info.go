@@ -73,6 +73,7 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
+	EstimateTokenBilling *bool // nil means legacy default enabled
 }
 
 type TokenCountMeta struct {
@@ -137,6 +138,9 @@ type RelayInfo struct {
 	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
 	// 必须在提交前锁定全额。
 	ForcePreConsume bool
+	DisableEstimateTokenBilling bool // initial channel policy before ChannelMeta initialization
+	DeferredTokenReservation bool // request skipped only estimated token pre-consume
+	UsageEstimateSuppressed bool // this attempt omitted an estimated usage component
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。
 	// 初始免费组可为 nil；若 auto 重试切换到付费组，会在发送前创建。
 	Billing BillingSettler
@@ -328,6 +332,10 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.SupportStreamOptions = true
 	}
 
+	if enabled, ok := common.GetContextKeyType[bool](c, constant.ContextKeyChannelEstimateTokenBilling); ok {
+		channelMeta.EstimateTokenBilling = &enabled
+	}
+	info.UsageEstimateSuppressed = false
 	info.ChannelMeta = channelMeta
 
 	// Channel identity feeds the converter options snapshot (e.g.
@@ -834,6 +842,15 @@ func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 		return
 	}
 	info.estimatePromptTokens = promptTokens
+}
+
+// IsEstimateTokenBillingDisabled is attempt-scoped once a channel is selected.
+func (info *RelayInfo) IsEstimateTokenBillingDisabled() bool {
+	if info == nil { return false }
+	if info.ChannelMeta != nil && info.ChannelMeta.EstimateTokenBilling != nil {
+		return !*info.ChannelMeta.EstimateTokenBilling
+	}
+	return info.DisableEstimateTokenBilling
 }
 
 func (info *RelayInfo) GetEstimatePromptTokens() int {

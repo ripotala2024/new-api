@@ -128,6 +128,7 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"status_code_mapping": {},
 	"priority":            {},
 	"auto_ban":            {},
+	"estimate_token_billing": {},
 	"other_info":          {},
 	"tag":                 {},
 	"remark":              {},

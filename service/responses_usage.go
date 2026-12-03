@@ -96,8 +96,11 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 		a.imageCounter.Commit(a.info)
 		a.imageCommitted = true
 	}
+	disabled := a.info.IsEstimateTokenBillingDisabled()
 	if a.usage.CompletionTokens == 0 {
-		if output := a.outputText.String(); output != "" {
+		if output := a.outputText.String(); output != "" && disabled {
+			a.info.UsageEstimateSuppressed = true
+		} else if output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
 		}
 	}
@@ -106,7 +109,11 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	// upstream reported an explicit failure.
 	billsPrompt := a.usage.CompletionTokens != 0 || (a.started && !a.info.StreamStatus.ResponseFailed())
 	if a.usage.PromptTokens == 0 && billsPrompt {
-		a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
+		if disabled {
+			a.info.UsageEstimateSuppressed = true
+		} else {
+			a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
+		}
 	}
 	a.usage.TotalTokens = a.usage.PromptTokens + a.usage.CompletionTokens
 	if a.usage.BillingUsage != nil {
