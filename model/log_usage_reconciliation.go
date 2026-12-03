@@ -83,9 +83,6 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, false, errors.New("usage reconciliation requires a transactional SQL log database")
 	}
-	if corrected.Quota != original.Quota && (common.RedisEnabled || common.BatchUpdateEnabled) {
-		return nil, false, errors.New("usage reconciliation is unavailable while Redis or batch quota updates are enabled")
-	}
 	before, err := common.Marshal(original)
 	if err != nil {
 		return nil, false, err
@@ -128,6 +125,9 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if stored.OperationKey != nonce {
 			alreadyApplied = true
 			return nil
+		}
+		if receipt.Delta != 0 && (common.RedisEnabled || common.BatchUpdateEnabled) {
+			return errors.New("usage reconciliation is unavailable while Redis or batch quota updates are enabled")
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
