@@ -68,17 +68,19 @@ export function TokenDeptUsageCell({
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <div className='flex w-28 items-center gap-2'>
-          <Progress
-            value={pct}
-            aria-label={t('Quota usage')}
-            className={cn('flex-1', usageToneClass(pct))}
-          />
-          <span className='text-muted-foreground w-9 shrink-0 text-right text-xs tabular-nums'>
-            {pct.toFixed(0)}%
-          </span>
-        </div>
+      <TooltipTrigger
+        render={
+          <button type='button' className='flex w-28 items-center gap-2' />
+        }
+      >
+        <Progress
+          value={pct}
+          aria-label={t('Quota usage')}
+          className={cn('flex-1', usageToneClass(pct))}
+        />
+        <span className='text-muted-foreground w-9 shrink-0 text-right text-xs tabular-nums'>
+          {pct.toFixed(0)}%
+        </span>
       </TooltipTrigger>
       <TooltipContent className='space-y-0.5 text-xs'>
         <div>
