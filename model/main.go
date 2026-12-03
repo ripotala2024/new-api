@@ -467,6 +467,9 @@ func migrateClickHouseLogDB() error {
 	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS stream_error Nullable(Bool)").Error; err != nil {
 		return err
 	}
+	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS usage_backfill_status String DEFAULT ''").Error; err != nil {
+		return err
+	}
 	return syncClickHouseLogTTL(ttlDays)
 }
 
@@ -517,7 +520,8 @@ CREATE TABLE IF NOT EXISTS logs (
 	upstream_request_id String DEFAULT '',
 	other String DEFAULT '',
 	frt_ms Nullable(Float64),
-	stream_error Nullable(Bool)
+	stream_error Nullable(Bool),
+	usage_backfill_status String DEFAULT ''
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))

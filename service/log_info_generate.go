@@ -165,6 +165,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	if common.GetContextKeyBool(ctx, constant.ContextKeyUsageBackfilledFromUpstream) {
 		other.SetAdmin("usage_backfilled_from_upstream", true)
 	}
+	if backfill, exists := ctx.Get("usage_backfill"); exists {
+		other.SetAdmin("usage_backfill", backfill)
+	}
 	AppendResponseModelLogInfo(relayInfo, other)
 	appendRequestPath(ctx, relayInfo, other)
 	appendClientInfo(ctx, relayInfo, other)
