@@ -1,3 +1,4 @@
+import {ConfirmProvider,useConfirm,lockDialogScroll} from './ConfirmDialog'
 import React, {useEffect,useRef,useState,useContext} from 'react'
 import {createRoot} from 'react-dom/client'
 import './style.css'
@@ -54,7 +55,7 @@ const catName:Obj={common:'使用日志',login:'登录日志',drawing:'绘图日
 const rankName:Obj={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型明细'}
 const labels:Obj={performance:'用时 / 首字',id:'ID',created_at:'时间',submit_time:'提交时间',updated_at:'更新时间',site:'站点',source_id:'源事件ID',username:'用户',user_id:'用户ID',token_name:'令牌',token_id:'令牌ID',group_name:'分组',model_name:'模型',channel_id:'渠道ID',channel_name:'渠道',type:'类型',quota:'消耗金额（人民币）',original_quota:'原价金额（人民币）',prompt_tokens:'输入 Token',completion_tokens:'输出 Token',cache_tokens:'缓存命中',cache_creation_tokens:'缓存创建',use_time:'用时(s)',avg_use_time:'平均用时(s)',frt_ms:'首字(ms)',is_stream:'流式',stream_error:'流异常',ip:'IP',user_agent:'User-Agent (UA)',client_name:'客户端',client_version:'客户端版本',sdk_version:'SDK 版本',usage_backfill_status:'用量回查状态',error_type:'错误类型',error_code:'错误代码',request_id:'Request ID',upstream_request_id:'上游 Request ID',login_method:'登录方式',mj_id:'绘图ID',task_id:'任务ID',platform:'平台',status:'状态',action:'操作',status_code:'错误码',request_count:'请求数',error_count:'失败请求',error_rate:'错误率',retry_success_count:'重试成功',retry_failed_count:'重试失败',direct_error_count:'直接错误',error_attempt_count:'错误尝试',success_count:'成功次数',count:'数量'}
 const errorNames:Obj={SYNC_INTENT_WRITE_FAILED:'同步启停状态未能持久化，请检查数据卷权限及空间；本进程已暂停普通同步',RESOURCE_MEMORY_PRESSURE:'容器内存压力过高，已推迟计算，请稍后重试',WARM_TARGET_COOLDOWN:'上次异常中断的预热目标正在冷却',LOGIN_REQUIRED:'登录已失效，请重新登录',INVALID_CREDENTIAL:'密码错误',LOGIN_RATE_LIMIT:'登录尝试过多，请稍后再试',SNAPSHOT_NOT_READY:'首次同步尚未完成，请前往同步管理查看进度',WINDOW_NOT_COVERED:'所选时间不在已导入数据范围内',QUERY_EXPIRED:'查询上下文已过期，请刷新',SNAPSHOT_EXPIRED:'快照已过期，请刷新查询',QUERY_FAILED_OR_BUDGET_EXCEEDED:'查询失败或超过资源预算，请缩短时间范围后重试',BILL_SUBJECT_REQUIRED:'请选择用户、令牌或渠道',DISK_LOW:'磁盘剩余空间不足，请清理或扩容后重试',EXPORT_FAILED:'导出文件生成失败',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败，请检查时间范围、磁盘剩余空间或服务状态后重试',PAUSE_SYNC_AND_WAIT_FIRST:'请先暂停同步并等待当前轮次结束',CATCHUP_AUTO_RESUME_ACTIVE:'追平已启用自动恢复；请停止后续跑并关闭自动恢复，或等待完成后再暂停',MEMORY_BUDGET_REQUIRES_RESTART:'内存预算修改需重启服务',DEMO_HAS_NO_PG_SYNC:'演示模式没有 PG 同步',SNAPSHOT_VERIFICATION_FAILED:'快照校验失败，请检查服务日志'}
-Object.assign(errorNames,{STORAGE_GC_ADMIN_REQUIRED:'仅独立分析站管理员可管理快照空间',STORAGE_GC_MIRROR_ONLY:'镜像模式才支持快照回收',STORAGE_GC_DISABLED:'快照回收已关闭',STORAGE_GC_PREVIEW_ONLY:'当前只读检测模式；请完成验收后在系统设置开启手动或自动回收',STORAGE_GC_PLAN_CHANGED:'回收预览已变化，请重新检测',STORAGE_GC_BUSY:'快照回收任务正在运行',INVALID_STORAGE_GC_REQUEST:'无效的快照回收操作'})
+Object.assign(errorNames,{STORAGE_GC_ADMIN_REQUIRED:'仅独立分析站管理员可管理快照空间',STORAGE_GC_MIRROR_ONLY:'镜像模式才支持快照回收',STORAGE_GC_DISABLED:'快照回收已关闭',STORAGE_GC_PREVIEW_ONLY:'当前只读检测模式；请完成验收后在系统设置开启手动或自动回收',STORAGE_GC_PLAN_CHANGED:'回收预览已变化，请重新检测',STORAGE_GC_BUSY:'快照回收任务正在运行',STORAGE_GC_JOB_CHANGED:'批量回收任务已结束或发生变化，请刷新状态',INVALID_STORAGE_GC_REQUEST:'无效的快照回收操作'})
 Object.assign(errorNames,backupTaskErrors,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_SOURCE_TIMEOUT:'PG 单条语句超时必须为 5–120 秒的整数',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
 Object.assign(errorNames,{BILL_BUSY:'已有账单或预览任务占用资源，请稍后重试',BILL_PREFLIGHT_STALE:'预览已过期、条件或汇率变化，请重新在线预览',INVALID_BILL:'账期、客户或金额范围无效',BILL_FUTURE_PERIOD:'账期开始日期不能晚于当前时间',BILL_UNAVAILABLE:'账单不可用，请检查覆盖范围或缩短账期',BILL_NOT_FOUND:'未找到该账单记录',BILL_NOT_READY:'账单尚未生成完成',BILL_ARTIFACT_NOT_FOUND:'账单文件不存在或已过期',EMBED_READ_ONLY:'嵌入模式仅支持只读查看与预览下载，请前往独立分析站执行变更操作'},queryJobErrors,{PG_HEALTH_MIRROR_ONLY:'演示模式没有真实 PG 数据源',PG_HEALTH_CHECK_RUNNING:'已有 PG 检测正在运行，请稍后刷新',PG_HEALTH_ADMIN_REQUIRED:'PG 检测仅限独立管理员会话',PG_MAINTENANCE_DISABLED:'PG 维护执行未开启，需在部署配置设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启',PG_MAINTENANCE_ACTIVE:'PG 维护任务执行中，请等待结束后再操作',PG_MAINTENANCE_SOURCE_CHANGED:'目标 PG 或数据来源身份变化，已拒绝操作',PG_MAINTENANCE_MULTIPLE_TARGETS:'多主机 PG DSN 不支持在线维护，请使用原脚本',PG_MAINTENANCE_JOB_CHANGED:'维护任务状态已变化，请刷新',PG_MAINTENANCE_AUDIT_FAILED:'维护审计无法写入，请检查配置卷后重启 analytics-site',INVALID_PG_MAINTENANCE_REQUEST:'维护操作确认不完整或参数无效',CATCHUP_NOT_NEEDED:'当前水位无需快速追平，或尚无完整快照',INVALID_CATCHUP_RATE:'追平限速必须为1至16 MB/s',CLOUD_BACKUP_LIST_FAILED:'云端备份列表读取失败，请检查 Bucket、Prefix、地域、签名及权限',BACKUP_RESTORE_FAILED:'恢复失败，未启用暂存目录',RESTORE_ACTIVATION_DISABLED:'未配置受控恢复目录',RESTORE_ACTIVATION_FAILED:'无法安排启用，请重新核对来源和暂存快照',RESTORE_RESTART_REQUIRED:'已有待启用目录，请先重启分析站或离线回退启用记录'})
 class ApiError extends Error{status:number;code:string;constructor(status:number,msg:string){super(errorNames[msg]||msg);this.status=status;this.code=msg}}
@@ -88,9 +89,11 @@ function Modal({title,children,onClose,wide=false}:any){
  const panel=useRef<HTMLElement|null>(null),closeRef=useRef<HTMLButtonElement|null>(null),onCloseRef=useRef(onClose)
  onCloseRef.current=onClose
  useEffect(()=>{
-  const previous=document.activeElement as HTMLElement|null,overflow=document.body.style.overflow
-  document.body.style.overflow='hidden';closeRef.current?.focus()
+  const previous=document.activeElement as HTMLElement|null,unlockScroll=lockDialogScroll()
+  closeRef.current?.focus()
   const fn=(e:KeyboardEvent)=>{
+   // The top-layer confirmation owns keyboard navigation and Escape.
+   if(document.querySelector('dialog[data-analytics-confirm][open]'))return
    if(e.key==='Escape'){e.preventDefault();onCloseRef.current();return}
    if(e.key!=='Tab'||!panel.current)return
    const focusable=Array.from(panel.current.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex="0"]')).filter(el=>el.getClientRects().length>0)
@@ -100,7 +103,7 @@ function Modal({title,children,onClose,wide=false}:any){
    else if(!e.shiftKey&&(document.activeElement===last||!panel.current.contains(document.activeElement))){e.preventDefault();first.focus()}
   }
   document.addEventListener('keydown',fn)
-  return()=>{document.removeEventListener('keydown',fn);document.body.style.overflow=overflow;previous?.focus()}
+  return()=>{document.removeEventListener('keydown',fn);unlockScroll();if(previous?.isConnected&&!document.querySelector('dialog[data-analytics-confirm][open]'))previous.focus()}
  },[])
  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-2 sm:p-4" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section ref={panel} role="dialog" aria-modal="true" aria-label={title} className={'flex max-h-[calc(100dvh-16px)] w-full flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[90dvh] '+(wide==='rank'?'max-w-[min(96vw,1500px)]':wide?'max-w-[1000px]':'max-w-4xl')}><header className="shrink-0 flex items-center justify-between border-b border-line px-4 py-3 sm:px-6"><h3 className="font-semibold text-lg">{title}</h3><button ref={closeRef} aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100"><Icon name="close"/></button></header><div className="min-h-0 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div></section></div>
 }
@@ -262,26 +265,56 @@ function Ops({status,reload,reportError,toast}:any){
  </div>
 }
 function SnapshotStorage({reportError,toast}:any){
+ const confirmAction=useConfirm()
  const [value,setValue]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[loadError,setLoadError]=useState('')
- useEffect(()=>{let alive=true,running=false;async function load(){if(running)return;running=true;try{const v=await api('/admin/storage/gc');if(alive){setValue(v);setLoadError('')}}catch(e:any){if(alive)setLoadError(e.message)}finally{running=false}}
+ const mutationEpoch=useRef(0),posting=useRef(false)
+ useEffect(()=>{let alive=true,running=false;async function load(){if(running)return;running=true;try{const epoch=mutationEpoch.current;const v=await api('/admin/storage/gc');if(alive&&epoch===mutationEpoch.current&&!posting.current){setValue(v);setLoadError('')}}catch(e:any){if(alive)setLoadError(e.message)}finally{running=false}}
   void load();const timer=window.setInterval(()=>void load(),4000);return()=>{alive=false;window.clearInterval(timer)}
  },[])
  const cfg=value?.config||{},state=value?.status||{},plan=state.plan
- const running=busy||['queued','running'].includes(state.state),canApply=['manual','auto'].includes(cfg.mode)
+ const taskActive=['queued','running','canceling'].includes(state.state),running=busy||taskActive,canApply=['manual','auto'].includes(cfg.mode)
+ const canDelete=canApply&&!running&&!!plan&&state.state==='success'&&state.action==='preview'&&!!(plan.expired_manifests||plan.unreferenced_parquet)
+ const bulk=state.action==='bulk'?state.bulk:null
+ const total=Number(bulk?.total_manifests||0)+Number(bulk?.total_parquet||0),done=Number(bulk?.removed_manifests||0)+Number(bulk?.removed_parquet||0),progress=total?Math.min(100,Math.round(done/total*100)):0
+ const phases:Obj={queued:'排队中',scanning:'重新核对引用',sweeping:'安全回收中',waiting:'等待安全窗口',yielding:'批次间让行',finished:'本次任务结束',canceled:'已停止',deferred:'等待超限，需重新检测',failed:'回收失败'}
  const used=value?.capacity_known?value.used_percent:undefined
- async function action(kind:'preview'|'apply'){
-  if(kind==='apply'&&(!plan||!window.confirm('确认按当前预览回收一批无引用历史文件？当前快照和任务引用受保护；计划变化会拒绝执行。')))return
-  setBusy(true)
-  try{const response=await post('/admin/storage/gc',kind==='apply'?{action:kind,current:plan.current,plan_sha256:plan.plan_sha256}:{action:kind});setValue(old=>old?{...old,status:response}:old);toast(kind==='preview'?'已提交存储检测':'已提交安全回收任务')}catch(e:any){reportError(e.message)}finally{setBusy(false)}
+ async function action(kind:'preview'|'apply'|'bulk'|'cancel'){
+  if(posting.current||busy)return
+  const deleting=kind==='apply'||kind==='bulk'
+  if(deleting){
+   if(!canDelete||!plan)return
+   if(!await confirmAction({
+    title:kind==='bulk'?'确认批量安全回收':'确认安全回收',
+    message:kind==='bulk'?'将连续分批回收本次预览中仍然无引用的历史文件。每批重新核对当前快照和任务引用，新增、已变化或重新受保护的文件不会纳入本次回收。任务可随时停止，已删除的文件不会恢复。':'将按当前预览回收一批无引用的历史文件。当前快照及任务引用受保护；如果计划发生变化，服务端将拒绝执行。',
+    confirmLabel:kind==='bulk'?'开始批量回收':'确认回收',danger:true,
+    details:[{label:'回收范围',value:kind==='bulk'?'本次预览的可回收项':'一批无引用历史文件'},{label:'待回收清单',value:pretty(plan.expired_manifests||0)},{label:'待回收 Parquet',value:pretty(plan.unreferenced_parquet||0)},{label:'预计可释放空间',value:formatBytes(plan.reclaimable_bytes||0)},{label:'单批上限',value:pretty(cfg.batch||512)+' 项'}]
+   }))return
+  }
+  if(kind==='cancel'&&(!state.job_id||state.action!=='bulk'||!taskActive||state.state==='canceling'))return
+  if(posting.current)return
+  posting.current=true;mutationEpoch.current++;setBusy(true)
+  try{
+   const body=deleting?{action:kind,current:plan.current,plan_sha256:plan.plan_sha256}:kind==='cancel'?{action:kind,job_id:state.job_id}:{action:kind}
+   const response=await post('/admin/storage/gc',body)
+   setValue(old=>old?{...old,status:response}:old)
+   toast(kind==='preview'?'已提交存储检测':kind==='bulk'?'批量回收任务已提交':kind==='cancel'?'已请求停止批量回收':'已提交安全回收任务')
+  }catch(e:any){reportError(e.message)}finally{mutationEpoch.current++;posting.current=false;setBusy(false)}
  }
- const labels:Obj={off:'已关闭',preview:'只读检测',manual:'手动回收',auto:'自动回收',idle:'尚未检测',queued:'排队中',running:'运行中',success:'完成',failed:'失败',deferred:'等待安全执行窗口'}
- const tone=state.state==='failed'?'bad':state.state==='deferred'?'warn':state.state==='success'?'good':'neutral'
- return <Panel title="快照与磁盘空间" extra={<div className="flex flex-wrap items-center gap-2"><Badge tone={tone}>{labels[state.state]||'尚未检测'}</Badge><Btn icon="refresh" disabled={!value||running||cfg.mode==='off'} onClick={()=>void action('preview')}>检测可回收空间</Btn><Btn danger disabled={!canApply||running||!plan||state.state!=='success'||state.action!=='preview'||!(plan.expired_manifests||plan.unreferenced_parquet)} onClick={()=>void action('apply')}>安全回收一批</Btn></div>}>
+ const labels:Obj={off:'已关闭',preview:'只读检测',manual:'手动回收',auto:'自动回收',idle:'尚未检测',queued:'排队中',running:'运行中',success:'完成',failed:'失败',deferred:'等待安全执行窗口',canceling:'正在停止',canceled:'已停止'}
+ const tone=state.state==='failed'?'bad':['deferred','canceling','canceled'].includes(state.state)?'warn':state.state==='success'?'good':'neutral'
+ return <Panel title="快照与磁盘空间" extra={<div className="flex flex-wrap items-center gap-2"><Badge tone={tone}>{labels[state.state]||'尚未检测'}</Badge><Btn icon="refresh" disabled={!value||running||cfg.mode==='off'} onClick={()=>void action('preview')}>检测可回收空间</Btn><Btn disabled={!canDelete} onClick={()=>void action('apply')}>安全回收一批</Btn><Btn danger disabled={!canDelete} onClick={()=>void action('bulk')}>批量安全回收</Btn>{bulk&&taskActive&&<Btn disabled={busy||state.state==='canceling'} onClick={()=>void action('cancel')}>{state.state==='canceling'?'正在停止…':'停止批量回收'}</Btn>}</div>}>
   <div className="space-y-4 p-5">
    {loadError&&<div role="alert" className="text-sm text-rose-700">存储状态读取失败：{loadError}</div>}
    <div className="flex flex-wrap items-center justify-between gap-2 text-sm"><span className="font-medium">磁盘已用 {used===undefined?'—':used.toFixed(1)+'%'}</span><span className="text-muted">剩余 {value?.capacity_known?formatBytes(value.free_bytes):'—'} / {value?.capacity_known?formatBytes(value.capacity_bytes):'—'}</span></div>
    {used!==undefined&&<div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={'h-full rounded-full '+(used>=cfg.urgent_percent?'bg-rose-500':used>=cfg.warn_percent?'bg-amber-500':'bg-emerald-500')} style={{width:Math.max(0,Math.min(100,used))+'%'}}/></div>}
    {used!==undefined&&used>=cfg.warn_percent&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{used>=cfg.urgent_percent?'磁盘达到优先回收水位':'磁盘达到预警水位'}。{cfg.mode!=='auto'?'当前未启用定时物理回收，请检查可回收空间。':'自动任务会尝试在安全窗口回收。'}</div>}
+   {bulk&&<div data-testid="snapshot-gc-bulk" className="rounded-lg border border-line bg-slate-50/80 p-4 space-y-3">
+    <div className="flex flex-wrap items-center justify-between gap-2"><div className="font-semibold">批量回收进度 <span className="ml-2 text-xs font-normal text-muted">{state.state==='canceling'?'正在停止':phases[bulk.phase]||labels[state.state]}</span></div><span className="text-sm tabular-nums">{pretty(done)} / {pretty(total)} 项 · {progress}%</span></div>
+    <div role="progressbar" aria-label="批量回收进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-2 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{width:progress+'%'}}/></div>
+    <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"><div>已回收清单 <b>{pretty(bulk.removed_manifests||0)}</b></div><div>已回收 Parquet <b>{pretty(bulk.removed_parquet||0)}</b></div><div>已执行批次 <b>{pretty(bulk.batches||0)}</b></div><div>本次未回收 <b>{pretty(Math.max(0,total-done))}</b></div></div>
+    <p className="text-xs leading-5 text-muted">{taskActive?'后台连续分批执行，离开本页不影响任务；当前快照和活跃引用始终受保护。':done<total?'本次未回收项可能已受保护、发生变化或因停止及等待超限而保留。请重新检测后决定是否继续。':'本次预览中的文件条目已回收完毕。请重新检测以获取最新占用。'}</p>
+   </div>}
+   {bulk&&taskActive&&plan&&<p className="text-xs text-muted">下方空间数据为任务开始前的预览，不代表实时剩余。</p>}
    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
     {[['快照与清单实际块占用','total_bytes'],['当前有效数据','active_bytes'],['历史版本与任务保护','protected_bytes'],['预计可释放空间','reclaimable_bytes'],['其他暂留 / 外部硬链接','other_bytes']].map(([name,key])=><div key={key} className="rounded-lg border border-line px-3 py-3"><div className="text-xs text-muted">{name}</div><div className="mt-1 text-lg font-semibold">{plan?formatBytes(plan[key]||0):'待检测'}</div></div>)}
    </div>
@@ -291,17 +324,18 @@ function SnapshotStorage({reportError,toast}:any){
     <div>最近检测：{state.finished_at?date(state.finished_at):'—'}</div><div>最近回收：{state.last_apply_at?date(state.last_apply_at):'—'}{state.last_apply&&' · 清单 '+pretty(state.last_apply.removed_manifests)+' / 文件 '+pretty(state.last_apply.removed_parquet)}</div>
    </div>
    {state.error&&<div role="status" className="break-all rounded-lg bg-slate-50 p-3 text-sm">{state.error}</div>}
-   {state.result?.more&&<p className="text-xs text-muted">本轮为限量回收，仍有历史文件待处理。自动模式会继续尝试；手动模式请重新检测后执行。</p>}
+   {!bulk&&state.result?.more&&<p className="text-xs text-muted">本轮为限量回收，仍有历史文件待处理。自动模式会继续尝试；手动模式请重新检测后执行。</p>}
    <p className="text-xs leading-6 text-muted">这里只计算当前仓库 immutable / manifests 的实际磁盘块，按 inode 去重，不包含备份、临时盘和导出。保留的历史业务数据不按快照版本年龄删除；只有无有效引用文件可回收。物理回收模式在系统设置的资源分组中调整，保存后重启生效。</p>
   </div>
  </Panel>
 }
 function Snapshots({status,reload,reportError,toast}:any){
+ const confirmAction=useConfirm()
  const [rows,setRows]=useState<Obj[]>([]),[busy,setBusy]=useState(false)
  async function load(){try{setRows(await api('/snapshots'))}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load()},[status?.snapshot?.snapshot_id])
  async function verify(){setBusy(true);try{await post('/admin/verify',{});toast('当前快照文件校验通过')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- async function rollback(r:Obj){if(!window.confirm('确认发布一个引用此旧版本的回退快照？同步水位也将回退，原文件不会被删除。'))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
+ async function rollback(r:Obj){if(busy||!await confirmAction({title:'确认回退快照',message:'将发布一个引用所选旧版本的新快照，同步水位也将回退，原文件不会被删除。',confirmLabel:'确认回退',danger:true,details:[{label:'目标快照',value:String(r.snapshot_id)},{label:'当前快照',value:String(status.snapshot.snapshot_id)}]}))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
  return <div className="space-y-4">{status?.mode==='mirror'&&<SnapshotStorage reportError={reportError} toast={toast}/>}<Panel title="当前快照" extra={<Btn icon="check" onClick={verify} disabled={busy||!status?.snapshot?.snapshot_id}>校验快照</Btn>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['快照 ID',status?.snapshot?.snapshot_id],['数据截至',date(status?.snapshot?.data_as_of)],['生成时间',date(status?.snapshot?.generated_at)],['覆盖起点',date(status?.snapshot?.coverage_start)],['物理文件数',pretty(status?.snapshot?.files)],['物理事件行数（含版本）',pretty(status?.snapshot?.physical_rows)]].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v||'—'}</div></div>)}</div></Panel><Panel title="近期版本" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><div className="overflow-auto"><table><thead><tr><th>Snapshot</th><th>数据截至</th><th>生成时间</th><th>文件</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.snapshot_id}><td className="font-mono text-xs">{r.snapshot_id}</td><td>{date(r.data_as_of)}</td><td>{date(r.generated_at)}</td><td>{r.files}</td><td><Badge tone={r.snapshot_id===status?.snapshot?.snapshot_id?'good':'neutral'}>{r.snapshot_id===status?.snapshot?.snapshot_id?'当前':'旧版本'}</Badge></td><td><Btn disabled={busy||r.snapshot_id===status?.snapshot?.snapshot_id||!status?.sync?.paused||status?.sync?.running} onClick={()=>rollback(r)}>回退</Btn></td></tr>)}</tbody></table>{!rows.length&&<Empty/>}</div></Panel><Panel title="重建与历史保留"><div className="p-5 text-sm leading-7 text-muted">快照版本回收与业务日志保留是两件不同的事：GC 不删除当前有效日志，不改 PostgreSQL。完整源重建请使用新数据卷和相同只读镜像源重新同步；不覆盖当前数据卷。</div></Panel></div>
 }
 const backupTabs=[['create','创建备份'],['restore','恢复数据'],['verify','归档校验'],['history','备份记录']] as const
@@ -662,4 +696,4 @@ function App(){
  {modal&&<Modal title={modal.title} onClose={closeModal} wide={modal.kind==='rank'?'rank':modal.wide||modal.kind==='detail'}>{modal.kind==='loading'?<Loading/>:modal.kind==='error'?<ErrorBanner message={modal.error}/>:modal.kind==='ips'?<DataTable rows={modal.rows} columns={['ip','error_count','success_count']} actionLabel="日志下钻" action={errorLogs}/>:modal.kind==='error-logs'?<LogTable rows={modal.rows} columns={['created_at','channel_id','username','model_name','status_code','ip','request_id','upstream_request_id']} labels={labels} onRow={row=>detail(row,{code:modal.code,ip:modal.ip})} onCopy={copyLogField} empty={<Empty/>}/>:modal.kind==='rank'?<><RankTable rows={modal.rows||[]} dimension={modal.dimension||"token-model"} offset={modal.offset||0} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex items-center justify-between gap-3 py-3 text-xs text-muted"><span>共 {pretty(modal.total)} 条</span><div className="flex gap-2"><Btn disabled={busy||!modal.offset} onClick={()=>rankLoad(modal.dimension,Math.max(0,modal.offset-pageSize),modal.scope,modal.title)}>上一页</Btn><Btn disabled={busy||Number(modal.offset||0)+pageSize>=Number(modal.total||0)} onClick={()=>rankLoad(modal.dimension,Number(modal.offset||0)+pageSize,modal.scope,modal.title)}>下一页</Btn></div></footer></>:<LogDetail row={modal.row||{}} category={modal.category} onCopy={copyLogField}/>}</Modal>}
  </div></CurrencyContext.Provider>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(<ConfirmProvider Btn={Btn} Icon={Icon}><App/></ConfirmProvider>)

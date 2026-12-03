@@ -88,6 +88,27 @@ type Plan struct {
 	emptyDirs []string
 	root string
 }
+// Authorization is an immutable server-side copy of the reviewed candidates.
+// Subsequent scans may remove only these exact file identities; newly expired
+// manifests remain roots for the duration of the authorized bulk operation.
+type Authorization struct {
+ root string
+ manifests, files map[string]fileMeta
+ dirs map[string]bool
+}
+func(p *Plan) Authorize()*Authorization{
+ a:=&Authorization{root:p.root,manifests:map[string]fileMeta{},files:map[string]fileMeta{},dirs:map[string]bool{}}
+ for k,v:=range p.manifests{a.manifests[k]=v}
+ for k,v:=range p.files{a.files[k]=v}
+ for _,d:=range p.emptyDirs{a.dirs[d]=true}
+ return a
+}
+func(a *Authorization) permits(candidates map[string]fileMeta,rel string,meta fileMeta)bool{
+ expected,ok:=candidates[rel]
+ return ok&&expected==meta
+}
+var ErrRootsChanged=errors.New("snapshot GC roots changed")
+
 type Result struct {
 	RemovedManifests int `json:"removed_manifests"`
 	RemovedParquet int `json:"removed_parquet"`
@@ -155,9 +176,18 @@ func sameFiles(a,b []File)bool{
 }
 func recent(m fileMeta,cutoff time.Time)bool{return m.Mtime>=cutoff.UnixNano()||m.Ctime>=cutoff.UnixNano()}
 func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,error){
+ return build(ctx,root,roots,now,nil)
+}
+// BuildAuthorized recomputes current reachability without expanding the approved
+// set. Unapproved or changed manifests are marked as additional roots.
+func BuildAuthorized(ctx context.Context,root string,roots Roots,now time.Time,a *Authorization)(*Plan,error){
+ if a==nil||a.root!=root{return nil,errors.New("snapshot GC authorization missing or root changed")}
+ return build(ctx,root,roots,now,a)
+}
+func build(ctx context.Context, root string, roots Roots, now time.Time,a *Authorization)(*Plan,error){
 	if e:=safeRoot(root);e!=nil{return nil,e}
 	cur,e:=readCurrent(root);if e!=nil{return nil,e}
-	if cur!=roots.Current{return nil,errors.New("CURRENT changed")}
+	if cur!=roots.Current{return nil,ErrRootsChanged}
 	if seq,ok:=Sequence(cur);!ok||roots.Floor<=0||roots.Floor>seq{return nil,errors.New("invalid root snapshot or lease floor")}
 	if _,ok:=roots.Known[cur];!ok{return nil,errors.New("current in-memory manifest missing")}
 	cutoff:=now.Add(-Grace)
@@ -187,7 +217,7 @@ func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,e
 				id:=strings.TrimSuffix(d.Name(),".json");seq,ok:=Sequence(id)
 				if !ok||d.Name()!=id+".json"{return errors.New("unknown manifest entry")}
 				entries[id]=fm
-				if recent(fm,cutoff)||seq>=cutoff.UnixNano()||seq>=roots.Floor{keep[id]=true}
+				if recent(fm,cutoff)||seq>=cutoff.UnixNano()||seq>=roots.Floor||(a!=nil&&!a.permits(a.manifests,rel,fm)){keep[id]=true}
 			}
 			inventory[rel]=fm
 			return nil
@@ -232,14 +262,14 @@ func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,e
 		if e:=check(ctx);e!=nil{return nil,e}
 		if !recognized(rel)||recent(fm,cutoff){continue}
 		seq,_:=Sequence(strings.Split(rel,string(os.PathSeparator))[1])
-		if seq>=cutoff.UnixNano()||classes[rel]>0{continue}
+		if seq>=cutoff.UnixNano()||classes[rel]>0||(a!=nil&&!a.permits(a.files,rel,fm)){continue}
 		p.files[rel]=fm
 	}
 	// Empty directories are removed only with rmdir semantics; paths are
 	// never recursively removed. Recent/retained version directories stay.
 	for _,rel:=range dirs{
 		parts:=strings.Split(rel,string(os.PathSeparator))
-		if !recognizedDir(parts){continue};seq,ok:=Sequence(parts[1]);if ok&&seq<cutoff.UnixNano()&&!keep[parts[1]]{p.emptyDirs=append(p.emptyDirs,rel)}
+		if !recognizedDir(parts){continue};seq,ok:=Sequence(parts[1]);if ok&&seq<cutoff.UnixNano()&&!keep[parts[1]]&&(a==nil||a.dirs[rel]){p.emptyDirs=append(p.emptyDirs,rel)}
 	}
 	groups:=map[inode]usage{}
 	for rel,fm:=range inventory{
@@ -274,10 +304,10 @@ func syncDir(p string)error{f,e:=os.Open(p);if e!=nil{return e};defer f.Close();
 // A crash or partial run can leave garbage but cannot remove protected data.
 func(p *Plan) Sweep(ctx context.Context,roots Roots,limit int)(r Result,err error){
 	if limit<1{return r,errors.New("invalid GC batch")}
-	if roots.Current!=p.roots.Current||roots.Floor<p.roots.Floor{return r,errors.New("GC roots changed")}
-	for id,files:=range roots.Known{old,ok:=p.roots.Known[id];if !ok||!sameFiles(old,files){return r,errors.New("issued versions changed")}}
+	if roots.Current!=p.roots.Current||roots.Floor<p.roots.Floor{return r,ErrRootsChanged}
+	for id,files:=range roots.Known{old,ok:=p.roots.Known[id];if !ok||!sameFiles(old,files){return r,ErrRootsChanged}}
 	if e:=safeRoot(p.root);e!=nil{return r,e}
-	cur,e:=readCurrent(p.root);if e!=nil||cur!=roots.Current{return r,errors.New("CURRENT changed before GC")}
+	cur,e:=readCurrent(p.root);if e!=nil{return r,e};if cur!=roots.Current{return r,ErrRootsChanged}
 	// Recheck candidate identity before unlink. Never compare nlink after
 	// another unlink of the same inode; precheck the bounded batch first.
 	validate:=func(rel string,want fileMeta)error{
