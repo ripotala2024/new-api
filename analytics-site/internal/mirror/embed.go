@@ -188,5 +188,5 @@ func(s *Server) exchangeEmbed(w http.ResponseWriter,r *http.Request){
  // The short-lived read-only token lives in iframe JS memory, never in
  // cookies, storage, query parameters or the ops-site session.
  s.embedLastAccepted.Store(now.Unix())
- writeJSON(w,200,map[string]string{"role":"embed-readonly","page":frame.Page,"session":value})
+ writeJSON(w,200,map[string]any{"role":"embed-readonly","page":frame.Page,"session":value,"expires_in_seconds":session.Expires-now.Unix()})
 }
