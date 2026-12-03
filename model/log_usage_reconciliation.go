@@ -140,7 +140,7 @@ func applyReconciliationCacheDelta(receipt *UsageReconciliation, reservation rec
 			common.SysLog(common.LogText("failed to sync reconciled user quota: %s", err.Error()))
 		}
 	}
-	if token != nil && !token.UnlimitedQuota && !reservation.tokenDelta {
+	if token != nil && !reservation.tokenDelta {
 		if _, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, delta); err != nil {
 			common.SysLog(common.LogText("failed to sync reconciled token quota: %s", err.Error()))
 		}
