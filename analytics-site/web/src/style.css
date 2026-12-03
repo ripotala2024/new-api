@@ -23,3 +23,9 @@ tr:hover td { background: #fafcfe; }
 .num { font-variant-numeric: tabular-nums; }
 .kpi { min-height: 108px; }
 .scrollbar { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+
+/* Application-owned confirmation; native dialog supplies the top layer and inert background. */
+.analytics-confirm-dialog { margin:auto; padding:0; border:1px solid var(--color-line); border-radius:12px; width:min(100% - 32px,460px); max-width:460px; max-height:calc(100dvh - 32px); overflow:hidden; }
+.analytics-confirm-dialog[open] { display:flex; flex-direction:column; }
+.analytics-confirm-dialog::backdrop { background:rgb(15 23 42 / 0.5); }
+@media(max-width:480px){.analytics-confirm-dialog{width:calc(100% - 24px);max-height:calc(100dvh - 24px)}}
