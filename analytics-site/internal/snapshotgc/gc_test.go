@@ -136,3 +136,56 @@ func Test5300VersionInventory(t *testing.T){
 	out,e:=p.Sweep(ctx,r,512);if e!=nil{t.Fatal(e)}
 	if out.RemovedManifests!=512||out.RemovedParquet!=0||!out.More{t.Fatalf("%+v",out)}
 }
+
+func TestBulkAuthorizationRebuildsAfterPublicationWithoutExpanding(t *testing.T){
+ f:=newFixture(t,15);r:=f.roots(15,8);ctx:=context.Background()
+ preview:=f.build(r);a:=preview.Authorize()
+ first,e:=preview.Sweep(ctx,r,3);if e!=nil||first.RemovedManifests!=3||!first.More{t.Fatalf("first: %+v %v",first,e)}
+ late:=f.file(0,"common","late.parquet","")
+ // New CURRENT may reference a previously authorized orphan. The oldest
+ // now-eligible manifest (8) was not approved and must also survive.
+ f.publish(16,[]File{f.shared,f.orphan})
+ f.write("CURRENT",[]byte(f.id(16)+"\n"))
+ delete(f.known,f.id(8));f.known[f.id(16)]=[]File{f.shared,f.orphan}
+ r=f.roots(16,9)
+ removed:=first.RemovedManifests
+ for i:=0;i<10;i++{
+  p,e:=BuildAuthorized(ctx,f.root,r,f.now,a);if e!=nil{t.Fatal(e)}
+  if _,ok:=p.manifests["manifests/"+f.id(8)+".json"];ok{t.Fatal("unapproved manifest selected")}
+  if _,ok:=p.files[late.Path];ok{t.Fatal("unapproved file selected")}
+  if _,ok:=p.files[f.orphan.Path];ok{t.Fatal("new CURRENT reference selected")}
+  v,e:=p.Sweep(ctx,r,3);if e!=nil{t.Fatal(e)}
+  removed+=v.RemovedManifests
+  if !v.More{break}
+ }
+ if removed!=preview.Stats.ExpiredManifests||!f.exists(f.shared.Path)||!f.exists(f.orphan.Path)||!f.exists(late.Path)||!f.exists("manifests/"+f.id(8)+".json"){t.Fatalf("removed=%d preview=%+v",removed,preview.Stats)}
+}
+func TestBulkAuthorizationKeepsChangedIdentityAndManifestReferences(t *testing.T){
+ f:=newFixture(t,10);r:=f.roots(10,3);a:=f.build(r).Authorize()
+ f.publish(1,[]File{f.shared,f.orphan})
+ f.write(f.obsolete.Path,[]byte("changed"))
+ p,e:=BuildAuthorized(context.Background(),f.root,r,f.now,a);if e!=nil{t.Fatal(e)}
+ if _,ok:=p.manifests["manifests/"+f.id(1)+".json"];ok{t.Fatal("changed manifest selected")}
+ for _,rel:=range []string{f.orphan.Path,f.obsolete.Path}{if _,ok:=p.files[rel];ok{t.Fatalf("protected or changed file selected: %s",rel)}}
+ if _,e=p.Sweep(context.Background(),r,512);e!=nil{t.Fatal(e)}
+ if !f.exists(f.orphan.Path)||!f.exists(f.obsolete.Path)||!f.exists("manifests/"+f.id(1)+".json"){t.Fatal("changed or protected entry removed")}
+}
+func TestBulkAuthorizationDoesNotBypassNewLease(t *testing.T){
+ f:=newFixture(t,10);a:=f.build(f.roots(10,3)).Authorize();r:=f.roots(10,1)
+ p,e:=BuildAuthorized(context.Background(),f.root,r,f.now,a);if e!=nil{t.Fatal(e)}
+ if p.Stats.ExpiredManifests!=0{t.Fatalf("leased manifest selected: %+v",p.Stats)}
+ if _,ok:=p.files[f.obsolete.Path];ok{t.Fatal("leased reference selected")}
+}
+func TestBulkAuthorization5300Versions(t *testing.T){
+ f:=newFixture(t,5300);r:=f.roots(5300,5293);ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ preview:=f.build(r);a:=preview.Authorize()
+ manifests,parquet,batches:=0,0,0
+ for i:=0;i<100;i++{
+  p,e:=BuildAuthorized(ctx,f.root,r,f.now,a);if e!=nil{t.Fatal(e)}
+  v,e:=p.Sweep(ctx,r,512);if e!=nil{t.Fatal(e)}
+  if v.RemovedManifests+v.RemovedParquet+v.RemovedDirs>512{t.Fatal("batch bound exceeded")}
+  manifests+=v.RemovedManifests;parquet+=v.RemovedParquet;batches++
+  if !v.More{break}
+ }
+ if manifests!=preview.Stats.ExpiredManifests||parquet!=preview.Stats.UnreferencedParquet||batches<2||!f.exists(f.shared.Path){t.Fatalf("removed manifests=%d parquet=%d batches=%d preview=%+v",manifests,parquet,batches,preview.Stats)}
+}
