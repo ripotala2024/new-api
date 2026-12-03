@@ -23,8 +23,8 @@ import (
 const (
 	Keep = 8
 	Grace = 30 * time.Minute
-	maxEntries = 250000
-	maxManifestBytes = 32 << 20
+	maxEntries = 150000
+	maxManifestBytes = 16 << 20
 )
 
 var idPattern = regexp.MustCompile("^mirror-[0-9]{19}$")
@@ -103,7 +103,7 @@ type usage struct {
 func check(ctx context.Context) error { return ctx.Err() }
 func readCurrent(root string) (string,error) {
 	path := filepath.Join(root,"CURRENT")
-	if _,e:=regular(path);e!=nil{return "",e}
+	st,e:=regular(path);if e!=nil{return "",e};if st.Size()>128{return "",errors.New("oversized CURRENT")}
 	b,e:=os.ReadFile(path);if e!=nil{return "",e}
 	id:=strings.TrimSpace(string(b));if _,ok:=Sequence(id);!ok{return "",errors.New("invalid CURRENT")}
 	return id,nil
@@ -125,10 +125,14 @@ func safeRef(rel string) bool {
 func recognized(rel string) bool {
 	if !safeRef(rel){return false}
 	p:=strings.Split(rel,string(os.PathSeparator))
-	if len(p)!=5||!dayPattern.MatchString(p[3]){return false}
+	return len(p)==5&&recognizedDir(p[:4])
+}
+func recognizedDir(p []string)bool{
+	if len(p)<2||len(p)>4||p[0]!="immutable"{return false}
 	if _,ok:=Sequence(p[1]);!ok{return false}
-	switch p[2]{case "common","login","drawing","task","rank-state","overview-state":return true}
-	return false
+	if len(p)==2{return true}
+	switch p[2]{case "common","login","drawing","task","rank-state","overview-state":default:return false}
+	return len(p)==3||dayPattern.MatchString(p[3])
 }
 func load(root,id string) (manifest,error) {
 	var m manifest
@@ -154,7 +158,7 @@ func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,e
 	if e:=safeRoot(root);e!=nil{return nil,e}
 	cur,e:=readCurrent(root);if e!=nil{return nil,e}
 	if cur!=roots.Current{return nil,errors.New("CURRENT changed")}
-	if _,ok:=Sequence(cur);!ok{return nil,errors.New("invalid root snapshot")}
+	if seq,ok:=Sequence(cur);!ok||roots.Floor<=0||roots.Floor>seq{return nil,errors.New("invalid root snapshot or lease floor")}
 	if _,ok:=roots.Known[cur];!ok{return nil,errors.New("current in-memory manifest missing")}
 	cutoff:=now.Add(-Grace)
 	p:=&Plan{Stats:Stats{Current:cur},roots:roots,manifests:map[string]fileMeta{},files:map[string]fileMeta{},root:root}
@@ -183,7 +187,7 @@ func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,e
 				id:=strings.TrimSuffix(d.Name(),".json");seq,ok:=Sequence(id)
 				if !ok||d.Name()!=id+".json"{return errors.New("unknown manifest entry")}
 				entries[id]=fm
-				if recent(fm,cutoff)||seq>=cutoff.UnixNano()||(roots.Floor>=0&&roots.Floor!=0&&seq>=roots.Floor){keep[id]=true}
+				if recent(fm,cutoff)||seq>=cutoff.UnixNano()||seq>=roots.Floor{keep[id]=true}
 			}
 			inventory[rel]=fm
 			return nil
@@ -235,7 +239,7 @@ func Build(ctx context.Context, root string, roots Roots, now time.Time)(*Plan,e
 	// never recursively removed. Recent/retained version directories stay.
 	for _,rel:=range dirs{
 		parts:=strings.Split(rel,string(os.PathSeparator))
-		if len(parts)<2{continue};seq,ok:=Sequence(parts[1]);if ok&&seq<cutoff.UnixNano()&&!keep[parts[1]]{p.emptyDirs=append(p.emptyDirs,rel)}
+		if !recognizedDir(parts){continue};seq,ok:=Sequence(parts[1]);if ok&&seq<cutoff.UnixNano()&&!keep[parts[1]]{p.emptyDirs=append(p.emptyDirs,rel)}
 	}
 	groups:=map[inode]usage{}
 	for rel,fm:=range inventory{
@@ -277,7 +281,7 @@ func(p *Plan) Sweep(ctx context.Context,roots Roots,limit int)(r Result,err erro
 	// Recheck candidate identity before unlink. Never compare nlink after
 	// another unlink of the same inode; precheck the bounded batch first.
 	validate:=func(rel string,want fileMeta)error{
-		st,e:=regular(filepath.Join(p.root,rel));if e!=nil{return e};got,e:=metadata(st);if e!=nil{return e};if got!=want{return errors.New("GC candidate changed")};return nil
+		full:=filepath.Join(p.root,rel);real,e:=filepath.EvalSymlinks(full);if e!=nil||real!=full{return errors.New("GC candidate path changed")};st,e:=regular(full);if e!=nil{return e};got,e:=metadata(st);if e!=nil{return e};if got!=want{return errors.New("GC candidate changed")};return nil
 	}
 	ms:=keys(p.manifests)
 	if len(ms)>limit{ms=ms[:limit]}
@@ -305,12 +309,13 @@ func(p *Plan) Sweep(ctx context.Context,roots Roots,limit int)(r Result,err erro
 	for _,rel:=range p.emptyDirs{
 		if left<=0||ctx.Err()!=nil{break}
 		path:=filepath.Join(p.root,rel)
+		real,e:=filepath.EvalSymlinks(path);if e!=nil||real!=path{continue}
 		// os.Remove on a directory must not be allowed to unlink a symlink.
 		st,e:=os.Lstat(path);if e!=nil||!st.IsDir(){continue}
 		if e=os.Remove(path);e==nil{left--;r.RemovedDirs++;if e=syncDir(filepath.Dir(path));e!=nil{return r,e}}
 	}
-	r.More=r.RemovedParquet<len(p.files)||left==0
-	return r,nil
+	r.More=r.RemovedParquet<len(p.files)||left==0||ctx.Err()!=nil
+	return r,ctx.Err()
 }
 func regular(path string)(os.FileInfo,error){
 	st,e:=os.Lstat(path);if e!=nil{return nil,e}
