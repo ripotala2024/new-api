@@ -20,6 +20,7 @@ type CCHMirror struct {
 	BatchSize int
 	Interval time.Duration
 	runMu sync.Mutex
+	stateMu sync.RWMutex
 	mu sync.RWMutex
 	state CCHMirrorState
 	status CCHMirrorStatus
@@ -79,13 +80,13 @@ func NewCCHMirror(root string, source CCHSource, batchSize int, interval time.Du
 }
 
 func (m *CCHMirror) Status() CCHMirrorStatus {
-	m.runMu.Lock()
-	defer m.runMu.Unlock()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := m.status
+	m.stateMu.RLock()
 	out.RequestCursor = m.state.RequestCursor
 	out.UsageCursor = m.state.UsageCursor
+	m.stateMu.RUnlock()
 	out.ObservedAt = time.Now().Unix()
 	out.Root = m.Root
 	return out
@@ -127,56 +128,74 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 	if cutoff <= 0 { return nil }
 	var requestRows, attemptRows, usageRows int64
 	for {
+		m.stateMu.RLock()
 		cursor := m.state.RequestCursor
+		m.stateMu.RUnlock()
 		page, err := m.Source.PullRequests(ctx, cursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
 			file, err := m.writeRequests(ctx, page.Rows)
 			if err != nil { return m.finishError(err) }
+			m.stateMu.Lock()
 			m.state.RequestFiles = append(m.state.RequestFiles, file)
+			m.stateMu.Unlock()
 			requestRows += int64(len(page.Rows))
 		}
 		if len(page.Attempts) > 0 {
 			file, err := m.writeAttempts(ctx, page.Attempts)
 			if err != nil { return m.finishError(err) }
+			m.stateMu.Lock()
 			m.state.AttemptFiles = append(m.state.AttemptFiles, file)
+			m.stateMu.Unlock()
 			attemptRows += int64(len(page.Attempts))
 		}
 		if !page.Exhausted && page.Next == cursor {
 			return m.finishError(errors.New("CCH request cursor did not advance"))
 		}
+		m.stateMu.Lock()
 		m.state.RequestCursor = page.Next
+		m.stateMu.Unlock()
 		if err := m.saveState(); err != nil { return m.finishError(err) }
 		if page.Exhausted { break }
 	}
 	for {
+		m.stateMu.RLock()
 		cursor := m.state.UsageCursor
+		m.stateMu.RUnlock()
 		page, err := m.Source.PullUsage(ctx, cursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
 			file, err := m.writeUsage(ctx, page.Rows)
 			if err != nil { return m.finishError(err) }
+			m.stateMu.Lock()
 			m.state.UsageFiles = append(m.state.UsageFiles, file)
+			m.stateMu.Unlock()
 			usageRows += int64(len(page.Rows))
 		}
 		if !page.Exhausted && page.Next == cursor {
 			return m.finishError(errors.New("CCH usage cursor did not advance"))
 		}
+		m.stateMu.Lock()
 		m.state.UsageCursor = page.Next
+		m.stateMu.Unlock()
 		if err := m.saveState(); err != nil { return m.finishError(err) }
 		if page.Exhausted { break }
 	}
+	m.stateMu.Lock()
 	m.state.RequestRows += requestRows
 	m.state.AttemptRows += attemptRows
 	m.state.UsageRows += usageRows
 	m.state.UpdatedAt = time.Now().Unix()
+	requestTotal, attemptTotal, usageTotal := m.state.RequestRows, m.state.AttemptRows, m.state.UsageRows
+	requestCursor, usageCursor := m.state.RequestCursor, m.state.UsageCursor
+	m.stateMu.Unlock()
 	if err := m.saveState(); err != nil { return m.finishError(err) }
 	m.mu.Lock()
-	m.status.RequestRows = m.state.RequestRows
-	m.status.AttemptRows = m.state.AttemptRows
-	m.status.UsageRows = m.state.UsageRows
-	m.status.RequestCursor = m.state.RequestCursor
-	m.status.UsageCursor = m.state.UsageCursor
+	m.status.RequestRows = requestTotal
+	m.status.AttemptRows = attemptTotal
+	m.status.UsageRows = usageTotal
+	m.status.RequestCursor = requestCursor
+	m.status.UsageCursor = usageCursor
 	m.status.DataAsOf = cutoff
 	m.mu.Unlock()
 	return nil
@@ -190,8 +209,11 @@ func (m *CCHMirror) finishError(err error) error {
 }
 
 func (m *CCHMirror) saveState() error {
-	m.state.Version = cchMirrorStateVersion
-	data, err := json.MarshalIndent(m.state, "", "  ")
+	m.stateMu.RLock()
+	state := m.state
+	m.stateMu.RUnlock()
+	state.Version = cchMirrorStateVersion
+	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }
 	tmp := filepath.Join(m.Root, ".state.tmp")
 	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil { return err }
