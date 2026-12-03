@@ -7,20 +7,20 @@ type CCHRequestFact struct {
 	SourceSite            string \`json:"source_site_id"\`
 	CCHRequestID          string \`json:"cch_request_id"\`
 	SourceRequestID       string \`json:"source_request_id,omitempty"\`
-	ProviderRequestID     string \`json:"provider_request_id,omitempty"\`
+	UpstreamRequestID     string \`json:"upstream_request_id,omitempty"\`
 	CreatedAt             int64  \`json:"created_at"\`
 	UpdatedAt             int64  \`json:"updated_at,omitempty"\`
 	FinalStatusCode       *int   \`json:"final_status_code,omitempty"\`
 	ErrorMessage          string \`json:"error_message,omitempty"\`
 	Fake200Detected       bool   \`json:"fake200_detected"\`
-	Fake200Code           string \`json:"fake200_code,omitempty"\`
-	Fake200StatusInferred bool   \`json:"fake200_status_inferred"\`
-	Fake200Evidence       string \`json:"fake200_evidence,omitempty"\`
-	EffectiveStatusCode   *int   \`json:"effective_status_code,omitempty"\`
-	FallbackSucceeded     bool   \`json:"fallback_succeeded"\`
-	TerminalFailure       bool   \`json:"terminal_failure"\`
-	CostUSD               float64 \`json:"cost_usd"\`
-	ProviderChainJSON     string \`json:"provider_chain_json,omitempty"\`
+	Fake200Code            string \`json:"fake200_code,omitempty"\`
+	Fake200StatusInferred  bool   \`json:"fake200_status_inferred"\`
+	Fake200Evidence        string \`json:"fake200_evidence,omitempty"\`
+	EffectiveStatusCode    *int   \`json:"effective_status_code,omitempty"\`
+	FallbackSucceeded      bool   \`json:"fallback_succeeded"\`
+	TerminalFailure        bool   \`json:"terminal_failure"\`
+	CostUSD                float64 \`json:"cost_usd"\`
+	ProviderChainJSON      string \`json:"provider_chain_json,omitempty"\`
 }
 
 // CCHProviderAttemptFact is one provider_chain attempt. It must never be
@@ -29,7 +29,7 @@ type CCHProviderAttemptFact struct {
 	SourceSite         string \`json:"source_site_id"\`
 	CCHRequestID       string \`json:"cch_request_id"\`
 	AttemptIndex       int    \`json:"attempt_index"\`
-	ProviderRequestID  string \`json:"provider_request_id,omitempty"\`
+	UpstreamRequestID  string \`json:"upstream_request_id,omitempty"\`
 	StatusCode         *int   \`json:"status_code,omitempty"\`
 	StatusCodeInferred bool   \`json:"status_code_inferred"\`
 	Fake200Detected    bool   \`json:"fake200_detected"\`
@@ -57,9 +57,6 @@ type CCHUsageFact struct {
 	CreatedAt           int64  \`json:"created_at"\`
 }
 
-// CCHMirrorCursor is persisted per source table. Request rows may be
-// corrected after insertion, so the request cursor is based on updated_at
-// when available. usage_ledger is append-oriented and may use created_at/id.
 type CCHMirrorCursor struct {
 	Stamp int64 \`json:"stamp"\`
 	ID    int64 \`json:"id"\`
