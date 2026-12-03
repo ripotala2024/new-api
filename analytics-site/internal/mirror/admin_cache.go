@@ -26,7 +26,7 @@ func adminCacheQuery(m Manifest,q Query,shape string)Query{
  case shape==overviewHistoryShape||shape==overviewPrefixShape: k="common";derived="overview-state";q=commonFilters(q,true)
  case shape==recentRateShape: k="common";q=recentRateQuery(m,q)
  case strings.HasPrefix(shape,"rankings:")||strings.HasPrefix(shape,"ranking:"):k="common";derived="rank-state";q=commonFilters(q,false)
- case shape=="log-count"||shape=="log-count-day-v1":
+ case shape=="log-count"||shape==logDayCountShape||shape==logSummaryShape||shape==logDaySummaryShape:
  default:return q
  }
  files:=[]snapshot.File{}
@@ -186,5 +186,30 @@ func(s *Server) countLogsCachedDays(ctx context.Context,m Manifest,q Query)(int6
    if e=s.cache.client.Set(work,s.cache.key(cacheQuery,logDayCountShape),raw,s.cache.resultTTL(cacheQuery,logDayCountShape)).Err();e!=nil{s.cache.failures.Add(1)}
   }
   return n,nil
+ })
+}
+
+const logSummaryShape="log-count-summary-v1"
+const logDaySummaryShape="log-summary-day-v1"
+
+// Use a distinct cache schema from legacy count-only entries. Only complete
+// natural-day results are reused; boundary days and corrections are exact.
+func(s *Server) summarizeLogsCachedDays(ctx context.Context,m Manifest,q Query)(logQuerySummary,error){
+ return s.store.summarizeLogsWithDays(ctx,m,q,true,func(work context.Context,daily Query,compute func(context.Context)(logQuerySummary,error))(logQuerySummary,error){
+  cacheQuery:=adminCacheQuery(m,daily,logDaySummaryShape)
+  full:=daily.End-daily.Start==86400&&day(daily.Start)==day(daily.End-1)
+  if full{
+   if raw,ok,_:=s.cache.getCached(work,cacheQuery,logDaySummaryShape);ok{
+    var v struct{Total *int64 `json:"total"`;ConsumeQuota *int64 `json:"consume_quota,string"`}
+    if json.Unmarshal(raw,&v)==nil&&v.Total!=nil&&*v.Total>=0&&v.ConsumeQuota!=nil{return logQuerySummary{Total:*v.Total,ConsumeQuota:*v.ConsumeQuota},nil}
+   }
+  }
+  v,e:=compute(work);if e!=nil{return logQuerySummary{},e}
+  if e=work.Err();e!=nil{return logQuerySummary{},e}
+  if full{
+   raw,_:=json.Marshal(v)
+   if e=s.cache.client.Set(work,s.cache.key(cacheQuery,logDaySummaryShape),raw,s.cache.resultTTL(cacheQuery,logDaySummaryShape)).Err();e!=nil{s.cache.failures.Add(1)}
+  }
+  return v,nil
  })
 }
