@@ -68,6 +68,7 @@ func GetUsageReconciliation(requestId string) (*UsageReconciliation, error) {
 
 type reconciliationCacheReservation struct {
 	userDelta  bool
+	userLive   bool
 	tokenDelta bool
 	delta      int64
 }
@@ -78,7 +79,21 @@ type reconciliationCacheReservation struct {
 // durable source and the reservation is compensated on any failure.
 func reserveReconciliationCache(delta int, billingSource string, userID int, token *Token) (reconciliationCacheReservation, error) {
 	reservation := reconciliationCacheReservation{delta: int64(delta)}
-	if delta <= 0 || !common.RedisEnabled {
+	if delta == 0 || !common.RedisEnabled {
+		return reservation, nil
+	}
+	if delta < 0 {
+		// A refund increases the wallet. When an existing live cache entry is
+		// available, use it to decide the MaxWalletQuota bound; a cold cache
+		// falls back to the durable DB predicate below.
+		if billingSource == "" || billingSource == "wallet" {
+			if cached, err := cacheGetUserBase(userID); err == nil {
+				if int64(cached.Quota)-int64(delta) > int64(common.MaxWalletQuota) {
+					return reservation, fmt.Errorf("%w: refund would exceed the live wallet quota limit", ErrUsageReconciliationConflict)
+				}
+				reservation.userLive = true
+			}
+		}
 		return reservation, nil
 	}
 	if common.RDB == nil {
@@ -216,7 +231,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
 		}
-		if receipt.Delta > 0 {
+		if receipt.Delta != 0 {
 			var reserveErr error
 			reservation, reserveErr = reserveReconciliationCache(receipt.Delta, other.BillingSource, original.UserId, &token)
 			if reserveErr != nil {
@@ -241,7 +256,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 				updates["quota"] = gorm.Expr("quota - ?", delta)
 				if delta > 0 && !reservation.userDelta {
 					userQuery = userQuery.Where("quota >= ?", delta)
-				} else {
+				} else if delta < 0 && !reservation.userLive {
 					userQuery = userQuery.Where("quota <= ?", common.MaxWalletQuota+delta)
 				}
 			case "subscription":
