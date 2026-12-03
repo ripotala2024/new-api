@@ -1356,6 +1356,103 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
+        {/* Usage backfill and settlement audit (admin only) */}
+        {props.isAdmin && adminInfo?.usage_backfill && (
+          <DetailSection
+            icon={<AlertTriangle className='size-3.5' aria-hidden='true' />}
+            iconTone='info'
+            label={t('Usage Backfill and Settlement')}
+            variant={
+              adminInfo.usage_backfill.status === 'failed'
+                ? 'danger'
+                : undefined
+            }
+          >
+            {adminInfo.usage_backfill.status && (
+              <DetailRow
+                label={t('Status')}
+                value={
+                  <StatusBadge
+                    label={adminInfo.usage_backfill.status}
+                    variant={
+                      adminInfo.usage_backfill.status === 'failed'
+                        ? 'red'
+                        : adminInfo.usage_backfill.status === 'warning'
+                          ? 'orange'
+                          : 'neutral'
+                    }
+                    size='sm'
+                    copyable={false}
+                  />
+                }
+              />
+            )}
+            {adminInfo.billing_settlement_status && (
+              <DetailRow
+                label={t('Billing Settlement')}
+                value={adminInfo.billing_settlement_status}
+                mono
+              />
+            )}
+            {adminInfo.usage_backfill.reason && (
+              <DetailRow
+                label={t('Reason')}
+                value={adminInfo.usage_backfill.reason}
+              />
+            )}
+            {adminInfo.usage_backfill.source && (
+              <DetailRow
+                label={t('Source')}
+                value={adminInfo.usage_backfill.source}
+                mono
+              />
+            )}
+            {adminInfo.usage_backfill.attempts != null && (
+              <DetailRow
+                label={t('Attempts')}
+                value={String(adminInfo.usage_backfill.attempts)}
+                mono
+              />
+            )}
+            {adminInfo.usage_backfill.elapsed_ms != null && (
+              <DetailRow
+                label={t('Elapsed')}
+                value={`${adminInfo.usage_backfill.elapsed_ms} ms`}
+                mono
+              />
+            )}
+            {adminInfo.usage_backfill.checked_at != null && (
+              <DetailRow
+                label={t('Checked At')}
+                value={String(adminInfo.usage_backfill.checked_at)}
+                mono
+              />
+            )}
+            {adminInfo.usage_backfill.upstream_stream_status && (
+              <DetailRow
+                label={t('Upstream Stream')}
+                value={
+                  adminInfo.usage_backfill.upstream_stream_abnormal
+                    ? `${adminInfo.usage_backfill.upstream_stream_status} (${t('abnormal')})`
+                    : adminInfo.usage_backfill.upstream_stream_status
+                }
+              />
+            )}
+            {adminInfo.usage_backfill.upstream_stream_end_reason && (
+              <DetailRow
+                label={t('Upstream End Reason')}
+                value={adminInfo.usage_backfill.upstream_stream_end_reason}
+              />
+            )}
+            {adminInfo.usage_backfill.usage_recovered_from_upstream && (
+              <DetailRow
+                label={t('Recovered from Upstream')}
+                value={t('Yes')}
+              />
+            )}
+          </DetailSection>
+        )}
+
         {/* Stream status details */}
         {other?.stream_status && other.stream_status.status !== 'ok' && (
           <DetailSection label={t('Stream Status')}>
