@@ -303,7 +303,8 @@ func(r *queryJobRequest) validate()error{
  return nil
 }
 func(r queryJobRequest) shape()string{
- if r.Operation=="statistics"||r.Operation=="log-count"{return r.Operation}
+ if r.Operation=="log-count"{return logSummaryShape}
+ if r.Operation=="statistics"{return r.Operation}
  return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+r.scope().cacheSuffix(r.Dimension)
 }
 func cacheableQueryOperation(op string)bool{return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"}
@@ -319,7 +320,9 @@ func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequ
   reportQueryPhase(work,"engine",0,0)
   switch r.Operation{
   case "statistics":return s.statisticsHistoryCached(work,m,q)
-  case "log-count":n,e:=s.countLogsCachedDays(work,m,q);return map[string]int64{"total":n},e
+  case "log-count":
+   if q.Category=="common"{return s.summarizeLogsCachedDays(work,m,q)}
+   n,e:=s.countLogsCachedDays(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
   default:return s.store.RankingPageScoped(work,m,q,r.Dimension,r.Limit,r.Offset,r.scope())
   }
