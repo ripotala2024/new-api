@@ -1,3 +1,4 @@
+import {useEmbedLifecycle,embedActiveNow,managedEmbed,announceEmbedReady,announceEmbedFailure} from './embedLifecycle'
 import {ConfirmProvider,useConfirm,lockDialogScroll} from './ConfirmDialog'
 import React, {useEffect,useRef,useState,useContext} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -64,8 +65,11 @@ function embedHeaders():Record<string,string>{
  return embedded?{'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':embedParams.get('frame')||'','X-Analytics-Embed-Session':embedSessionToken}:{}
 }
 async function api(path:string,opts:RequestInit={}):Promise<any>{
+ // Keep admissions already in flight readable so a late waiter can be
+ // released. Hidden frames may exchange/validate or release, not start work.
+ if(managedEmbed&&!embedActiveNow()&&path!=='/embed/session'&&path!=='/me'&&!/^\/query-jobs\/[^/]+\/release$/.test(path))throw new DOMException('Aborted','AbortError')
  const res=await fetch(PREFIX+path,{...opts,credentials:embedded?'omit':'same-origin',headers:{'Content-Type':'application/json','X-Analytics-Action':'1',...opts.headers,...embedHeaders()}})
- if(!res.ok){let message='HTTP '+res.status;try{const v=await res.json();message=v.reason||v.error||message}catch{}throw new ApiError(res.status,message)}
+ if(!res.ok){if(res.status===401&&embedded&&embedSessionToken)announceEmbedFailure();let message='HTTP '+res.status;try{const v=await res.json();message=v.reason||v.error||message}catch{}throw new ApiError(res.status,message)}
  return res.json()
 }
 const post=(path:string,body:Obj)=>api(path,{method:'POST',body:JSON.stringify(body)})
@@ -440,6 +444,8 @@ type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:st
 const analysisPages=['overview','logs','rank']
 const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
 function App(){
+ const lifecycle=useEmbedLifecycle()
+ const frameActive=lifecycle.active
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[selectedPage,setPage]=useState(initialPage),[navOpen,setNavOpen]=useState(false)
  const customerAPIAvailable=!embedded&&status.customer_api_available===true
  const apiPageUnavailable=selectedPage==='customer-api'&&!customerAPIAvailable
@@ -461,7 +467,7 @@ function App(){
  const [logTotal,setLogTotal]=useState<number|null>(null),[counting,setCounting]=useState(false)
  function releaseCount(){const c=countWaiter.current;countWaiter.current=null;c?.abort();setCounting(false)}
  async function countLogs(q:Obj|null){
-  if(!q?.query_id||countWaiter.current)return
+  if(!frameActive||!embedActiveNow()||!q?.query_id||countWaiter.current)return
   const controller=new AbortController();countWaiter.current=controller;setCounting(true)
   try{
    const result=await waitForQueryJob(api,post,{query_id:q.query_id,operation:'log-count'},()=>{},()=>countWaiter.current===controller,controller.signal)
@@ -496,10 +502,11 @@ function App(){
   retainedTicket.current=0;seq.current++;releaseQuery();setQueryJob(null);setRetaining(false);setBusy(false)
  }
  function cancelQuery(){retainedTicket.current=0;seq.current++;releaseQuery();setQueryJob(null);setRetaining(false);setBusy(false);setToast('已取消本页查询')}
- function reportError(msg:string){setToast(msg,'error');if(msg===errorNames.LOGIN_REQUIRED){seq.current++;releaseQuery();releaseCount();setSession(false)}}
+ function reportError(msg:string){if(managedEmbed&&!embedActiveNow()&&msg!==errorNames.LOGIN_REQUIRED)return;setToast(msg,'error');if(msg===errorNames.LOGIN_REQUIRED){announceEmbedFailure();seq.current++;releaseQuery();releaseCount();setSession(false)}}
  useEffect(()=>{
   let disposed=false
   async function bootstrap(){
+   let embedTTL:unknown
    try{
     if(embedded){
      const fragment=new URLSearchParams(window.location.hash.slice(1))
@@ -509,10 +516,10 @@ function App(){
      const clean=new URL(window.location.href);clean.hash='';clean.searchParams.delete('skey');window.history.replaceState(null,'',clean.pathname+clean.search)
      const exchanged=await post('/embed/session',{skey,frame,page:initialPage})
      if(!exchanged.session||exchanged.role!=='embed-readonly')throw Error('嵌入会话交换失败')
-     embedSessionToken=exchanged.session
+     embedSessionToken=exchanged.session;embedTTL=exchanged.expires_in_seconds
     }
-    const who=await api('/me');if(embedded&&who.role!=='embed-readonly')throw Error('嵌入会话身份无效');if(!disposed)setSession(true)
-   }catch(e:any){if(!disposed){setError(e.message);setSession(false)}}
+    const who=await api('/me');if(embedded&&who.role!=='embed-readonly')throw Error('嵌入会话身份无效');if(!disposed){setSession(true);if(embedded)announceEmbedReady(embedTTL)}
+   }catch(e:any){if(!disposed){if(embedded)announceEmbedFailure();setError(e.message);setSession(false)}}
   }
   void bootstrap();return()=>{disposed=true}
  },[])
@@ -523,13 +530,13 @@ function App(){
    if(signal?.aborted||ticket<statusApplied.current)return null
    statusApplied.current=ticket;setStatus(v);return v
   }catch(e:any){
-   if(!signal?.aborted&&ticket>=statusApplied.current){if(e.status===401){seq.current++;releaseQuery();releaseCount();setSession(false)}else reportError(e.message)}
+   if(!signal?.aborted&&ticket>=statusApplied.current){if(e.status===401){announceEmbedFailure();seq.current++;releaseQuery();releaseCount();setSession(false)}else reportError(e.message)}
    return null
   }
  }
  const reload=()=>reloadStatus()
  useEffect(()=>{
-  if(!session)return
+  if(!session||!frameActive)return
   let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined
   const poll=async()=>{
    controller=new AbortController();const c=controller
@@ -537,9 +544,10 @@ function App(){
    try{await reloadStatus(c.signal)}finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,5000)}
   }
   void poll();return()=>{stopped=true;clearTimeout(timer);controller?.abort()}
- },[session,page])
+ },[session,page,frameActive])
  useEffect(()=>{if(toast){const timer=setTimeout(()=>setNotice(null),toast.tone==='success'?3500:6000);return()=>clearTimeout(timer)}},[toast])
  async function execute(target=page,cat=category,override?:Obj){
+  if(!embedActiveNow())return
   const targetCat=target==='logs'?cat:'common'
   const useFilters:Obj=override?.filters??filters
   const usePreset=override?.preset??preset,useStart=override?.start??start,useEnd=override?.end??end,useSize=override?.pageSize??pageSize,useDim=override?.dim??dim
@@ -577,7 +585,31 @@ function App(){
   }catch(e:any){if(ticket===seq.current){if(override?.automatic&&keep&&e?.status!==401){setRefreshFailed(true)}else reportError(e.message)}}
   finally{if(ticket===seq.current){retainedTicket.current=0;setRetaining(false);setBusy(false);setQueryJob(null)}}
  }
- useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;if(analysisPages.includes(page))void execute(page,category)}},[session,status?.snapshot?.snapshot_id,page])
+ useEffect(()=>{if(session&&frameActive&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;if(analysisPages.includes(page))void execute(page,category)}},[session,frameActive,status?.snapshot?.snapshot_id,page])
+ // Release only this document's waiters. Preserve completed results, drafts
+ // and pagination. Never refresh a sleeping frame.
+ const previousFrameActive=useRef(frameActive)
+ const previousFrameRefresh=useRef(lifecycle.refresh)
+ useEffect(()=>{
+  const was=previousFrameActive.current,refresh=lifecycle.refresh!==previousFrameRefresh.current
+  previousFrameActive.current=frameActive;previousFrameRefresh.current=lifecycle.refresh
+  if(!managedEmbed)return
+  if(!frameActive){
+   seq.current++;detailSeq.current++;releaseQuery();releaseCount()
+   retainedTicket.current=0;setBusy(false);setRetaining(false);setQueryJob(null);setModal(null)
+   if(!query||!data)initialized.current=false
+   return
+  }
+  if(!session)return
+  if(refresh&&analysisPages.includes(page)&&initialized.current&&query){void execute(page,category);return}
+  // Query handles expire after ten minutes independently of the session.
+  // Renew stale handles on return, but don't silently submit draft filters.
+  if(!was&&query&&data&&analysisPages.includes(page)&&Date.now()-queryIssuedAt.current>=9*60*1000){
+   if(appliedKey.current===queryDraftKey(page==='logs'?category:'common',preset,start,end,filters))void execute(page,category)
+   return
+  }
+  if(!was&&page==='logs'&&query&&data&&logTotal===null)void countLogs(query)
+ },[frameActive,lifecycle.refresh,session])
  function navigate(next:string){
   if(next==='customer-api'&&!customerAPIAvailable)return
   if(next===selectedPage){setNavOpen(false);return}
@@ -610,7 +642,7 @@ function App(){
  },[status])
  useEffect(()=>{
   const current=status?.snapshot?.snapshot_id,shown=query?.snapshot?.snapshot_id
-  if(!session||!analysisPages.includes(page)||busy||modal||counting||bulkImportActive(status)||!current||!shown||!data||current===shown)return
+  if(!session||!frameActive||!analysisPages.includes(page)||busy||modal||counting||bulkImportActive(status)||!current||!shown||!data||current===shown)return
   if(page==='logs'&&cursorStack.length!==1||page==='rank'&&rankOffset!==0)return
   const key=queryDraftKey(page==='logs'?category:'common',preset,start,end,filters)
   if(key!==appliedKey.current)return
@@ -622,7 +654,7 @@ function App(){
   if(!automaticRefreshDue(now,last,status.settings?.SyncIntervalSeconds,bulkCompletedAt.current))return
   autoAttempt.current[page]=now
   void execute(page,category,{automatic:true})
- },[session,page,status,busy,modal,counting,query?.query_id,data,category,preset,start,end,filters,cursorStack.length,rankOffset])
+ },[session,frameActive,page,status,busy,modal,counting,query?.query_id,data,category,preset,start,end,filters,cursorStack.length,rankOffset])
  function switchCat(cat:string){if(cat===category){void execute('logs',cat);return}setCategory(cat);setFilters({});void execute('logs',cat,{filters:{}})}
  function switchRank(d:string){
   const key=queryDraftKey('common',preset,start,end,filters)
@@ -652,7 +684,7 @@ function App(){
  async function errorLogs(row:Obj){const code=modal?.code;if(!query||!code)return;setModal({title:'错误日志 · '+row.ip,kind:'loading'});try{const r=await api('/queries/'+query.query_id+'/error-logs?code='+encodeURIComponent(code)+'&ip='+encodeURIComponent(row.ip));setModal({title:'错误日志 · '+row.ip,kind:'error-logs',rows:r.data,code,ip:row.ip})}catch(e:any){setModal({title:'错误日志',kind:'error',error:e.message})}}
  async function downloadFile(path:string,fallbackName:string){
   const r=await fetch(PREFIX+path,{credentials:embedded?'omit':'same-origin',headers:embedHeaders()})
-  if(!r.ok){let v:any;try{v=await r.json()}catch{};throw new ApiError(r.status,v?.reason||v?.error||('HTTP '+r.status))}
+  if(!r.ok){if(r.status===401&&embedded)announceEmbedFailure();let v:any;try{v=await r.json()}catch{};throw new ApiError(r.status,v?.reason||v?.error||('HTTP '+r.status))}
   const disposition=r.headers.get('Content-Disposition')||''
   const match=disposition.match(/filename\*?=(?:UTF-8''|"([^"]+)"|([^;\s]+))/i)
   const rawName=match?.[1]||match?.[2]
@@ -667,7 +699,7 @@ function App(){
   a.remove()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
  }
- async function download(ranking=false){if(!query)return;interruptRetained();const ticket=++seq.current;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:embedded?'omit':'same-origin',headers:embedHeaders()});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}}
+ async function download(ranking=false){if(!query)return;interruptRetained();const ticket=++seq.current;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:embedded?'omit':'same-origin',headers:embedHeaders()});if(!r.ok){if(r.status===401&&embedded)announceEmbedFailure();let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}}
  async function logout(){analysisViews.current={};autoAttempt.current={};retainedTicket.current=0;seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
  if(session===null)return <div className="min-h-screen flex items-center justify-center"><Loading/></div>
  if(!session)return embedded?<div className="p-6 text-sm text-red-700">嵌入会话无效或已过期，请从运管站重新打开。{error&&<p>{error}</p>}</div>:<Login onLogin={()=>{initialized.current=false;setSession(true)}}/>
@@ -683,7 +715,7 @@ function App(){
  {page==='logs'&&(!busy||retaining)&&<Panel title={catName[category]} extra={<div className="flex flex-wrap gap-2"><Btn onClick={()=>setShowColumns(!showColumns)}>列设置</Btn>{category==='common'&&<Btn icon="download" onClick={()=>download(false)} disabled={!query}>CSV 导出</Btn>}</div>}>{showColumns&&<div className="flex flex-wrap gap-3 border-b border-line bg-slate-50 p-4">{availableCols(category).map((k:string)=><label key={k} className="flex gap-1.5 text-xs"><input type="checkbox" checked={currentCols.includes(k)} onChange={e=>setSelectedCols(old=>({...old,[category]:e.target.checked?availableCols(category).filter((x:string)=>currentCols.includes(x)||x===k):currentCols.filter((x:string)=>x!==k)}))}/>{labels[k]||k}</label>)}</div>}<LogTable rows={data?.items||[]} columns={currentCols} labels={labels} onRow={detail} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-muted"><div className="flex flex-wrap items-center gap-2"><span>{logTotal!==null?'总计 '+pretty(logTotal):counting?'正在精确统计总数…':'总数未统计'} · 第 {cursorStack.length} 页</span>{logTotal===null&&query&&data&&<Btn onClick={()=>{interruptRetained();if(counting)releaseCount();else void countLogs(query)}}>{counting?'取消统计':'统计总数'}</Btn>}</div><div className="flex items-center gap-2"><select className="rounded-lg border border-line p-2" value={pageSize} onChange={e=>{const n=Number(e.target.value);setPageSize(n);logPage([''],n)}}>{[20,50,100,200].map(n=><option key={n}>{n}</option>)}</select><Btn disabled={cursorStack.length===1||!query} onClick={()=>logPage(cursorStack.slice(0,-1))}>上一页</Btn><Btn disabled={!data?.next_cursor||!query} onClick={()=>logPage([...cursorStack,data.next_cursor])}>下一页</Btn></div></footer></Panel>}
  {page==='rank'&&(!busy||retaining)&&<div className="space-y-4"><Panel title="五维分类排行" extra={<div className="flex items-center gap-2"><Badge>按消耗金额降序</Badge><Btn icon="download" onClick={()=>download(true)} disabled={!query}>排行导出</Btn></div>}><div className="flex flex-wrap gap-1.5 border-b border-line p-3">{['user','token','group','model','channel'].map(k=><button key={k} onClick={()=>switchRank(k)} className={'rounded-md px-4 py-2.5 font-medium '+(dim===k?'bg-accent text-white':'text-muted hover:bg-slate-100')}>{rankName[k]}排行</button>)}</div><RankTable rows={rankPage?.items||[]} dimension={dim} offset={rankOffset} onCopy={copyLogField} onDrilldown={['token','group','channel'].includes(dim)?(r:Obj)=>dim==='token'?rankLoad('token-model',0,{token_id:String(r.token_id)},'令牌 · '+r.token_name+' · 模型明细'):dim==='group'?rankLoad('group-model',0,{group_name:String(r.group_name??'')},'分组 · '+r.group_name+' · 模型明细'):rankLoad('channel-model',0,{channel_id:String(r.channel_id),channel_name:String(r.channel_name??'')},'渠道 · '+r.channel_name+' · 模型明细'):undefined} empty={<Empty/>}/><footer className="flex items-center justify-between p-4 text-xs text-muted"><span>共 {pretty(rankPage?.total)} 条 · 第 {Math.floor(rankOffset/pageSize)+1} 页</span><div className="flex gap-2"><Btn disabled={rankOffset===0} onClick={()=>rankLoad(dim,Math.max(0,rankOffset-pageSize))}>上一页</Btn><Btn disabled={rankOffset+pageSize>=Number(rankPage?.total||0)} onClick={()=>rankLoad(dim,rankOffset+pageSize)}>下一页</Btn></div></footer></Panel><p className="text-xs text-muted">同一快照和时间窗口，精确请求身份统计。完整自然日优先使用 Parquet 请求状态汇总，边界日读取窄事实；真实规模性能验收仍待完成。</p></div>}
  </div>}
- {page==='bills'&&<BillExportPanel status={status} api={api} post={post} embedded={embedded} downloadFile={downloadFile} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
+ {page==='bills'&&<BillExportPanel status={status} api={api} post={post} active={frameActive} refreshToken={lifecycle.refresh} embedded={embedded} downloadFile={downloadFile} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
  {page==='customer-api'&&<CustomerAPICenter api={api} Panel={Panel} Btn={Btn} Badge={Badge} toast={setToast}/>}
  {page==='sync'&&<Ops status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='resources'&&<ResourcesPage status={status}/>}

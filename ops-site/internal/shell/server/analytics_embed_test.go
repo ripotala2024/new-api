@@ -197,6 +197,11 @@ func TestAnalyticsEmbed_NonSuperAdminForbidden(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+ req = httptest.NewRequest(http.MethodGet, "/analytics/embed?page=overview&station=s1&describe=1", nil)
+ req.AddCookie(cookieFor(mgr, "reader"))
+ rec = httptest.NewRecorder()
+ srv.Handler().ServeHTTP(rec, req)
+ assert.Equal(t,http.StatusForbidden,rec.Code)
 }
 
 func TestAnalyticsEmbed_ParentOriginResolution(t *testing.T) {
@@ -247,4 +252,55 @@ func TestAnalyticsEmbed_ParentOriginResolution(t *testing.T) {
 		"https://localhost:3002",
 		"https://ops.example.com",
 	}, gotParents)
+}
+
+func TestAnalyticsEmbed_DescribeAndRevision(t *testing.T) {
+ st:=station.Station{ID:"s1",Name:"站一",BaseURL:"https://api.example.com",SK:"fixture-admin-secret-not-for-browser",UID:11,AnalyticsURL:"https://an.example.com"}
+ reg:=station.New([]station.Station{st},st.ID)
+ t.Setenv("OPS_SITE_BASE_URL","https://ops.example.com")
+ srv:=New(Options{Auth:auth.New([]byte("0123456789abcdef0123456789abcdef")),AdminUser:"ops",AdminPass:"pw",Deps:shell.Deps{Stations:reg}})
+ calls:=0
+ srv.analyticsClient=newMockAnalyticsClient(func(r *http.Request)(*http.Response,error){
+  calls++
+  return jsonResponse(http.StatusOK,`{"frame":"framebody01234567.framesig890","ticket":"ticketbody0123456.ticketsig890"}`),nil
+ })
+ get:=func(path string)*httptest.ResponseRecorder{
+  rec:=httptest.NewRecorder()
+  srv.Handler().ServeHTTP(rec,authedReq(t,srv,path))
+  return rec
+ }
+ path:="/analytics/embed?page=rank&station=s1"
+ describe:=func()map[string]string{
+  rec:=get(path+"&describe=1")
+  require.Equal(t,http.StatusOK,rec.Code)
+  require.Equal(t,"no-store",rec.Header().Get("Cache-Control"))
+  assert.NotContains(t,rec.Body.String(),st.SK)
+  assert.NotContains(t,rec.Body.String(),st.BaseURL)
+  var value map[string]string
+  require.NoError(t,json.Unmarshal(rec.Body.Bytes(),&value))
+  require.Len(t,value["revision"],64)
+  assert.Equal(t,"https://an.example.com",value["origin"])
+  assert.Equal(t,"s1",value["station_id"])
+  return value
+ }
+ first:=describe()
+ assert.Equal(t,first,describe())
+ assert.Equal(t,0,calls,"local reuse checks must not issue upstream tickets")
+ bridge:="1234567890abcdef1234567890abcdef"
+ rec:=get(path+"&bridge="+bridge+"&revision="+first["revision"])
+ require.Equal(t,http.StatusSeeOther,rec.Code)
+ dest,e:=url.Parse(rec.Header().Get("Location"));require.NoError(t,e)
+ assert.Equal(t,bridge,dest.Query().Get("bridge"))
+ assert.Empty(t,dest.Query().Get("revision"))
+ assert.Equal(t,1,calls)
+ rec=get(path+"&bridge=invalid&revision="+first["revision"])
+ assert.Equal(t,http.StatusBadRequest,rec.Code)
+ st.SK="rotated-fixture-secret"
+ reg.Reload([]station.Station{st},st.ID)
+ second:=describe()
+ assert.NotEqual(t,first["revision"],second["revision"])
+ assert.NotEqual(t,analyticsFrameRevision(st.AnalyticsURL,"https://ops.example.com","alice",st),analyticsFrameRevision(st.AnalyticsURL,"https://ops.example.com","bob",st))
+ rec=get(path+"&bridge="+bridge+"&revision="+first["revision"])
+ assert.Equal(t,http.StatusConflict,rec.Code)
+ assert.Equal(t,1,calls,"stale configuration cannot issue ticket")
 }

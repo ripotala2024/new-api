@@ -3,6 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -358,6 +362,25 @@ func explainAnalyticsTicketError(err error, page string) (title, code, msg, hint
 	return title, code, msg, hint
 }
 
+// This opaque, process-local fingerprint is a cache invalidation marker,
+// never an authorization token. Keying the digest avoids exposing a verifier
+// for the station credential. Restart/configuration changes invalidate it.
+var analyticsFrameRevisionKey = func() [32]byte {
+ var key [32]byte
+ if _,err:=rand.Read(key[:]);err!=nil{panic("analytics frame revision entropy unavailable")}
+ return key
+}()
+func analyticsFrameRevision(target,parent,user string,st station.Station) string {
+ raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL})
+ mac:=hmac.New(sha256.New,analyticsFrameRevisionKey[:])
+ _,_=mac.Write(raw)
+ return hex.EncodeToString(mac.Sum(nil))
+}
+func validAnalyticsBridge(raw string)bool{
+ b,e:=hex.DecodeString(raw)
+ return len(raw)==32&&e==nil&&len(b)==16
+}
+
 func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 	embedRequestHeaders(w)
 	if !allowedEmbedNavigation(r) {
@@ -387,6 +410,20 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+ // A local permission/configuration check on every activation; no upstream
+ // request, no PG validation or Redis nonce allocation on this path.
+ revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st)
+ if r.URL.Query().Get("describe")=="1"{
+  w.Header().Set("Content-Type","application/json")
+  _=json.NewEncoder(w).Encode(map[string]string{"origin":target.String(),"revision":revision,"station_id":st.ID})
+  return
+ }
+ bridge:=r.URL.Query().Get("bridge")
+ if bridge!=""{
+  if !validAnalyticsBridge(bridge){http.Error(w,"invalid analytics bridge",http.StatusBadRequest);return}
+  if r.URL.Query().Get("revision")!=revision{http.Error(w,"analytics configuration changed; retry",http.StatusConflict);return}
+ }
+
 	ticket, err := requestAnalyticsTicket(r.Context(), s.analyticsHTTPClient(), target.String(), parent, page, st)
 	if err != nil {
 		title, code, msg, hint := explainAnalyticsTicketError(err, page)
@@ -401,6 +438,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 		"page":  {page},
 		"frame": {ticket.Frame},
 	}.Encode()
+	if bridge!=""{q:=dest.Query();q.Set("bridge",bridge);dest.RawQuery=q.Encode()}
 	// Fragment 不进入反代访问日志与 Referer 头，避免一次性交换票据外泄。
 	dest.Fragment = url.Values{"skey": {ticket.Ticket}}.Encode()
 	http.Redirect(w, r, dest.String(), http.StatusSeeOther)

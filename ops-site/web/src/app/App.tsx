@@ -1,3 +1,4 @@
+import { AnalyticsEmbedPage } from '../features/analytics/AnalyticsEmbedPage'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FeedbackProvider } from '../components/Feedback'
 import { Icon } from '../components/Icon'
@@ -78,6 +79,7 @@ export function App() {
   const [navLoading, setNavLoading] = useState(true)
   const [navError, setNavError] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
   const [linkedSites, setLinkedSites] = useState<LinkedSite[]>([])
   const [refreshToken, setRefreshToken] = useState(0)
   const [frameReload, setFrameReload] = useState(0)
@@ -100,6 +102,8 @@ export function App() {
   const route = matchedItem || !activeItem ? requestedRoute : parseRoute(activeItem.path)
   const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
+  const analyticsActive = !!nativePage && route.path === '/analytics/embed'
+  const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills'].includes(item.id))
 
   const isLinkedView = activeItem?.id === 'linked-sites'
   const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0
@@ -222,6 +226,7 @@ export function App() {
   }
 
   function logout() {
+    setLoggingOut(true)
     try {
       window.localStorage.removeItem('ops-portal-sites:linked')
       window.localStorage.removeItem('ops-portal-sites:ops')
@@ -341,7 +346,12 @@ export function App() {
               </div>
             </div>
 
-            {nativePage ? (
+            {me && hasAnalytics && !loggingOut && (
+              <div hidden={!analyticsActive} className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6" key={me.username+':'+me.role_name+':'+me.is_super_admin}>
+                <AnalyticsEmbedPage route={route} active={analyticsActive} />
+              </div>
+            )}
+            {analyticsActive ? null : nativePage ? (
               <div className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6">
                 {nativePage.render(route)}
               </div>

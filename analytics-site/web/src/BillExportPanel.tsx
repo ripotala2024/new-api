@@ -1,3 +1,4 @@
+import {embedActiveNow} from './embedLifecycle'
 import {useConfirm} from './ConfirmDialog'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import BillPreviewTables from './BillPreviewTables'
@@ -12,6 +13,8 @@ type Props={
  api:(path:string,opts?:RequestInit)=>Promise<any>
  post:(path:string,body:Obj)=>Promise<any>
  embedded?:boolean
+ active?:boolean
+ refreshToken?:number
  downloadFile?:(path:string,fallbackName:string)=>Promise<void>
  status:Obj
  Panel:any
@@ -62,7 +65,7 @@ function billAmount(job:Obj){
  return currency?.QuotaPerUnit>0&&currency?.Rate>0?quotaCny(job.quota,currency):'—'
 }
 
-export default function BillExportPanel({api,post,embedded=false,downloadFile,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
+export default function BillExportPanel({api,post,embedded=false,active=true,refreshToken=0,downloadFile,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
  const confirmAction=useConfirm()
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
@@ -95,27 +98,38 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
   ...(channelID?{channel_id:Number(channelID)}:{}),
  }),[snapshot.snapshot_id,start,billWindow?.end,userID,tokenID,channelID])
 
- async function load(){
+ async function load(signal?:AbortSignal){
+  if(!embedActiveNow()||signal?.aborted)return
   try{
-   const result=await api('/bills')
+   const result=await api('/bills',{signal})
+   if(!alive.current||signal?.aborted||!embedActiveNow())return
    const list:Obj[]=Array.isArray(result)?result:(result.items||[])
    setItems(list);const active=list.find(billActive)
    setJob(current=>active??(billActive(current)?list.find(item=>item.id===current?.id)??current:current))
-  }catch(error:any){reportError(error.message||'账单列表加载失败')}
+  }catch(error:any){if(alive.current&&!signal?.aborted&&embedActiveNow())reportError(error.message||'账单列表加载失败')}
  }
- useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;generation.current++;releasePreview()}},[])
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;releasePreview()}},[])
+ useEffect(()=>{if(!active)return;const controller=new AbortController();void load(controller.signal);return()=>controller.abort()},[active,refreshToken])
+ useEffect(()=>{
+  if(active)return
+  generation.current++;releasePreview();setBusy(false);setHistoryDetail(null)
+  setPreviewJob(current=>current&&['queued','running','canceling'].includes(current.state)?null:current)
+ },[active])
 
  useEffect(()=>{
-  if(!job?.id||!['pending','running'].includes(job.state))return
+  if(!active||!job?.id||!['pending','running'].includes(job.state))return
+  const controller=new AbortController();let inflight=false
   const timer=setInterval(async()=>{
+   if(inflight||controller.signal.aborted)return;inflight=true
    try{
-    const next=await api('/bills/'+encodeURIComponent(job.id))
+    const next=await api('/bills/'+encodeURIComponent(job.id),{signal:controller.signal})
+    if(controller.signal.aborted||!embedActiveNow())return
     setJob(next)
     if(!['pending','running'].includes(next.state)){clearInterval(timer);await load()}
-   }catch(error:any){reportError(error.message||'账单状态读取失败')}
+   }catch(error:any){if(!controller.signal.aborted&&embedActiveNow())reportError(error.message||'账单状态读取失败')}finally{inflight=false}
   },2000)
-  return()=>clearInterval(timer)
- },[job?.id,job?.state])
+  return()=>{controller.abort();clearInterval(timer)}
+ },[active,job?.id,job?.state])
 
  function releasePreview(){
   const active=previewRef.current;previewRef.current=null
@@ -125,13 +139,14 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
   generation.current++;releasePreview();setPreviewJob(null);setPreflight(null);setPinnedRequest(null);setConfirm(false);setBusy(false)
  }
  useEffect(()=>{
-  if(!previewJob?.id||!['queued','running','canceling'].includes(previewJob.state))return
+  if(!active||!previewJob?.id||!['queued','running','canceling'].includes(previewJob.state))return
   const ticket=generation.current
   let stopped=false,inflight=false
+  const controller=new AbortController()
   const poll=async()=>{
    if(stopped||inflight)return;inflight=true
    try{
-    const next=await api('/query-jobs/'+encodeURIComponent(previewJob.id)+'?waiter_id='+encodeURIComponent(previewJob.waiter_id||''))
+    const next=await api('/query-jobs/'+encodeURIComponent(previewJob.id)+'?waiter_id='+encodeURIComponent(previewJob.waiter_id||''),{signal:controller.signal})
     if(stopped||!alive.current||generation.current!==ticket)return
     setPreviewJob({...next,waiter_id:previewJob.waiter_id})
     if(next.state==='success'){setPreflight(next.result);setBusy(false);releasePreview();toast(next.result?.incomplete?'预览完成，存在覆盖缺口':'账单在线预览完成')}
@@ -140,8 +155,8 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
    finally{inflight=false}
   }
   const timer=setInterval(poll,1000);void poll()
-  return()=>{stopped=true;clearInterval(timer)}
- },[previewJob?.id,previewJob?.state])
+  return()=>{stopped=true;controller.abort();clearInterval(timer)}
+ },[active,previewJob?.id,previewJob?.state])
  async function runPreflight(){
   if(!billWindow){reportError('请选择有效账期');return}
   if(!userID&&!tokenID&&!channelID){reportError('请选择用户、令牌或渠道，不支持生成全量账单');return}

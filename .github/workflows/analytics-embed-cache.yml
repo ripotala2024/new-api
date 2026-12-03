@@ -1,0 +1,47 @@
+name: Analytics embedded session cache
+on:
+  pull_request:
+    paths:
+      - 'ops-site/web/src/features/analytics/**'
+      - 'ops-site/web/src/app/App.tsx'
+      - 'ops-site/internal/shell/server/analytics_embed*.go'
+      - 'ops-site/qa/analytics-ui/embed-cache-browser.mjs'
+      - '.github/workflows/analytics-embed-cache.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ops-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ops-site/web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ops-site/go.mod
+          cache-dependency-path: ops-site/go.sum
+      - name: Build actual ops SPA
+        working-directory: ops-site/web
+        run: |
+          npm ci
+          npm run build
+      - name: Verify authorization, station identity and local reuse checks
+        working-directory: ops-site
+        run: |
+          mkdir -p internal/shell/server/static/app
+          cp web/dist/index.html internal/shell/server/static/app/
+          cp -r web/dist/assets internal/shell/server/static/app/
+          cp web/dist/tailwind.css internal/shell/server/static/tailwind.css
+          go test ./internal/shell/server -run 'TestAnalyticsEmbed_' -count=1 -v
+      - name: Verify actual iframe retention and LRU in Chromium
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -x "$CHROME_BIN"
+          export OPS_BROWSER_MODULE_DIR="$RUNNER_TEMP/ops-embed-cache-browser"
+          npm install --prefix "$OPS_BROWSER_MODULE_DIR" --no-audit --no-fund --no-save playwright-core@1.56.1
+          node --test ops-site/qa/analytics-ui/embed-cache-browser.mjs
