@@ -73,8 +73,11 @@ def validate_root(root, control):
             "control root must contain data root")
     require(not {".restore-staging", ".restore-previous"} & set(root.parts),
             "refusing restore staging/archive root")
-    require((root / "MODE").read_text().strip() == "mirror", "not a mirror root")
     regular(root / "MODE")
+    require((root / "MODE").read_text().strip() == "mirror", "not a mirror root")
+    regular(root / "SOURCE_IDENTITY")
+    require(SHA.fullmatch((root / "SOURCE_IDENTITY").read_text().strip()),
+            "invalid mirror source identity")
     for base in {root, control}:
         for marker in ("PROMOTE_DATA_ROOT.json", "RESTORE_PENDING", "BOOTSTRAP_INCOMPLETE"):
             require(not exists(base / marker), f"maintenance marker present: {marker}")
@@ -94,7 +97,7 @@ def read_current(root):
     return current
 
 
-def load_manifest(root, sid):
+def load_manifest(root, sid, verified):
     m = json_file(root / "manifests" / (sid + ".json"))
     require(m.get("ID") == sid and m.get("SchemaVersion") == 1
             and m.get("RuleVersion") == RULE and m.get("Timezone") == "Asia/Shanghai"
@@ -117,7 +120,12 @@ def load_manifest(root, sid):
                 and SHA.fullmatch(str(f.get("SHA256", "")))
                 and type(f.get("Rows")) is int and f["Rows"] >= 0
                 and rel not in paths, f"invalid manifest entry in {sid}")
-        regular(root / rel)
+        signature = (f["SHA256"], f["Rows"])
+        if rel in verified:
+            require(verified[rel] == signature, f"conflicting immutable entry: {rel}")
+        else:
+            regular(root / rel)
+            verified[rel] = signature
         paths.add(rel)
     return m, paths
 
@@ -145,6 +153,14 @@ def plan(root, now=None):
     manifests = root / "manifests"
     immutable = root / "immutable"
     dev = directory(root).st_dev
+    # st_dev alone cannot detect a bind mount of the same filesystem. Refuse
+    # all mounts inside the two owned subtrees, including same-device binds.
+    with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+        for line in mounts:
+            raw = line.split()[4]
+            mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), raw))
+            require(not any(mount == d or d in mount.parents for d in (manifests, immutable)),
+                    f"nested snapshot mount: {mount}")
     require(directory(manifests).st_dev == dev and directory(immutable).st_dev == dev,
             "nested mount in snapshot store")
     entries = {}
@@ -167,11 +183,12 @@ def plan(root, now=None):
     refs = set()
     active_refs = set()
     loaded = set()
+    verified = {}
     sid = current
     for _ in range(KEEP):
         if not sid or sid not in entries:
             break
-        m, paths = load_manifest(root, sid)
+        m, paths = load_manifest(root, sid, verified)
         if sid == current:
             active_refs = paths
             # Bulk progress is committed with CURRENT; do not reclaim during
@@ -182,13 +199,12 @@ def plan(root, now=None):
         loaded.add(sid)
         sid = m.get("Parent", "")
     for sid in sorted(retained - loaded):
-        _, paths = load_manifest(root, sid)
+        _, paths = load_manifest(root, sid, verified)
         refs.update(paths)
 
     stale_manifests = {f"manifests/{sid}.json": file_fingerprint(st)
                        for sid, st in entries.items() if sid not in retained}
     stale_files = {}
-    directory_paths = []
     groups = {}
 
     def account(st, candidate):
@@ -209,7 +225,6 @@ def plan(root, now=None):
         for name in dirs:
             p = base / name
             require(directory(p).st_dev == dev, f"nested mount: {p}")
-            directory_paths.append(p)
         for name in files:
             p = base / name
             st = regular(p)
@@ -234,7 +249,7 @@ def plan(root, now=None):
               "expired_manifests": len(stale_manifests),
               "unreferenced_parquet": len(stale_files),
               "estimated_reclaim_allocated_bytes": reclaim, "plan_sha256": token}
-    return report, payload, directory_paths
+    return report, payload
 
 
 def fsync_dir(path):
@@ -245,7 +260,7 @@ def fsync_dir(path):
         os.close(fd)
 
 
-def execute(root, report, payload, directories, expected, token):
+def execute(root, report, payload, expected, token):
     require(report["current"] == expected and report["plan_sha256"] == token,
             "plan changed; run dry-run again")
     require(read_current(root) == expected, "CURRENT changed")
@@ -265,11 +280,11 @@ def execute(root, report, payload, directories, expected, token):
         touched.add(p.parent)
     for p in touched:
         fsync_dir(p)
-    # Only remove known, empty snapshot subdirectories, never recursive rm.
-    for p in sorted(directories, key=lambda x: len(x.parts), reverse=True):
-        parts = p.relative_to(root).parts
-        if len(parts) < 2 or not ID.fullmatch(parts[1]):
-            continue
+    # Only remove known, empty snapshot subdirectories that are ancestors
+    # of files actually deleted. Never recursively delete a snapshot root.
+    affected = {parent for d in touched for parent in (d, *d.parents)
+                if parent != root / "immutable" and root / "immutable" in parent.parents}
+    for p in sorted(affected, key=lambda x: len(x.parts), reverse=True):
         try:
             p.rmdir()
         except OSError:
@@ -298,12 +313,12 @@ def main(argv=None):
             if root != control:
                 stack.enter_context(locked(root))
             validate_root(root, control)
-            report, payload, dirs = plan(root)
+            report, payload = plan(root)
             print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
             if args.apply:
                 require(args.expected_current and args.plan_sha256,
                         "--apply requires --expected-current and --plan-sha256")
-                execute(root, report, payload, dirs, args.expected_current, args.plan_sha256)
+                execute(root, report, payload, args.expected_current, args.plan_sha256)
                 print("GC_COMPLETE", flush=True)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         print(f"GC_REFUSED_OR_INTERRUPTED: {e}", file=sys.stderr)
