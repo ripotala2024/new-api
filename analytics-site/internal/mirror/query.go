@@ -89,7 +89,7 @@ func(s *Store) detailWithPlan(ctx context.Context,m Manifest,q Query,p logcontra
 
 func commonFilters(q Query,includeType bool)Query{
  q.Category="common";f:=map[string]string{}
- for k,v:=range q.Filters{switch k{case "username","model_name","token_name","group_name","channel_id":f[k]=v;case "type","stream_status":if includeType{f[k]=v}}}
+ for k,v:=range q.Filters{switch k{case "username","user_id","model_name","token_name","token_id","group_name","channel_id":f[k]=v;case "type","stream_status":if includeType{f[k]=v}}}
  q.Filters=f;return q
 }
 func(s *Store) statWindow(ctx context.Context,db *sql.DB,m Manifest,q Query)error{
