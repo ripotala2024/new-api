@@ -44,7 +44,7 @@ type filterOptionsResult struct{
  SnapshotID string `json:"snapshot_id"`
 }
 
-func escapeFilterOptionLike(value string)string{
+func filterOptionTermAllowed(field,term string)bool{\n term=strings.TrimSpace(term)\n if field=="mj_id"||field=="task_id"{return len([]rune(term))>=2}\n return true\n}\n\nfunc escapeFilterOptionLike(value string)string{
  return strings.NewReplacer("!","!!","%","!%","_","!_").Replace(value)
 }
 
@@ -57,7 +57,7 @@ func(s Source) pgFilterOptions(ctx context.Context,category,field,term string)(o
  if !filterOptionField(field)||!filterOptionCategory(category,field)||len(term)>256{return out,errors.New("invalid filter suggestion")}
  term=strings.TrimSpace(term)
  highCard:=field=="mj_id"||field=="task_id"
- if highCard && len([]rune(term))<2{return out,nil}
+ if !filterOptionTermAllowed(field,term){return out,nil}
  pattern:="%"+escapeFilterOptionLike(term)+"%"
  if highCard{pattern=escapeFilterOptionLike(term)+"%"}
  idPattern:="%"+escapeFilterOptionLike(term)+"%"
