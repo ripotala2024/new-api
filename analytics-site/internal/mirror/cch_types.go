@@ -4,62 +4,62 @@ package mirror
 // It deliberately keeps the customer-facing request and CCH's provider
 // attempts separate: one New API request may produce several attempts.
 type CCHRequestFact struct {
-	SourceSite            string \`json:"source_site_id"\`
-	CCHRequestID          string \`json:"cch_request_id"\`
-	SourceRequestID       string \`json:"source_request_id,omitempty"\`
-	UpstreamRequestID     string \`json:"upstream_request_id,omitempty"\`
-	CreatedAt             int64  \`json:"created_at"\`
-	UpdatedAt             int64  \`json:"updated_at,omitempty"\`
-	FinalStatusCode       *int   \`json:"final_status_code,omitempty"\`
-	ErrorMessage          string \`json:"error_message,omitempty"\`
-	Fake200Detected       bool   \`json:"fake200_detected"\`
-	Fake200Code            string \`json:"fake200_code,omitempty"\`
-	Fake200StatusInferred  bool   \`json:"fake200_status_inferred"\`
-	Fake200Evidence        string \`json:"fake200_evidence,omitempty"\`
-	EffectiveStatusCode    *int   \`json:"effective_status_code,omitempty"\`
-	FallbackSucceeded      bool   \`json:"fallback_succeeded"\`
-	TerminalFailure        bool   \`json:"terminal_failure"\`
-	CostUSD                float64 \`json:"cost_usd"\`
-	ProviderChainJSON      string \`json:"provider_chain_json,omitempty"\`
+	SourceSite            string `json:"source_site_id"`
+	CCHRequestID          string `json:"cch_request_id"`
+	SourceRequestID       string `json:"source_request_id,omitempty"`
+	UpstreamRequestID     string `json:"upstream_request_id,omitempty"`
+	CreatedAt             int64  `json:"created_at"`
+	UpdatedAt             int64  `json:"updated_at,omitempty"`
+	FinalStatusCode       *int   `json:"final_status_code,omitempty"`
+	ErrorMessage          string `json:"error_message,omitempty"`
+	Fake200Detected       bool   `json:"fake200_detected"`
+	Fake200Code            string `json:"fake200_code,omitempty"`
+	Fake200StatusInferred  bool   `json:"fake200_status_inferred"`
+	Fake200Evidence        string `json:"fake200_evidence,omitempty"`
+	EffectiveStatusCode    *int   `json:"effective_status_code,omitempty"`
+	FallbackSucceeded      bool   `json:"fallback_succeeded"`
+	TerminalFailure        bool   `json:"terminal_failure"`
+	CostUSD                float64 `json:"cost_usd"`
+	ProviderChainJSON      string `json:"provider_chain_json,omitempty"`
 }
 
 // CCHProviderAttemptFact is one provider_chain attempt. It must never be
 // counted as a customer request in New API usage or billing reports.
 type CCHProviderAttemptFact struct {
-	SourceSite         string \`json:"source_site_id"\`
-	CCHRequestID       string \`json:"cch_request_id"\`
-	AttemptIndex       int    \`json:"attempt_index"\`
-	UpstreamRequestID  string \`json:"upstream_request_id,omitempty"\`
-	StatusCode         *int   \`json:"status_code,omitempty"\`
-	StatusCodeInferred bool   \`json:"status_code_inferred"\`
-	Fake200Detected    bool   \`json:"fake200_detected"\`
-	Fake200Code        string \`json:"fake200_code,omitempty"\`
-	ErrorMessage       string \`json:"error_message,omitempty"\`
-	RetryReason        string \`json:"retry_reason,omitempty"\`
-	IsFinalAttempt     bool   \`json:"is_final_attempt"\`
+	SourceSite         string `json:"source_site_id"`
+	CCHRequestID       string `json:"cch_request_id"`
+	AttemptIndex       int    `json:"attempt_index"`
+	UpstreamRequestID  string `json:"upstream_request_id,omitempty"`
+	StatusCode         *int   `json:"status_code,omitempty"`
+	StatusCodeInferred bool   `json:"status_code_inferred"`
+	Fake200Detected    bool   `json:"fake200_detected"`
+	Fake200Code        string `json:"fake200_code,omitempty"`
+	ErrorMessage       string `json:"error_message,omitempty"`
+	RetryReason        string `json:"retry_reason,omitempty"`
+	IsFinalAttempt     bool   `json:"is_final_attempt"`
 }
 
 // CCHUsageFact is copied from usage_ledger and remains an evidence record.
 // New API remains the authority that recalculates quota and mutates balances.
 type CCHUsageFact struct {
-	SourceSite          string \`json:"source_site_id"\`
-	CCHRequestID        string \`json:"cch_request_id"\`
-	UsageLedgerID       int64  \`json:"usage_ledger_id"\`
-	PromptTokens        int64  \`json:"prompt_tokens"\`
-	CompletionTokens    int64  \`json:"completion_tokens"\`
-	CacheReadTokens     int64  \`json:"cache_read_tokens"\`
-	CacheCreationTokens int64  \`json:"cache_creation_tokens"\`
-	ImageTokens         int64  \`json:"image_tokens"\`
-	AudioTokens         int64  \`json:"audio_tokens"\`
-	CostUSD             float64 \`json:"cost_usd"\`
-	StatusCode          *int   \`json:"status_code,omitempty"\`
-	IsSuccess           bool   \`json:"is_success"\`
-	CreatedAt           int64  \`json:"created_at"\`
+	SourceSite          string `json:"source_site_id"`
+	CCHRequestID        string `json:"cch_request_id"`
+	UsageLedgerID       int64  `json:"usage_ledger_id"`
+	PromptTokens        int64  `json:"prompt_tokens"`
+	CompletionTokens    int64  `json:"completion_tokens"`
+	CacheReadTokens     int64  `json:"cache_read_tokens"`
+	CacheCreationTokens int64  `json:"cache_creation_tokens"`
+	ImageTokens         int64  `json:"image_tokens"`
+	AudioTokens         int64  `json:"audio_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	StatusCode          *int   `json:"status_code,omitempty"`
+	IsSuccess           bool   `json:"is_success"`
+	CreatedAt           int64  `json:"created_at"`
 }
 
 type CCHMirrorCursor struct {
-	Stamp int64 \`json:"stamp"\`
-	ID    int64 \`json:"id"\`
+	Stamp int64 `json:"stamp"`
+	ID    int64 `json:"id"`
 }
 
 const (
