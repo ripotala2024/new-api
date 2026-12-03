@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -60,11 +61,36 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 	}
+	info.DisableEstimateTokenBilling = service.IsChannelEstimateTokenBillingDisabled(c)
+	info.DeferredTokenReservation = info.DisableEstimateTokenBilling && canDeferEstimatedTokenReservation(info)
 	if priceData.FreeModel {
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
 	}
+	if info.DeferredTokenReservation {
+		// Keep request-size estimation for pricing tiers and input validation.
+		// Only the monetary reservation is deferred, not admission checks.
+		return service.ValidateDeferredTokenBilling(info, priceData.QuotaToPreConsume)
+	}
 	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+}
+
+// Known per-request prices and non-text/forced reservations must retain
+// upstream admission behavior, even when the channel disables estimates.
+func canDeferEstimatedTokenReservation(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.ForcePreConsume || info.PriceData.UsePrice {
+		return false
+	}
+	if snap := info.TieredBillingSnapshot; snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
+		return false
+	}
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAI, types.RelayFormatClaude, types.RelayFormatGemini,
+		types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction, types.RelayFormatEmbedding:
+		return true
+	default:
+		return false
+	}
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all

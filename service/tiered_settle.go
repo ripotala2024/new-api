@@ -219,6 +219,9 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 		)
 	}
 	if snap == nil {
+		if relayInfo != nil && relayInfo.DeferredTokenReservation && relayInfo.Billing == nil && !relayInfo.PriceData.FreeModel && !IsChannelEstimateTokenBillingDisabled(c) {
+			return PreConsumeBilling(c, relayInfo.PriceData.QuotaToPreConsume, relayInfo)
+		}
 		return nil
 	}
 	if snap.GroupRatio == 0 {
@@ -232,6 +235,12 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	// initial group was free so downstream state stays consistent.
 	relayInfo.PriceData.FreeModel = false
 
+	if relayInfo.DeferredTokenReservation && IsChannelEstimateTokenBillingDisabled(c) {
+		// Recompute the frozen selected-group price, but do not reserve a
+		// local estimate for a channel that disabled it. A session created
+		// by an earlier attempt remains available for settlement/refund.
+		return ValidateDeferredTokenBilling(relayInfo, snap.EstimatedQuotaAfterGroup)
+	}
 	if relayInfo.Billing == nil {
 		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
 	}

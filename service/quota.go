@@ -467,7 +467,11 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 	return err
 }
 
-func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
+func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (postConsumeQuotaResult, error) {
+	return postConsumeQuotaWithDepartment(relayInfo, quota, preConsumedQuota, sendEmail, true)
+}
+
+func postConsumeQuotaWithDepartment(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail, updateDepartment bool) (result postConsumeQuotaResult, err error) {
 
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
@@ -512,8 +516,10 @@ func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, pre
 		}
 	}
 
-	// 更新令牌部门已用额度
-	postUpdateTokenDeptQuota(relayInfo, quota)
+	// Text settlement already accounts for the whole request once.
+	if updateDepartment {
+		postUpdateTokenDeptQuota(relayInfo, quota)
+	}
 
 	return result, nil
 }
