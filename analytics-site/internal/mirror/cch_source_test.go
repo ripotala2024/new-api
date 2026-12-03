@@ -3,7 +3,7 @@ package mirror
 import "testing"
 
 func TestDecodeCCHRequestRowBuildsFactsAndAttempts(t *testing.T) {
-	row, attempts, err := decodeCCHRequestRow([]byte(\`{
+	row, attempts, err := decodeCCHRequestRow([]byte(`{
 		"id": 41,
 		"created_at": 1764700000,
 		"updated_at": 1764700002,
@@ -16,7 +16,7 @@ func TestDecodeCCHRequestRowBuildsFactsAndAttempts(t *testing.T) {
 			{"statusCode": 200, "statusCodeInferred": false, "errorMessage": ""}
 		],
 		"cost_usd": 0
-	}\`), "cn-main")
+	}`), "cn-main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,14 +32,14 @@ func TestDecodeCCHRequestRowBuildsFactsAndAttempts(t *testing.T) {
 }
 
 func TestDecodeCCHRequestRowUsesStableFallbackIdentity(t *testing.T) {
-	row, _, err := decodeCCHRequestRow([]byte(\`{
+	row, _, err := decodeCCHRequestRow([]byte(`{
 		"id": 99,
 		"created_at": 1764700000,
 		"status_code": 502,
 		"error_message": "FAKE_200_JSON_ERROR_MESSAGE_NON_EMPTY",
 		"provider_chain": null,
 		"cost_usd": 0
-	}\`), "intl-main")
+	}`), "intl-main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestDecodeCCHRequestRowUsesStableFallbackIdentity(t *testing.T) {
 }
 
 func TestDecodeCCHUsageRow(t *testing.T) {
-	row, err := decodeCCHUsageRow([]byte(\`{
+	row, err := decodeCCHUsageRow([]byte(`{
 		"id": 7,
 		"cch_request_id": "cch-7",
 		"status_code": 200,
@@ -60,7 +60,7 @@ func TestDecodeCCHUsageRow(t *testing.T) {
 		"cache_creation_input_tokens": 3,
 		"cost_usd": 0.12,
 		"created_at": 1764700000
-	}\`), "cn-main")
+	}`), "cn-main")
 	if err != nil {
 		t.Fatal(err)
 	}
