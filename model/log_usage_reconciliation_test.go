@@ -410,3 +410,19 @@ func TestUsageReconciliationRejectsUnvalidatedLiveCacheAndBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageReconciliationIdempotentRetrySurvivesSafetyGateChange(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	_, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+
+	common.RedisEnabled = true
+	second, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.True(t, duplicate)
+	assert.Equal(t, before.RequestId, second.RequestId)
+	var user User
+	require.NoError(t, DB.First(&user, before.UserId).Error)
+	assert.Equal(t, 9800, user.Quota)
+}
