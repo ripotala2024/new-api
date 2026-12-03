@@ -190,7 +190,8 @@ func (s *Server) admitBackupTask(req backupRequest, retryID string) (backupTask,
 	ctx, cancel := context.WithTimeout(s.jobContext, backupTaskTimeout)
 	g.cancel = cancel
 	g.done = make(chan struct{})
-	go s.runBackupTask(ctx, cancel, m, &task)
+	releaseSnapshot:=s.store.beginGCScope(m.ID)
+	go func(){defer releaseSnapshot();s.runBackupTask(ctx,cancel,m,&task)}()
 	return task, nil, ""
 }
 
