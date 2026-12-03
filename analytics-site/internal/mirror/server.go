@@ -1181,6 +1181,12 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	if e != nil {
 		return e
 	}
+	if o.CCHMirrorEnabled {
+		cchMirror, e := NewCCHMirror(root, o.CCHSource, o.CCHMirrorBatch, o.CCHMirrorInterval)
+		if e != nil { return e }
+		s.cchMirror = cchMirror
+		go cchMirror.Run(ctx)
+	}
 	s.jobContext = ctx
  s.warmGuard=newWarmResourceGuard(root,time.Now())
  if o.Mode=="mirror"{
