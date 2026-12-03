@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+ "crypto/rand"
 	"errors"
 	"log"
 	"net/http"
@@ -32,10 +33,14 @@ type snapshotGCRequest struct {
 	Action string `json:"action"`
 	Current string `json:"current"`
 	PlanSHA256 string `json:"plan_sha256"`
+ JobID string `json:"job_id,omitempty"`
+ authorization *snapshotgc.Authorization
 }
 type snapshotGCState struct {
 	State string `json:"state"`
 	Action string `json:"action,omitempty"`
+ JobID string `json:"job_id,omitempty"`
+ Bulk *snapshotGCBulkProgress `json:"bulk,omitempty"`
 	StartedAt int64 `json:"started_at,omitempty"`
 	FinishedAt int64 `json:"finished_at,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -49,16 +54,46 @@ type snapshotGCController struct {
 	mu sync.Mutex
 	state snapshotGCState
 	requests chan snapshotGCRequest
+ approval *snapshotgc.Authorization // only the latest successful preview
+ cancel context.CancelFunc
 }
 func newSnapshotGCController(c snapshotGCConfig)*snapshotGCController{
 	if c.Mode==""{c,_=readSnapshotGCConfig(func(string)string{return ""})}
 	return &snapshotGCController{cfg:c,state:snapshotGCState{State:"idle"},requests:make(chan snapshotGCRequest,1)}
 }
-func(g *snapshotGCController) reserve(req snapshotGCRequest)bool{
-	g.mu.Lock();defer g.mu.Unlock()
-	if g.state.State=="queued"||g.state.State=="running"{return false}
-	g.state.State="queued";g.state.Action=req.Action;g.state.Error=""
-	select{case g.requests<-req:return true;default:g.state.State="idle";return false}
+func(g *snapshotGCController) busyLocked()bool{
+ switch g.state.State{case "queued","running","canceling":return true};return false
+}
+func(g *snapshotGCController) reserve(req snapshotGCRequest)string{
+ g.mu.Lock();defer g.mu.Unlock()
+ if g.busyLocked(){return "STORAGE_GC_BUSY"}
+ if req.Action=="apply"||req.Action=="bulk"{
+  last:=g.state
+  if last.State!="success"||last.Action!="preview"||last.Plan==nil||last.Plan.Current!=req.Current||last.Plan.PlanSHA256!=req.PlanSHA256||len(req.PlanSHA256)!=64{return "STORAGE_GC_PLAN_CHANGED"}
+  if req.Action=="bulk"{
+   if g.approval==nil{return "STORAGE_GC_PLAN_CHANGED"}
+   req.authorization=g.approval
+   req.JobID=rand.Text()
+  }
+ }
+ // Only reserve the state after accepting the request, and keep approval
+ // validation and queue admission atomic with automatic GC scheduling.
+ select{case g.requests<-req:default:return "STORAGE_GC_BUSY"}
+ g.approval=nil
+ g.state.State="queued";g.state.Action=req.Action;g.state.Error=""
+ g.state.JobID=req.JobID;g.state.Bulk=nil;g.state.Result=nil
+ g.state.StartedAt=0;g.state.FinishedAt=0
+ if req.Action=="bulk"{
+  g.state.Bulk=&snapshotGCBulkProgress{Phase:"queued",TotalManifests:g.state.Plan.ExpiredManifests,TotalParquet:g.state.Plan.UnreferencedParquet}
+ }
+ return ""
+}
+func(g *snapshotGCController) cancelBulk(jobID string)bool{
+ g.mu.Lock();defer g.mu.Unlock()
+ if jobID==""||g.state.JobID!=jobID||g.state.Action!="bulk"||!g.busyLocked(){return false}
+ g.state.State="canceling"
+ if g.cancel!=nil{g.cancel()}
+ return true
 }
 func(g *snapshotGCController) view()snapshotGCState{g.mu.Lock();defer g.mu.Unlock();return g.state}
 func(s *Server) snapshotGCStatus(w http.ResponseWriter,r *http.Request){
@@ -73,13 +108,13 @@ func(s *Server) snapshotGCAction(w http.ResponseWriter,r *http.Request){
 	if !s.authenticated(r){fail(w,403,"STORAGE_GC_ADMIN_REQUIRED");return}
 	g:=s.snapshotGC;if g==nil||s.opt.Mode!="mirror"||g.cfg.Mode=="off"{fail(w,409,"STORAGE_GC_DISABLED");return}
 	var req snapshotGCRequest
-	if decode(w,r,&req)!=nil||(req.Action!="preview"&&req.Action!="apply"){fail(w,400,"INVALID_STORAGE_GC_REQUEST");return}
-	if req.Action=="apply"{
-		if g.cfg.Mode!="manual"&&g.cfg.Mode!="auto"{fail(w,409,"STORAGE_GC_PREVIEW_ONLY");return}
-		last:=g.view()
-		if last.Plan==nil||last.Plan.Current!=req.Current||last.Plan.PlanSHA256!=req.PlanSHA256||len(req.PlanSHA256)!=64{fail(w,409,"STORAGE_GC_PLAN_CHANGED");return}
-	}
-	if !g.reserve(req){fail(w,409,"STORAGE_GC_BUSY");return}
+	if decode(w,r,&req)!=nil||(req.Action!="preview"&&req.Action!="apply"&&req.Action!="bulk"&&req.Action!="cancel"){fail(w,400,"INVALID_STORAGE_GC_REQUEST");return}
+ if req.Action!="preview"&&g.cfg.Mode!="manual"&&g.cfg.Mode!="auto"{fail(w,409,"STORAGE_GC_PREVIEW_ONLY");return}
+ if req.Action=="cancel"{
+  if !g.cancelBulk(req.JobID){fail(w,409,"STORAGE_GC_JOB_CHANGED");return}
+  writeJSON(w,202,g.view());return
+ }
+ if code:=g.reserve(req);code!=""{fail(w,409,code);return}
 	writeJSON(w,202,g.view())
 }
 var errSnapshotGCDeferred=errors.New("snapshot GC deferred: writer, maintenance, memory pressure or snapshot changed")
@@ -108,7 +143,8 @@ func(s *Server) gcSweep(ctx context.Context,p *snapshotgc.Plan)(snapshotgc.Resul
 }
 func(s *Server) executeSnapshotGC(ctx context.Context,req snapshotGCRequest){
 	g:=s.snapshotGC
-	g.mu.Lock();g.state.State="running";g.state.Action=req.Action;g.state.StartedAt=time.Now().Unix();g.state.FinishedAt=0;g.state.Error="";g.state.Result=nil;g.mu.Unlock()
+	if req.Action=="bulk"{s.executeBulkSnapshotGC(ctx,req);return}
+ g.mu.Lock();g.approval=nil;g.state.State="running";g.state.Action=req.Action;g.state.JobID="";g.state.Bulk=nil;g.state.StartedAt=time.Now().Unix();g.state.FinishedAt=0;g.state.Error="";g.state.Result=nil;g.mu.Unlock()
 	var plan *snapshotgc.Plan
 	var result *snapshotgc.Result
 	var err error
@@ -124,7 +160,8 @@ func(s *Server) executeSnapshotGC(ctx context.Context,req snapshotGCRequest){
 	g.mu.Lock()
 	g.state.FinishedAt=time.Now().Unix()
 	if plan!=nil{v:=plan.Stats;g.state.Plan=&v}
-	g.state.Result=result
+ if err==nil&&req.Action=="preview"&&plan!=nil&&(g.cfg.Mode=="manual"||g.cfg.Mode=="auto"){g.approval=plan.Authorize()}
+ g.state.Result=result
 	if result!=nil&&(result.RemovedManifests>0||result.RemovedParquet>0||result.RemovedDirs>0){
 		g.state.LastApplyAt=time.Now().Unix();g.state.LastApply=result
 	}
@@ -149,7 +186,7 @@ func(s *Server) runSnapshotGC(ctx context.Context){
 			total,free,known:=storageCapacity(s.store.Root)
 			urgent:=known&&total>0&&free<=total&&float64(total-free)*100/float64(total)>=float64(g.cfg.UrgentPercent)
 			state:=g.view()
-			if state.State=="queued"||state.State=="running"{continue}
+			if state.State=="queued"||state.State=="running"||state.State=="canceling"{continue}
 			// A large backlog is swept in small batches, never a multi-GiB
 			// DuckDB operation. Retry after a short idle interval at high water.
 			if g.cfg.Mode=="auto"&&(urgent||state.Result!=nil&&state.Result.More||state.State=="deferred"){interval=30*time.Second}
@@ -158,7 +195,7 @@ func(s *Server) runSnapshotGC(ctx context.Context){
 			action:="preview";if g.cfg.Mode=="auto"{action="auto"}
 			// Reserve against a manual request atomically.
 			g.mu.Lock()
-			if g.state.State=="queued"||g.state.State=="running"{g.mu.Unlock();continue}
+			if g.busyLocked(){g.mu.Unlock();continue}
 			g.state.State="running";g.mu.Unlock()
 			s.executeSnapshotGC(ctx,snapshotGCRequest{Action:action});last=time.Now()
 		}
