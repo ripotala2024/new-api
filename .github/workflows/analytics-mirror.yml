@@ -96,6 +96,7 @@ jobs:
           node --test analytics-site/qa/customer-api-browser.mjs
           node --test analytics-site/qa/embed-local-browser.mjs
           node --test analytics-site/qa/bill-confirm-browser.mjs
+          node --test analytics-site/qa/confirmation-dialog-browser.mjs
           node analytics-site/qa/date-range-browser.mjs
           node analytics-site/qa/refresh-policy-test.mjs
           node analytics-site/qa/query-waiter-browser.mjs
