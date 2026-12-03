@@ -53,6 +53,7 @@ type Store struct{
  readCancel context.CancelCauseFunc // protected by engineMu
  jobMemory memoryObservation
 	mu sync.RWMutex
+	gcLeases gcLeaseBook
 	active Manifest
 	versions map[string]Manifest
 	verified map[string]bool
@@ -312,9 +313,8 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
  if opt.OnAdmitted!=nil{opt.OnAdmitted(opt.Budget)}
  recordBulkDuration(opt.Timing,"engine",phaseStarted)
-	// Single candidate directory; orphan versions are never discovered by glob.
-	dir:=filepath.Join(s.Root,"immutable",id)
-	if err=os.MkdirAll(dir,0700);err!=nil{return prior,err}
+	// Create candidate directories lazily when a Parquet file is actually
+	// written. Metadata-only progress commits still publish their manifest.
 	for _,kind:=range kinds{
 		byDay:=map[string][]Row{}
 		latest:=map[string]Row{}
