@@ -64,3 +64,36 @@ func TestTerminalSidecarRemainsAuthoritativeAgainstFinalize(t *testing.T) {
 	FinalizeClaudeStreamBillingUsage(info)
 	assert.Equal(t, 7, info.Usage.BillingUsage.ClaudeUsage.OutputTokens)
 }
+
+func TestClaudeStreamUsageSourceRequiresReportedInput(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		usage dto.ClaudeUsage
+		want  string
+	}{
+		{name: "missing input", usage: dto.ClaudeUsage{OutputTokens: 3}},
+		{name: "uncached", usage: dto.ClaudeUsage{InputTokens: 12}, want: "anthropic"},
+		{name: "fully cached", usage: dto.ClaudeUsage{CacheReadInputTokens: 12}, want: "anthropic"},
+		{name: "aggregate cache creation", usage: dto.ClaudeUsage{CacheCreationInputTokens: 12}, want: "anthropic"},
+		{name: "split cache creation", usage: dto.ClaudeUsage{CacheCreation: &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 12}}, want: "anthropic"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			require.True(t, FormatClaudeResponseInfo(&dto.ClaudeResponse{
+				Type: "message_start",
+				Message: &dto.ClaudeMediaMessage{Usage: &tt.usage},
+			}, nil, info))
+			assert.Equal(t, tt.want, info.Usage.UsageSource)
+			require.True(t, FormatClaudeResponseInfo(&dto.ClaudeResponse{
+				Type: "message_delta", Usage: &dto.ClaudeUsage{OutputTokens: 5},
+			}, nil, info))
+			assert.Equal(t, tt.want, info.Usage.UsageSource, "output-only delta must not change input provenance")
+			delta := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			require.True(t, FormatClaudeResponseInfo(&dto.ClaudeResponse{
+				Type: "message_delta", Usage: &tt.usage,
+			}, nil, delta))
+			assert.Equal(t, tt.want, delta.Usage.UsageSource)
+		})
+	}
+}

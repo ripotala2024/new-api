@@ -493,6 +493,14 @@ func setMessageDeltaUsageInt(data string, path string, localValue int) string {
 	return patchedData
 }
 
+// hasReportedClaudeInputUsage distinguishes wire-reported input (including
+// a fully cached prompt) from absent input that the host may need to estimate.
+func hasReportedClaudeInputUsage(usage *dto.ClaudeUsage) bool {
+	return usage != nil && (usage.InputTokens > 0 || usage.CacheReadInputTokens > 0 ||
+		usage.CacheCreationInputTokens > 0 || usage.GetCacheCreation5mTokens() > 0 ||
+		usage.GetCacheCreation1hTokens() > 0)
+}
+
 func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *dto.ChatCompletionsStreamResponse, claudeInfo *ClaudeResponseInfo) bool {
 	if claudeInfo == nil {
 		return false
@@ -508,6 +516,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
 			messageUsage := claudeResponse.Message.Usage
+			if hasReportedClaudeInputUsage(messageUsage) {
+				claudeInfo.Usage.UsageSource = "anthropic"
+			}
 			claudeInfo.Usage.PromptTokens = messageUsage.InputTokens
 			claudeInfo.Usage.UsageSemantic = "anthropic"
 			claudeInfo.Usage.PromptTokensDetails.CachedTokens = messageUsage.CacheReadInputTokens
@@ -532,6 +543,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	} else if claudeResponse.Type == "message_delta" {
 		if claudeResponse.Usage != nil {
 			claudeInfo.Usage.UsageSemantic = "anthropic"
+			if hasReportedClaudeInputUsage(claudeResponse.Usage) {
+				claudeInfo.Usage.UsageSource = "anthropic"
+			}
 			if claudeResponse.Usage.InputTokens > 0 {
 				claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 			}
