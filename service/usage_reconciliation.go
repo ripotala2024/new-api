@@ -28,6 +28,8 @@ type billingTokens struct {
 }
 
 type UsageReconciliationResult struct {
+	OriginalMultiModelBilling *dto.MultiModelBilling `json:"original_multi_model_billing,omitempty"`
+	CorrectedMultiModelBilling *dto.MultiModelBilling `json:"corrected_multi_model_billing,omitempty"`
 	CorrectedTokens  *billingTokens             `json:"corrected_tokens,omitempty"`
 	OriginalTokens   *billingTokens             `json:"original_tokens,omitempty"`
 	Receipt          *model.UsageReconciliation `json:"receipt"`
@@ -58,7 +60,7 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 		return nil, errors.New("consume log metadata is invalid; cannot safely reprice")
 	}
 	if dto.HasMultiModelBilling(other) {
-		return nil, errors.New("multi_model_reconciliation_required: single-model reconciliation is unsafe for this log")
+		return reconcileClaudeMultiModelLog(c, log, other)
 	}
 	if admin, ok := other["admin_info"].(map[string]any); ok && admin["billing_settlement_status"] == "failed" {
 		return nil, errors.New("original billing settlement is incomplete; audit required before reconciliation")
@@ -273,6 +275,8 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 	result := &UsageReconciliationResult{Receipt: receipt, AlreadyApplied: already, Status: status, FinancialApplied: true}
 	result.OriginalTokens = billingTokensFromSnapshot(receipt.OriginalLog)
 	result.CorrectedTokens = billingTokensFromSnapshot(receipt.CorrectedLog)
+	result.OriginalMultiModelBilling = multiModelBillingFromLogSnapshot(receipt.OriginalLog)
+	result.CorrectedMultiModelBilling = multiModelBillingFromLogSnapshot(receipt.CorrectedLog)
 	if !already {
 		result.RefundQuota, result.AdditionalQuota = max(0, -receipt.Delta), max(0, receipt.Delta)
 	}
