@@ -113,6 +113,20 @@ const pageTitles:Obj={overview:['经营总览','统一快照下的用量、质�
 const commonFilters=[['user_id','用户（名称 / ID）'],['token_id','令牌（名称 / ID）'],['model_name','模型名'],['group_name','分组'],['channel_id','渠道（名称 / ID）'],['request_id','Request ID'],['upstream_request_id','上游 Request ID'],['ip','IP 地址']]
 const catFilters:Obj={common:commonFilters,login:[['user_id','用户（名称 / ID）'],['login_method','登录方式'],['ip','IP 地址']],drawing:[['user_id','用户（名称 / ID）'],['channel_id','渠道（名称 / ID）'],['mj_id','绘图 ID'],['status','状态'],['action','操作']],task:[['user_id','用户（名称 / ID）'],['channel_id','渠道（名称 / ID）'],['task_id','任务 ID'],['platform','平台'],['status','状态'],['action','操作']]}
 const filterComboboxFields:Record<string,{idSuggestions?:boolean}>={user_id:{idSuggestions:true},token_id:{idSuggestions:true},channel_id:{idSuggestions:true},token_name:{},model_name:{},group_name:{},login_method:{},platform:{},status:{},action:{}}
+const filterNameFields:Record<string,string>={user_id:'username',token_id:'token_name',channel_id:'channel_name'}
+function filterInputValue(filters:Obj,field:string){return filters[field]||filters[filterNameFields[field]]||''}
+function updateFilterValue(setFilters:(next:any)=>void,field:string,value:string){
+ const nameField=filterNameFields[field]
+ const trimmed=value.trim()
+ setFilters((old:Obj)=>{
+  const next={...old,[field]:trimmed}
+  if(!nameField)return next
+  if(!trimmed){next[field]='';next[nameField]='';return next}
+  if(/^\\d+$/.test(trimmed)){next[nameField]=''}
+  else{next[field]='';next[nameField]=trimmed}
+  return next
+ })
+}
 const cols:Obj={common:['created_at','channel_id','username','token_name','group_name','type','model_name','performance','prompt_tokens','completion_tokens','quota','ip','request_id','upstream_request_id'],login:['created_at','username','user_id','login_method','ip','site'],drawing:['submit_time','mj_id','user_id','channel_id','action','status','quota'],task:['submit_time','task_id','username','platform','action','status','channel_id','quota','updated_at']}
 // Compact default layout; original granular timing/cache/name columns remain
 // available. Both request IDs are default, long UA is opt-in.
@@ -131,7 +145,7 @@ function QueryBar({category,preset,setPreset,filters,setFilters,start,end,setSta
     <Btn onClick={()=>setFilters({})}>清空</Btn><Btn type="submit" primary icon="search" disabled={busy}>查询</Btn>
    </div>
   </div>
-  {advanced&&expanded&&<div className="grid grid-cols-2 gap-3 border-t border-line pt-3 sm:grid-cols-3 xl:grid-cols-4">{(catFilters[category]||[]).map(([k,label]:any)=>filterComboboxFields[k]?<FilterCombobox key={k} field={k} category={category} label={label} idSuggestions={filterComboboxFields[k].idSuggestions===true} value={filters[k]||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,[k]:v}))} range={range} api={api}/>:<Input key={k} label={label} value={filters[k]||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,[k]:v}))} placeholder={k==='request_id'||k==='upstream_request_id'||k==='ip'||k==='mj_id'||k==='task_id'?'输入精确值或前缀':'全部'}/>)}{category==='common'&&<><Select label="日志类型" value={filters.type||'0'} onChange={(v:string)=>setFilters((old:Obj)=>({...old,type:v}))} options={[['0','全部'],...Object.entries(typeName)]}/><Select label="流式状态" value={filters.stream_status||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,stream_status:v}))} options={[['','全部'],['error','流异常']]}/></>}</div>}
+  {advanced&&expanded&&<div className="grid grid-cols-2 gap-3 border-t border-line pt-3 sm:grid-cols-3 xl:grid-cols-4">{(catFilters[category]||[]).map(([k,label]:any)=>filterComboboxFields[k]?<FilterCombobox key={k} field={k} category={category} label={label} idSuggestions={filterComboboxFields[k].idSuggestions===true} value={filterInputValue(filters,k)} onChange={(v:string)=>updateFilterValue(setFilters,k,v)} range={range} api={api}/>:<Input key={k} label={label} value={filters[k]||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,[k]:v}))} placeholder={k==='request_id'||k==='upstream_request_id'||k==='ip'||k==='mj_id'||k==='task_id'?'输入精确值或前缀':'全部'}/>)}{category==='common'&&<><Select label="日志类型" value={filters.type||'0'} onChange={(v:string)=>setFilters((old:Obj)=>({...old,type:v}))} options={[['0','全部'],...Object.entries(typeName)]}/><Select label="流式状态" value={filters.stream_status||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,stream_status:v}))} options={[['','全部'],['error','流异常']]}/></>}</div>}
  </fieldset></form></Panel>
 }
 function Metric({label,value,unit,small,accent=false}:any){return <div className="kpi rounded-xl border border-line bg-white p-4 shadow-[0_2px_6px_#132a4609]"><div className="text-xs font-medium text-muted">{label}</div><div className={'num mt-3 text-2xl font-semibold tracking-tight '+(accent?'text-accent':'text-ink')}>{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div>{small&&<div className="mt-2 text-xs text-muted">{small}</div>}</div>}
