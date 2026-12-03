@@ -1,3 +1,4 @@
+import {useNarrowLayout} from './useNarrowLayout'
 import {useConfirm} from './ConfirmDialog'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import BillPreviewTables from './BillPreviewTables'
@@ -64,6 +65,7 @@ function billAmount(job:Obj){
 
 export default function BillExportPanel({api,post,embedded=false,downloadFile,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
  const confirmAction=useConfirm()
+ const narrow=useNarrowLayout()
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
  const [start,setStart]=useState(()=>previousMonthStart(latest))
@@ -211,7 +213,7 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
 
  const history=items.filter(item=>!billActive(item))
  const visibleJob=historyDetail&&!billActive(historyDetail)?historyDetail:null
- return <div className='space-y-4'>
+ return <div className='space-y-4 bill-workspace'>
   <Panel title='账单范围' extra={embedded?<Badge tone='neutral'>嵌入只读（可预览 / 下载）</Badge>:undefined}>
    <div data-testid='bill-scope-filters' className='grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-[minmax(240px,1.1fr)_repeat(3,minmax(0,1fr))]'>
     <div className='min-w-0 space-y-1.5'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
@@ -226,7 +228,7 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
   </Panel>
   {previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Panel title='正在计算账单预览'><div className='p-5 text-sm text-muted'>{previewJob.phase} · {previewJob.done||0} / {previewJob.total||'待计算'} 天（后台任务，未生成文件）</div></Panel>}
   {preflight&&<Panel title='账单在线预览' extra={<Badge tone={preflight.incomplete?'warn':'good'}>{preflight.incomplete?'覆盖不完整':'覆盖完整'}</Badge>}>
-   <div className='grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4'>
+   <div className='bill-summary-grid grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4'>
     {[
      ['明细行数',preflight.rows],
      ['消费金额',preflight.consume_amount||'—'],
@@ -238,7 +240,7 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
      ['覆盖状态',preflight.incomplete?'存在缺口':'完整'],
     ].map(([label,value])=><div key={label}><div className='text-xs text-muted'>{label}</div><div className='mt-1 font-medium num break-all'>{typeof value==='number'?displayQuota(value):value}</div></div>)}
    </div>
-   <div className='space-y-4 border-t border-line p-5'>
+   <div className='bill-preview-body space-y-4 border-t border-line p-5'>
     <p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>。这里展示分组、模型、令牌和归属关系的汇总，生成文件前不会展示原始详单。</p>
     <BillPreviewTables preview={preflight}/>
     {embedded?<div className='rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900'>嵌入模式仅支持在线预览与结果核对；如需确认并生成账单文件，请前往独立分析站「账单中心」操作。</div>:<div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
@@ -255,10 +257,18 @@ export default function BillExportPanel({api,post,embedded=false,downloadFile,st
    {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</p>}
   </Panel>}
   <Panel title='账单历史' extra={<Btn onClick={()=>void load()}>刷新</Btn>}>
-   <div className='overflow-x-auto'><table className='min-w-[660px]'><thead><tr><th scope='col'>账期</th><th scope='col'>账单对象</th><th scope='col'>状态</th><th scope='col' className='text-right'>净消费（人民币）</th><th scope='col'>创建时间</th><th scope='col'>操作</th></tr></thead>
+   {narrow?<div data-testid='bill-history-mobile' className='bill-mobile-list'>
+    {history.map(item=><article className='bill-mobile-row' key={item.id}>
+     <div className='bill-mobile-heading'><strong>{billSubject(item.scope)}</strong><Badge tone={billTone(item.state)}>{billStates[item.state]||item.state}</Badge></div>
+     <p className='bill-mobile-meta'>{item.scope?.start_date} 至 {item.scope?.end_date}</p>
+     <dl className='bill-mobile-amounts'><div className='bill-mobile-net'><dt>净消费（人民币）</dt><dd>{billAmount(item)}</dd></div></dl>
+     <div className='flex flex-wrap items-center justify-between gap-2'><span className='text-xs text-muted'>{billTime(item.created_at)}</span><Btn onClick={()=>setHistoryDetail(item)}>{billDownloadable(item)?'查看 / 下载':'查看'}</Btn></div>
+    </article>)}
+    {!history.length&&<p className='px-4 py-6 text-center text-muted'>暂无已结束的账单</p>}
+   </div>:<div className='overflow-x-auto'><table className='min-w-[660px]'><thead><tr><th scope='col'>账期</th><th scope='col'>账单对象</th><th scope='col'>状态</th><th scope='col' className='text-right'>净消费（人民币）</th><th scope='col'>创建时间</th><th scope='col'>操作</th></tr></thead>
    <tbody>{history.map(item=><tr key={item.id} className='hover:bg-slate-50'>
     <td className='whitespace-nowrap'>{item.scope?.start_date} 至 {item.scope?.end_date}</td><td className='font-medium'>{billSubject(item.scope)}</td><td><Badge tone={billTone(item.state)}>{billStates[item.state]||item.state}</Badge></td><td className='text-right font-medium tabular-nums'>{billAmount(item)}</td><td className='whitespace-nowrap text-muted'>{billTime(item.created_at)}</td><td><Btn onClick={()=>setHistoryDetail(item)}>{billDownloadable(item)?'查看 / 下载':'查看'}</Btn></td>
-   </tr>)}</tbody></table>{!history.length&&<p className='px-5 py-10 text-center text-muted'>暂无已结束的账单</p>}</div>
+   </tr>)}</tbody></table>{!history.length&&<p className='px-5 py-10 text-center text-muted'>暂无已结束的账单</p>}</div>}
   </Panel>
   {visibleJob&&<Modal title='账单详情' onClose={()=>setHistoryDetail(null)}>
    <div className='space-y-4'>
