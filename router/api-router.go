@@ -358,6 +358,7 @@ func SetApiRouter(router *gin.Engine) {
 		// 供下游按 upstream_request_id 回查真实 usage：流式末帧丢失时下游据此避免回落本地估算。
 		// 用令牌鉴权且只能查回该令牌自己产生的日志。
 		logRoute.GET("/usage_by_request_id", middleware.TokenAuthReadOnly(), controller.GetConsumeUsageByRequestId)
+		logRoute.GET("/usage_backfill/failed", middleware.DisableCache(), middleware.AdminAuth(), controller.GetFailedUsageBackfillLogs)
 		// 同步直删（legacy）。不可删除：ops-site 的 upstream/client.go DeleteLogs 仍在消费它，
 		// 新版前端走 /system-task/log-cleanup 不等于这条没有调用方。
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)
