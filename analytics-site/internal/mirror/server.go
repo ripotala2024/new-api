@@ -37,6 +37,10 @@ type Options struct {
  EnvironmentName string
  ResourceStrategy resourceStrategy
 	Source                                                      Source
+	CCHMirrorEnabled                                           bool
+	CCHSource                                                   CCHSource
+	CCHMirrorBatch                                              int
+	CCHMirrorInterval                                           time.Duration
 	InsecureHTTP                                                bool
 	InitialDays, HistoryDays                                    int
 	Currency                                                    Currency
@@ -70,7 +74,9 @@ func envIntFrom(get func(string)string,name string, fallback, min, max int) (int
 }
 func ReadOptions()(Options,error){return readOptionsFrom(os.Getenv)}
 func readOptionsFrom(get func(string)string) (Options, error) {
-	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
+	cchSite := get("ANALYTICS_CCH_LOCAL_SITE"); if cchSite == "" { cchSite = get("ANALYTICS_LOCAL_SITE") }
+	cchSource := CCHSource{DSN: get("ANALYTICS_CCH_MIRROR_PG_DSN"), LocalSite: cchSite}
+	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}, CCHMirrorEnabled: get("ANALYTICS_CCH_MIRROR_ENABLED") == "1", CCHSource: cchSource}
  var strategyErr error
  o.ResourceStrategy,strategyErr=parseResourceStrategy(get(resourceStrategyKey));if strategyErr!=nil{return o,strategyErr}
  o.EnvironmentName=strings.TrimSpace(get("ANALYTICS_ENVIRONMENT_NAME"))
