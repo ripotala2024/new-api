@@ -51,6 +51,7 @@ type Options struct {
  CatchupBatch int
  CatchupIO int64
  PGMaintenance pgMaintenanceConfig
+ SnapshotGC snapshotGCConfig
  // Version is the build version of the executable, not an environment setting.
  Version string
 }
@@ -130,6 +131,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  o.LogCompat,err=readLogCompatConfigFrom(customerGet,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
  o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode);if err!=nil{return o,err}
+ o.SnapshotGC,err=readSnapshotGCConfig(get);if err!=nil{return o,err}
  o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
  rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
@@ -164,6 +166,7 @@ type Server struct {
 	lastResource ResourceSample
 	storageMu sync.Mutex
 	lastStorage StorageInfo
+ snapshotGC *snapshotGCController
 	backups      backupGate
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
@@ -201,6 +204,8 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, e
 	}
 	s.jobs=NewQueryJobs()
+ s.jobs.gcScope=store.beginGCScope
+ s.snapshotGC=newSnapshotGCController(o.SnapshotGC)
  if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {
@@ -211,6 +216,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
   s.selfJobs=NewQueryJobs()
+  s.selfJobs.gcScope=store.beginGCScope
  }
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  if e:=s.initPGMaintenance();e!=nil{return nil,e}
@@ -318,6 +324,9 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ // Protect snapshot selection before any HTTP handler reads Current/Version.
+ // Probe and static routes do not read immutable files.
+ if strings.HasPrefix(r.URL.Path,"/api/"){release:=s.store.beginGCScope("");defer release()}
  // A successful self-restart fences further work while the Pod terminates.
  if s.kube!=nil&&r.URL.Path!="/healthz"&&r.URL.Path!=apiPrefix+"/admin/config/k3s/restart"{
   if s.kubeRestarting.Load()||!s.kubeRestartMu.TryRLock(){fail(w,503,"K3S_RESTART_PENDING");return}
@@ -361,6 +370,8 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCAction))
  m.HandleFunc("GET "+apiPrefix+"/admin/resources/restart",s.auth(s.resourceRestartStatus))
 	m.HandleFunc("GET "+apiPrefix+"/admin/sync/status", s.auth(func(w http.ResponseWriter,r *http.Request){
 		writeJSON(w,http.StatusOK,s.syncer.Status())
@@ -1027,17 +1038,20 @@ func (s *Server) runWarm(ctx context.Context) {
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
   if s.kubeRestarting.Load(){continue}
-  m:=s.store.Current()
-  if s.runDailyWarmStep(ctx,m){continue}
-  policy:=s.cache.Policy()
-  if !policy.AutoWarm||time.Now().Before(nextAuto){continue}
-  nextAuto=time.Now().Add(20*time.Second)
-  lag:=s.autoCatchupLag(m)
-  if lag>=6*3600{continue}
-  historyAllowed:=lag<3600&&s.warmGuard.historicalAllowed()
-  if rollingTurns>=3&&historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0;continue}
-  if s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling){rollingTurns=min(3,rollingTurns+1);continue}
-  if historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0}
+  func(){
+   release:=s.store.beginGCScope("");defer release()
+   m:=s.store.Current()
+   if s.runDailyWarmStep(ctx,m){return}
+   policy:=s.cache.Policy()
+   if !policy.AutoWarm||time.Now().Before(nextAuto){return}
+   nextAuto=time.Now().Add(20*time.Second)
+   lag:=s.autoCatchupLag(m)
+   if lag>=6*3600{return}
+   historyAllowed:=lag<3600&&s.warmGuard.historicalAllowed()
+   if rollingTurns>=3&&historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0;return}
+   if s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling){rollingTurns=min(3,rollingTurns+1);return}
+   if historyAllowed&&s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily){rollingTurns=0}
+  }()
  }
 }
 func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil,"dev")}
@@ -1157,6 +1171,10 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
 	go s.runWarm(ctx)
+ gcDone:=make(chan struct{})
+ go func(){defer close(gcDone);s.runSnapshotGC(ctx)}()
+ // The GC worker must exit before the process releases its data-root lock.
+ defer func(){stop();<-gcDone}()
 	if o.Mode == "mirror" {
 		go syncer.Run(ctx, s.queueWarm)
 	}
