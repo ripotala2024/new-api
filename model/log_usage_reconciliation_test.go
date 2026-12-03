@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -359,7 +360,18 @@ func TestUsageReconciliationRejectsInvalidIdentityAndChargeBounds(t *testing.T) 
 // The fixture owns all tables; do not run this against a production DSN.
 func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
 	before, _ := setupUsageReconciliationDB(t, false)
-	require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, "idx_logs_backfill_created"))
+	if LOG_DB.Dialector.Name() == "postgres" {
+		// GORM's DropIndex uses an unqualified index name. This fixture owns
+		// a dedicated schema which is intentionally outside search_path.
+		stmt := &gorm.Statement{DB: LOG_DB}
+		require.NoError(t, stmt.Parse(&Log{}))
+		schemaName, _, qualified := strings.Cut(stmt.Schema.Table, ".")
+		require.True(t, qualified)
+		require.True(t, strings.HasPrefix(schemaName, "usage_recovery_"))
+		require.NoError(t, LOG_DB.Exec(fmt.Sprintf("DROP INDEX %q.%q", schemaName, "idx_logs_backfill_created")).Error)
+	} else {
+		require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, "idx_logs_backfill_created"))
+	}
 	require.NoError(t, LOG_DB.Migrator().DropColumn(&Log{}, "UsageBackfillStatus"))
 	require.False(t, LOG_DB.Migrator().HasColumn(&Log{}, "usage_backfill_status"))
 	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
