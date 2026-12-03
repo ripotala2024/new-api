@@ -1,6 +1,6 @@
 # 2026-12-03 main catch-up：基线、增量及验收台账
 
-状态：Phase 1 文件树复核完成；完整 Git merge-tree 预演、Phase 2–6 验收均未完成。该台账不代表可合并或可生产部署。
+状态：Phase 1 文件树复核完成；Phase 2–3 独立服务源码已精确迁移，配套排行工具及既有 CI 已迁移。完整 Git merge-tree 预演和 Phase 2–6 功能验收仍未完成。该台账不代表可合并或可生产部署。
 
 ## 基线与历史
 
@@ -60,7 +60,24 @@ git diff --name-status -M 640e3313ee9393ef37eea7d484a0c2408f56bee6 536e4a615bbad
 - K3s dry-run、升级及回退，在隔离环境不接生产凭据；不部署生产。
 - Advisor #46 基线稳定后独立迁移到 RelayKit 与新版 UI。
 
-## 248 条独立目录以外的增量路径（待语义处理）
+## 2026-12-03 分阶段实施记录
+
+| 阶段 | 提交 | 实际状态 |
+|---|---|---|
+| 1 | eac40b86bfe20847ac11dde3ffa21ea67febe4ef | 文件树复核及初版台账，真实 Git 预演未获得结果 |
+| 2 | be2f13967ab4d07219123d4cc713d1e5fb779a68 | analytics-site 完整目录树迁入，核验 SHA 与固定 main 完全一致；接口/构建/运行验收待执行 |
+| 3 | 1b83a6179af3ad11e72f6bb3159a5a30270a0a0f | ops-site 完整目录树迁入，核验 SHA 与固定 main 完全一致；接口/构建/运行验收待执行 |
+| 2/6 | cfe3675a6ee416893ada35a4413bada088dd6c42 | tools/ranking-lab 完整迁入（32 条增量） |
+| 6 | 2765bf87b509867bfda2e1c927bef92b2a6a4090 | 6 个原有独立服务 CI 工作流精确迁入；仅 CI/隔离 fixture 验证，不是生产部署 |
+| 1/6 | d8a25ec3d4c12617d55ad16792a6e737acb6ad3d | 新增仅针对本集成 PR 的完整 Git 历史只读预演工作流，执行两种 merge-tree 并上传 path-only 证据；执行结果待查 |
+
+以上通过非强制更新写入 integration 分支。保留同步分支原核心代码与 RelayKit/TokenKit、新版 UI、dev 安全配置；没有写入 main、同步目标分支或 PR #46。
+
+724/934 条增量完成源码级精确迁移（686 条独立服务增量、32 条排行工具、6 条原有 CI）。其余 210 条（含全部 79 条重叠路径）待核对、迁移或有理由明确排除。此数字不是冲突解决率。根 .env.local 仍不在集成树；分析站 K3s Secret 模板的凭据项为空，运管站示例中的非空密码/密钥字段未引入新的非空值；完整 secrets 安全扫描未执行。
+
+新增预演工作流是本次实施额外增加的取证工具，尚未获得真实仓库运行结果。该工作流不修改远端分支，只读取 Git 对象；归档内容为冲突路径和分类。测试结果必须来自该集成候选 SHA 对应的真实运行；不能用 main、其他 PR 的成功替代。PR 必须保持 Draft，直到 210 条剩余项、真实冲突、三服务契约、核心计费及三库/UI/部署验收全部收口，并建立 main 真实父提交关系。
+
+## 248 条独立目录以外的增量路径（含 38 条已迁移）
 
 M=修改、A=新增、D=删除。以下包括 79 条同路径重叠和 169 条其余路径，不能因为无同路径重叠就假定可直接复制。同步目录之外未迁移的路径以此表为核查起点。
 
@@ -71,12 +88,12 @@ M=修改、A=新增、D=删除。以下包括 79 条同路径重叠和 169 条�
 | `.claude/skills/ops-site-dingtalk-publish/scripts/publish.sh` | A | 非重叠路径（仍需语义核对） | 待核对 |
 | `.cnb.yml` | M | 非重叠路径（仍需语义核对） | 待核对 |
 | `.env.example` | M | 双方修改 | 待核对 |
-| `.github/workflows/analytics-embed-cache.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `.github/workflows/analytics-k3s-package.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `.github/workflows/analytics-low-memory-stress.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `.github/workflows/analytics-mirror.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `.github/workflows/analytics-p1.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `.github/workflows/ops-analytics-embed.yml` | A | 非重叠路径（仍需语义核对） | 待核对 |
+| `.github/workflows/analytics-embed-cache.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `.github/workflows/analytics-k3s-package.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `.github/workflows/analytics-low-memory-stress.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `.github/workflows/analytics-mirror.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `.github/workflows/analytics-p1.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `.github/workflows/ops-analytics-embed.yml` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
 | `.gitignore` | M | 双方修改 | 待核对 |
 | `CHANGELOG.md` | M | 非重叠路径（仍需语义核对） | 待核对 |
 | `common/hash.go` | M | 非重叠路径（仍需语义核对） | 待核对 |
@@ -226,38 +243,38 @@ M=修改、A=新增、D=删除。以下包括 79 条同路径重叠和 169 条�
 | `service/usage_reconciliation.go` | A | 非重叠路径（仍需语义核对） | 待核对 |
 | `service/usage_reconciliation_test.go` | A | 非重叠路径（仍需语义核对） | 待核对 |
 | `token-portal/web/src/features/token-query/components/LogFilters.tsx` | M | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/README.md` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/design-analytics-site.md` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/design-phase2.md` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase1-implementation-status.md` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase1-log-compatibility.md` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase1_low_resource.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase1_mixed_rollup.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase1_scale_gate.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase3_gg.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase3_h3.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase3_incremental.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/phase3_real.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/ranking_lab.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/requirements-pg.txt` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/requirements.txt` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/run-phase3.sh` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/run.sh` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/scripts/analytics-source-schema.sql` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/scripts/mirror_export.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/scripts/pg_ranking_benchmark.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/scripts/test_pg_ranking_benchmark.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_cli_wrappers.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase1_checkpoint.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase1_low_resource.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase1_mixed_rollup.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase1_scale_gate.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase3_gg.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase3_h3.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase3_incremental.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_phase3_real.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/test_ranking_lab.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
-| `tools/ranking-lab/validate.py` | A | 非重叠路径（仍需语义核对） | 待核对 |
+| `tools/ranking-lab/README.md` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/design-analytics-site.md` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/design-phase2.md` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase1-implementation-status.md` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase1-log-compatibility.md` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase1_low_resource.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase1_mixed_rollup.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase1_scale_gate.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase3_gg.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase3_h3.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase3_incremental.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/phase3_real.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/ranking_lab.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/requirements-pg.txt` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/requirements.txt` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/run-phase3.sh` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/run.sh` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/scripts/analytics-source-schema.sql` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/scripts/mirror_export.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/scripts/pg_ranking_benchmark.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/scripts/test_pg_ranking_benchmark.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_cli_wrappers.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase1_checkpoint.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase1_low_resource.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase1_mixed_rollup.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase1_scale_gate.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase3_gg.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase3_h3.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase3_incremental.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_phase3_real.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/test_ranking_lab.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
+| `tools/ranking-lab/validate.py` | A | 非重叠路径（仍需语义核对） | 已精确迁移，待验收 |
 | `web/classic/src/App.jsx` | M | 原路径移除/重定位 → 新版功能核对，禁止恢复Classic | 待核对 |
 | `web/classic/src/components/layout/SiderBar.jsx` | M | 原路径移除/重定位 → 新版功能核对，禁止恢复Classic | 待核对 |
 | `web/classic/src/components/table/channels/ChannelsColumnDefs.jsx` | M | 原路径移除/重定位 → 新版功能核对，禁止恢复Classic | 待核对 |
