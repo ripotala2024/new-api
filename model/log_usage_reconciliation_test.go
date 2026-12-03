@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
@@ -30,13 +31,13 @@ func setupUsageReconciliationDB(t *testing.T, separateLogs bool) (*Log, *Log) {
 		mysqlFixture := false
 		if dsn := os.Getenv("USAGE_RECOVERY_PG_TEST_DSN"); dsn != "" {
 			// Only create/drop a newly generated test schema, never existing tables.
-			name := "usage_recovery_" + common.Sha256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano())))[:16]
+			name := "usage_recovery_" + fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano()))))[:16]
 			schemaName = name
 			db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: name + "."}})
 			require.NoError(t, err)
 			require.NoError(t, db.Exec(`CREATE SCHEMA "`+name+`"`).Error)
 		} else if dsn := os.Getenv("USAGE_RECOVERY_MYSQL_TEST_DSN"); dsn != "" {
-			prefix := "ur_" + common.Sha256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano())))[:16] + "_"
+			prefix := "ur_" + fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano()))))[:16] + "_"
 			db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: prefix}})
 			mysqlFixture = true
 		} else {
@@ -352,4 +353,23 @@ func TestUsageReconciliationRejectsInvalidIdentityAndChargeBounds(t *testing.T) 
 	var user User
 	require.NoError(t, DB.First(&user, before.UserId).Error)
 	assert.Equal(t, 9000, user.Quota)
+}
+
+// Exercise adding the new materialized status to an already populated log table.
+// The fixture owns all tables; do not run this against a production DSN.
+func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
+	before, _ := setupUsageReconciliationDB(t, false)
+	require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, "idx_logs_backfill_created"))
+	require.NoError(t, LOG_DB.Migrator().DropColumn(&Log{}, "UsageBackfillStatus"))
+	require.False(t, LOG_DB.Migrator().HasColumn(&Log{}, "usage_backfill_status"))
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
+	require.True(t, LOG_DB.Migrator().HasColumn(&Log{}, "usage_backfill_status"))
+	require.True(t, LOG_DB.Migrator().HasIndex(&Log{}, "idx_logs_backfill_created"))
+	var historical Log
+	require.NoError(t, LOG_DB.First(&historical, before.Id).Error)
+	assert.Equal(t, before.RequestId, historical.RequestId)
+	assert.Equal(t, before.Other, historical.Other)
+	assert.Equal(t, before.Quota, historical.Quota)
+	// Column creation must not fabricate a historical backfill result.
+	assert.Empty(t, historical.UsageBackfillStatus)
 }
