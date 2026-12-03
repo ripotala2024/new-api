@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Estimated Token Billing": "Facturation des jetons estimés",
+    "Estimated token billing enabled": "Facturation des jetons estimés activée",
+    "Estimated token billing disabled": "Facturation des jetons estimés désactivée",
+    "Estimated token billing disabled (use reported or recovered usage)": "Facturation des jetons estimés désactivée (utilisation déclarée ou récupérée)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

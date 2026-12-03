@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Estimated Token Billing": "Tính phí token ước tính",
+    "Estimated token billing enabled": "Đã bật tính phí token ước tính",
+    "Estimated token billing disabled": "Đã tắt tính phí token ước tính",
+    "Estimated token billing disabled (use reported or recovered usage)": "Đã tắt tính phí token ước tính (dùng lượng sử dụng được báo cáo hoặc truy xuất)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

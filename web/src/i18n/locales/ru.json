@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Estimated Token Billing": "Оплата по оценке токенов",
+    "Estimated token billing enabled": "Оплата по оценке токенов включена",
+    "Estimated token billing disabled": "Оплата по оценке токенов отключена",
+    "Estimated token billing disabled (use reported or recovered usage)": "Оплата по оценке токенов отключена (по переданным или восстановленным данным)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

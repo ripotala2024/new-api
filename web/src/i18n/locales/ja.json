@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Estimated Token Billing": "推定トークン課金",
+    "Estimated token billing enabled": "推定トークン課金を有効にしました",
+    "Estimated token billing disabled": "推定トークン課金を無効にしました",
+    "Estimated token billing disabled (use reported or recovered usage)": "推定トークン課金は無効です（報告または取得した使用量を使用）",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

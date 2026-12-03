@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Estimated Token Billing": "Estimated Token Billing",
+    "Estimated token billing enabled": "Estimated token billing enabled",
+    "Estimated token billing disabled": "Estimated token billing disabled",
+    "Estimated token billing disabled (use reported or recovered usage)": "Estimated token billing disabled (use reported or recovered usage)",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
