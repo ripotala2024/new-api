@@ -76,6 +76,8 @@ func NewCCHMirror(root string, source CCHSource, batchSize int, interval time.Du
 }
 
 func (m *CCHMirror) Status() CCHMirrorStatus {
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := m.status
