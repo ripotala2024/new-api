@@ -341,6 +341,7 @@ func decodeCCHUsageRow(raw []byte, localSite string) (CCHUsageFact, error) {
 		return CCHUsageFact{}, errors.New("invalid CCH usage source row")
 	}
 	return CCHUsageFact{
+		RequestID:           stringValue(value["request_id"]),
 		SourceSite:          localSite,
 		CCHRequestID:        stringValue(value["cch_request_id"]),
 		UsageLedgerID:       int64Value(value["id"]),
@@ -348,6 +349,8 @@ func decodeCCHUsageRow(raw []byte, localSite string) (CCHUsageFact, error) {
 		CompletionTokens:    int64Value(value["output_tokens"]),
 		CacheReadTokens:     int64Value(value["cache_read_input_tokens"]),
 		CacheCreationTokens: int64Value(value["cache_creation_input_tokens"]),
+		CacheCreation5mTokens: int64Value(value["cache_creation_5m_input_tokens"]),
+		CacheCreation1hTokens: int64Value(value["cache_creation_1h_input_tokens"]),
 		CostUSD:              cchFloatValue(value["cost_usd"]),
 		StatusCode:          intPointer(value["status_code"]),
 		IsSuccess:            boolValue(value["is_success"]),
