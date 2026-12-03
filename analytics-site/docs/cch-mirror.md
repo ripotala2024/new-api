@@ -92,3 +92,28 @@ analytics-site 不直接扣款、退款或修改余额。运管平台的处理�
 - 再逐步缩短 CCH PG 热数据保留；
 - New API 通过 CCH lookup 获取确认用量并执行幂等结算；
 - 不因镜像延迟直接退款。
+
+## 当前 worker 配置
+
+启用独立 worker 时设置 ANALYTICS_CCH_MIRROR_ENABLED=1，并配置 ANALYTICS_CCH_MIRROR_PG_DSN。默认复用 ANALYTICS_LOCAL_SITE，也可用 ANALYTICS_CCH_LOCAL_SITE 覆盖。批大小由 ANALYTICS_CCH_MIRROR_BATCH_SIZE 控制（默认 500），轮询间隔由 ANALYTICS_CCH_MIRROR_INTERVAL_SECONDS 控制（默认 60 秒）。未启用时不会连接 CCH，也不会改变现有 New API 镜像。
+
+worker 将数据写入 analytics 数据目录下的 cch/requests、cch/attempts、cch/usage 三类 Parquet 分片，并在 cch/state.json 保存两个 keyset 游标。服务状态可通过 GET /api/analytics/v1/admin/cch-mirror/status 查看。
+
+## DuckDB 查询示例
+
+请求分片可能因为 CCH 的 updated_at 修正而包含同一个 source_row_id 的多个版本，统计前应取最新版本：
+
+    WITH latest AS (
+      SELECT *, row_number() OVER (
+        PARTITION BY source_site_id, source_row_id
+        ORDER BY updated_at DESC
+      ) AS rn
+      FROM read_parquet('/data/cch/requests/*.parquet')
+    )
+    SELECT count(*) AS fake200_terminal_count
+    FROM latest
+    WHERE rn = 1
+      AND fake200_detected
+      AND terminal_failure;
+
+用量总账只按 usage_ledger_id 去重；attempt 分片用于重试链路分析，不能直接累加成客户请求数。
