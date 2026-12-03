@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -386,21 +388,68 @@ func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
 	assert.Empty(t, historical.UsageBackfillStatus)
 }
 
-func TestUsageReconciliationRejectsUnvalidatedLiveCacheAndBatch(t *testing.T) {
-	for _, mode := range []string{"redis", "batch"} {
-		t.Run(mode, func(t *testing.T) {
-			before, after := setupUsageReconciliationDB(t, false)
-			common.RedisEnabled = mode == "redis"
-			common.BatchUpdateEnabled = mode == "batch"
-			_, _, err := ApplyUsageReconciliation(before, after, 9)
-			require.ErrorIs(t, err, ErrUsageReconciliationConflict)
-			common.RedisEnabled, common.BatchUpdateEnabled = false, false
-			var receipts int64
-			require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
-			assert.Zero(t, receipts)
-			var user User
-			require.NoError(t, DB.First(&user, 1).Error)
-			assert.Equal(t, 9000, user.Quota)
-		})
-	}
+func TestUsageReconciliationSupportsBatchUpdates(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	common.BatchUpdateEnabled = true
+	_, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	var user User
+	require.NoError(t, DB.First(&user, 1).Error)
+	assert.Equal(t, 9800, user.Quota)
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, 9800, token.RemainQuota)
+}
+
+func TestUsageReconciliationRequiresReadyRedisForAdditionalCharge(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	before.Quota, after.Quota = 1000, 1200
+	common.RedisEnabled = true
+	common.RDB = nil
+	_, _, err := ApplyUsageReconciliation(before, after, 9)
+	require.ErrorIs(t, err, ErrUsageReconciliationConflict)
+	var receipts int64
+	require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
+	assert.Zero(t, receipts)
+	var user User
+	require.NoError(t, DB.First(&user, 1).Error)
+	assert.Equal(t, 9000, user.Quota)
+}
+
+func TestUsageReconciliationSupportsRedisAndBatchUpdates(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	before.Quota, after.Quota = 1000, 1200
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	oldRDB, oldRedis, oldBatch := common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+	common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = client, true, true
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldRDB, oldRedis, oldBatch
+		require.NoError(t, client.Close())
+	})
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", 1).Update("auth_version", 1).Error)
+	var user User
+	require.NoError(t, DB.First(&user, 1).Error)
+	require.NoError(t, populateUserCache(user))
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+
+	_, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	var storedUser User
+	require.NoError(t, DB.First(&storedUser, 1).Error)
+	assert.Equal(t, 8800, storedUser.Quota)
+	var storedToken Token
+	require.NoError(t, DB.First(&storedToken, 1).Error)
+	assert.Equal(t, 8800, storedToken.RemainQuota)
+	cachedUser, err := cacheGetUserBase(1)
+	require.NoError(t, err)
+	assert.Equal(t, 8800, cachedUser.Quota)
+	cachedToken, err := cacheGetTokenByKey("token")
+	require.NoError(t, err)
+	assert.Equal(t, 8800, cachedToken.RemainQuota)
 }
