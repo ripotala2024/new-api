@@ -10,9 +10,9 @@
 
 | 数据集 | 粒度 | 用途 |
 | --- | --- | --- |
-| \`cch_request_fact\` | 一条 CCH 请求 | 最终状态、fake 200、fallback 是否成功 |
-| \`cch_attempt_fact\` | 一个 provider chain attempt | 渠道重试、供应商错误、渠道健康 |
-| \`cch_usage_fact\` | 一条 usage ledger | CCH 用量证据和对账辅助 |
+| `cch_request_fact` | 一条 CCH 请求 | 最终状态、fake 200、fallback 是否成功 |
+| `cch_attempt_fact` | 一个 provider chain attempt | 渠道重试、供应商错误、渠道健康 |
+| `cch_usage_fact` | 一条 usage ledger | CCH 用量证据和对账辅助 |
 
 CCH attempt 不能当作客户请求计数。客户请求、计费和退款仍以 New API fact 为准。
 
@@ -20,32 +20,32 @@ CCH attempt 不能当作客户请求计数。客户请求、计费和退款仍�
 
 镜像必须保存以下关联关系：
 
-\`\`\`
+```
 new_api.request_id
   -> new_api.upstream_request_id (当前 CCH 集成中为 cch_request_id)
   -> cch.message_request.cch_request_id
   -> cch.message_request.upstream_request_id (供应商 request id)
-\`\`\`
+```
 
-所有分析主键都要带 \`source_site_id\`，避免中国主站、国际主站及其他业务站的 ID 冲突。
+所有分析主键都要带 `source_site_id`，避免中国主站、国际主站及其他业务站的 ID 冲突。
 
 ## fake 200 规则
 
-analytics-site 在本地 DuckDB 处理中解析 \`provider_chain\`，不在 CCH PostgreSQL 上执行 JSON 展开。
+analytics-site 在本地 DuckDB 处理中解析 `provider_chain`，不在 CCH PostgreSQL 上执行 JSON 展开。
 
-- \`FAKE_200_*\` 标记出现在顶层错误或 provider chain 错误字段中：\`explicit_fake200_marker\`
-- 只有 \`statusCodeInferred=true\` 而没有标记：\`status_inferred_only\`
-- fake 200 且最终状态为 2xx：\`fallback_success_after_fake200\`
-- fake 200 且最终状态为非 2xx：\`terminal_failure_after_fake200\`
+- `FAKE_200_*` 标记出现在顶层错误或 provider chain 错误字段中：`explicit_fake200_marker`
+- 只有 `statusCodeInferred=true` 而没有标记：`status_inferred_only`
+- fake 200 且最终状态为 2xx：`fallback_success_after_fake200`
+- fake 200 且最终状态为非 2xx：`terminal_failure_after_fake200`
 - 没有真实用量时只能是 pending/candidate，不能直接退款
 
-当前仓库中的 \`ClassifyCCHFake200\` 和相关测试覆盖上述分类。历史记录若只保留了状态码而没有 provider chain，应标记为近似候选，不能视为确认退款。
+当前仓库中的 `ClassifyCCHFake200` 和相关测试覆盖上述分类。历史记录若只保留了状态码而没有 provider chain，应标记为近似候选，不能视为确认退款。
 
 ## 同步原则
 
-1. \`message_request\` 使用 \`updated_at,id\` 增量游标；如果旧版本没有 \`updated_at\`，使用最近修正窗口，并尽快补齐字段。
-2. \`usage_ledger\` 使用追加型 \`created_at,id\` 游标。
-3. 使用 keyset pagination，禁止 \`OFFSET\` 和大范围 JSONB 展开。
+1. `message_request` 使用 `updated_at,id` 增量游标；如果旧版本没有 `updated_at`，使用最近修正窗口，并尽快补齐字段。
+2. `usage_ledger` 使用追加型 `created_at,id` 游标。
+3. 使用 keyset pagination，禁止 `OFFSET` 和大范围 JSONB 展开。
 4. 每批有行数、字节数和 PostgreSQL statement timeout 限制。
 5. 请求记录允许后续更新；镜像发布前要执行最近窗口修正。
 6. CCH PG 只使用独立只读账号，analytics-site 不写入 CCH。
@@ -82,9 +82,9 @@ analytics-site 不直接扣款、退款或修改余额。运管平台的处理�
 
 ### Phase 3：统一分析视图
 
-- New API request fact 与 CCH request fact 按 \`source_site_id,cch_request_id\` 关联；
+- New API request fact 与 CCH request fact 按 `source_site_id,cch_request_id` 关联；
 - 日志查询和 fake 200 查询迁移到 DuckDB；
-- 运管平台增加 \`cch_fake200\` 异常类型。
+- 运管平台增加 `cch_fake200` 异常类型。
 
 ### Phase 4：归档和账务回补
 
