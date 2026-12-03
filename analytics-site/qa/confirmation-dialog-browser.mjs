@@ -136,3 +136,46 @@ test('快照回退和共享任务停止使用明确的站内确认，取消不�
  assert.deepEqual(native,[])
  assert.deepEqual(errors,[])
 })
+
+test('批量 GC 一次授权、展示累计进度并按任务 ID 停止',async t=>{
+ const {page,errors,native,snapshot}=await setup(t)
+ const posted=[]
+ const plan={current:snapshot.snapshot_id,plan_sha256:'a'.repeat(64),expired_manifests:200,unreferenced_parquet:800,reclaimable_bytes:10800000000}
+ let state={state:'success',action:'preview',plan}
+ let mode='manual'
+ const bulk={phase:'sweeping',total_manifests:200,total_parquet:800,removed_manifests:200,removed_parquet:312,removed_dirs:0,batches:1,remaining:488}
+ await page.route('**/api/analytics/v1/snapshots',r=>r.fulfill({json:[snapshot]}))
+ await page.route('**/api/analytics/v1/admin/storage/gc',r=>{
+  if(r.request().method()==='POST'){
+   const body=r.request().postDataJSON();posted.push(body)
+   if(body.action==='bulk')state={state:'running',action:'bulk',job_id:'gc-bulk-1',plan,bulk}
+   if(body.action==='cancel')state={state:'canceled',action:'bulk',job_id:'gc-bulk-1',bulk:{...bulk,phase:'canceled'}}
+   return r.fulfill({json:state})
+  }
+  return r.fulfill({json:{config:{mode,batch:512,interval_seconds:600},status:state,capacity_known:true,capacity_bytes:20000000000,free_bytes:8000000000,used_percent:60}})
+ })
+ await open(page,'快照管理')
+ const trigger=page.getByRole('button',{name:'批量安全回收',exact:true})
+ await trigger.click()
+ const confirm=dialog(page,'确认批量安全回收')
+ await confirm.getByRole('button',{name:'取消',exact:true}).click()
+ await confirm.waitFor({state:'hidden'})
+ assert.deepEqual(posted,[])
+ await trigger.click()
+ await confirm.getByRole('button',{name:'开始批量回收',exact:true}).click()
+ const progress=page.getByTestId('snapshot-gc-bulk')
+ await progress.getByRole('progressbar',{name:'批量回收进度'}).waitFor()
+ assert.equal(await progress.getByRole('progressbar').getAttribute('aria-valuenow'),'51')
+ assert.ok(await trigger.isDisabled())
+ if(artifactDir)await page.screenshot({path:path.join(artifactDir,'snapshot-gc-bulk.png')})
+ // Return to the page: the job is server-side, not tied to a browser click loop.
+ await page.reload()
+ await page.locator('aside').getByRole('button',{name:'快照管理',exact:true}).click()
+ await page.getByRole('button',{name:'停止批量回收',exact:true}).click()
+ await progress.getByText(/本次未回收项可能/).waitFor()
+ assert.deepEqual(posted,[{action:'bulk',current:plan.current,plan_sha256:plan.plan_sha256},{action:'cancel',job_id:'gc-bulk-1'}])
+ assert.equal(await page.getByRole('button',{name:'停止批量回收',exact:true}).count(),0)
+ assert.ok(await trigger.isDisabled())
+ assert.deepEqual(native,[])
+ assert.deepEqual(errors,[])
+})
