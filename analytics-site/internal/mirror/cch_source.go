@@ -113,7 +113,7 @@ func (s CCHSource) PullRequests(ctx context.Context, after CCHMirrorCursor, cuto
 		_ = tx.Rollback(cleanup)
 	}()
 
-	const projection = \`
+	const projection = `
 		id,
 		extract(epoch from created_at)::bigint AS created_at,
 		extract(epoch from COALESCE(updated_at, created_at))::bigint AS updated_at,
@@ -123,8 +123,8 @@ func (s CCHSource) PullRequests(ctx context.Context, after CCHMirrorCursor, cuto
 		left(error_message, 4096) AS error_message,
 		provider_chain,
 		cost_usd::double precision AS cost_usd
-	\`
-	query := fmt.Sprintf(\`
+	`
+	query := fmt.Sprintf(`
 		SELECT q.cursor_stamp, q.id, to_jsonb(q) - 'cursor_stamp'
 		FROM (
 			SELECT
@@ -138,7 +138,7 @@ func (s CCHSource) PullRequests(ctx context.Context, after CCHMirrorCursor, cuto
 			LIMIT $4
 		) q
 		ORDER BY q.cursor_stamp, q.id
-	\`, projection)
+	`, projection)
 
 	rows, err := tx.Query(ctx, query, after.Stamp, after.ID, cutoffUnix, limit+1)
 	if err != nil {
@@ -220,7 +220,7 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 		_ = tx.Rollback(cleanup)
 	}()
 
-	const projection = \`
+	const projection = `
 		id,
 		request_id,
 		COALESCE(cch_request_id, '') AS cch_request_id,
@@ -234,8 +234,8 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 		cache_creation_1h_input_tokens,
 		cost_usd::double precision AS cost_usd,
 		extract(epoch from created_at)::bigint AS created_at
-	\`
-	query := fmt.Sprintf(\`
+	`
+	query := fmt.Sprintf(`
 		SELECT q.cursor_stamp, q.id, to_jsonb(q) - 'cursor_stamp'
 		FROM (
 			SELECT
@@ -248,7 +248,7 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 			LIMIT $4
 		) q
 		ORDER BY q.cursor_stamp, q.id
-	\`, projection)
+	`, projection)
 
 	rows, err := tx.Query(ctx, query, after.Stamp, after.ID, cutoffUnix, limit+1)
 	if err != nil {
