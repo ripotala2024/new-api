@@ -85,12 +85,14 @@ func (s *AnalyticsBillService) Start(_ context.Context, jobID string) error {
 		s.mu.Unlock()
 		return nil
 	}
+	releaseSnapshot:=s.Runner.store.beginGCScope(job.Scope.SnapshotID)
 	runCtx, cancel := context.WithCancel(s.ctx)
 	s.running[jobID] = cancel
 	s.workers.Add(1)
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
+		defer releaseSnapshot()
 		defer func() {
 			cancel()
 			s.mu.Lock()
