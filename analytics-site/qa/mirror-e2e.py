@@ -90,6 +90,7 @@ def check():
         count=request("/query-jobs/"+count["id"]+("?waiter_id="+count_waiter if count_waiter else ""))
         if count["state"]!="success":time.sleep(0.2)
     assert count["state"]=="success" and count["result"]["total"]==page["total"],count
+    assert int(count["result"]["consume_quota"])==15,count
     assert page["total"]==4 and len(page["items"])==2 and page["next_cursor"],page
     next_page=get(q,"logs",{"limit":2,"cursor":page["next_cursor"]})["data"]
     assert len(next_page["items"])==2,next_page
