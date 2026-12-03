@@ -87,7 +87,7 @@ func(s Source) pgFilterOptions(ctx context.Context,category,field,term string)(o
   query=`SELECT DISTINCT model_name FROM public.models WHERE coalesce(model_name,'')<>'' AND model_name ILIKE $1 ESCAPE '!' ORDER BY model_name LIMIT 31`
   args=[]any{pattern}
  case "group_name":
-  query=`SELECT value FROM (SELECT trim(coalesce("group",'')) AS value FROM public.users UNION SELECT trim(coalesce("group",'')) AS value FROM public.tokens UNION SELECT trim(coalesce("group",'')) AS value FROM public.channels UNION SELECT trim(a."group") AS value FROM public.abilities a UNION SELECT trim(jsonb_array_elements_text(CASE WHEN t.groups ~ '^\\s*\\[' THEN t.groups::jsonb ELSE '[]'::jsonb END)) AS value FROM public.tokens t) groups WHERE value<>'' AND value ILIKE $1 ESCAPE '!' ORDER BY value LIMIT 31`
+  query=`SELECT value FROM (SELECT trim(coalesce("group",'')) AS value FROM public.users UNION SELECT trim(coalesce("group",'')) AS value FROM public.tokens UNION SELECT trim(coalesce("group",'')) AS value FROM public.channels UNION SELECT trim(a."group") AS value FROM public.abilities a UNION SELECT trim(jsonb_array_elements_text(CASE WHEN left(ltrim(t.groups),1)='[' THEN t.groups::jsonb ELSE '[]'::jsonb END)) AS value FROM public.tokens t) groups WHERE value<>'' AND value ILIKE $1 ESCAPE '!' ORDER BY value LIMIT 31`
   args=[]any{pattern}
  default:
   tables:=map[string]string{"login_method":"login_logs","mj_id":"midjourneys","task_id":"tasks","platform":"tasks","status":"tasks","action":"tasks"}
