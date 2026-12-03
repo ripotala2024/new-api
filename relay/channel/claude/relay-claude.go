@@ -814,6 +814,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
+	info.ClaudeIterations.ObserveResponse(&claudeResponse)
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
 	}
@@ -920,6 +921,12 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	}
+	info.ClaudeIterations.ObserveResponse(&claudeResponse)
+	if claudeResponse.Usage != nil {
+		info.ClaudeIterations.Finish(claudeResponse.Usage.Iterations, claudeResponse.StopReason != "")
+	} else {
+		info.ClaudeIterations.Finish(nil, claudeResponse.StopReason != "")
 	}
 	maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
 	if claudeInfo.Usage == nil {

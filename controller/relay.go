@@ -122,6 +122,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	// Advisor stays closed until independent settlement and downstream readers
+	// are available. Reject before reserving funds or selecting another attempt.
+	if claudeRequest, ok := request.(*dto.ClaudeRequest); ok {
+		if err := dto.RejectClaudeAdvisorUntilBillingReady(claudeRequest.Tools); err != nil {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
+	}
+
 	// 身份意图拦截：四种 RelayFormat 均接入（OpenAI / Claude / Gemini / Responses）
 	if service.IsInterceptableRelayFormat(relayFormat) {
 		if input, ok := request.(dto.IntentInput); ok {

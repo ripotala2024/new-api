@@ -555,6 +555,9 @@ func (c *ClaudeResponse) GetClaudeError() *types.ClaudeError {
 }
 
 type ClaudeUsage struct {
+	// Preserve the provider's cumulative per-inference breakdown, including
+	// unknown types and explicit [] vs omitted, when a native reply is re-encoded.
+	Iterations               json.RawMessage           `json:"iterations,omitempty"`
 	InputTokens              int                       `json:"input_tokens"`
 	CacheCreationInputTokens int                       `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                       `json:"cache_read_input_tokens"`

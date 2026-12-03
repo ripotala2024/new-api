@@ -87,6 +87,9 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
+	// Attempt-local evidence; never mix usage from distinct upstream retries.
+	ClaudeIterations dto.ClaudeIterationSnapshot
+
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string
@@ -194,6 +197,7 @@ type RelayInfo struct {
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.ClaudeIterations = dto.ClaudeIterationSnapshot{}
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
