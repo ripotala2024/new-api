@@ -126,10 +126,25 @@ export interface ToolSurchargeItem {
   price: number
 }
 
+export interface UsageBackfillInfo {
+  status?: string
+  reason?: string
+  attempts?: number
+  elapsed_ms?: number
+  checked_at?: number
+  source?: string
+  upstream_stream_status?: string
+  upstream_stream_end_reason?: string
+  upstream_stream_abnormal?: boolean
+  usage_recovered_from_upstream?: boolean
+}
+
 export interface LogOtherData {
   client_info?: ClientInfoData
   admin_info?: {
     request_policy?: PolicyEvent[]
+    usage_backfill?: UsageBackfillInfo
+    billing_settlement_status?: string
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]
