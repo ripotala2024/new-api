@@ -60,3 +60,33 @@
 .lt-tooltip-note{color:#a4c8bf;font-size:10px;margin-top:5px}
 @media(max-width:640px){.lt-hint{font-size:10px;padding:8px 11px}.lt-table th,.lt-table td{padding-left:8px;padding-right:8px}.lt-table td{height:46px}.lt-table .lt-expand-cell{padding:0 6px}.lt-value{min-height:24px}.lt-token-sub .lt-value{min-height:18px}}
 @media(prefers-reduced-motion:reduce){.lt-table td,.lt-value,.lt-expand-cell svg{transition:none}}
+
+/* Independent narrow list; keeps the user's selected columns and exact-copy
+   semantics, while important fields remain visible without table scrolling. */
+.lt-mobile{min-width:0;font-variant-numeric:tabular-nums}
+.lt-mobile-hint{margin:0;padding:8px 12px;border-bottom:1px solid #edf1f6;color:#68788c;font-size:11px;line-height:1.45}
+.lt-mobile-row{padding:11px 12px;border-bottom:1px solid #e2e8f0;min-width:0;display:grid;gap:8px}
+.lt-mobile-row:last-child{border-bottom:0}
+.lt-mobile-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px}
+.lt-mobile-name{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0}
+.lt-mobile-name>div{min-width:0;max-width:100%}
+.lt-mobile-time{flex-basis:100%;color:#68788c}
+.lt-mobile-right{min-width:0;max-width:140px;display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+.lt-mobile-cost{text-align:right;max-width:100%;display:flex;flex-direction:column;align-items:flex-end}
+.lt-mobile-cost .lt-value{color:#126f68;font-size:14px;font-weight:700}
+.lt-mobile-detail{min-height:30px;padding:5px 2px}
+.lt-mobile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;min-width:0}
+.lt-mobile-field{min-width:0;display:flex;flex-direction:column;gap:1px}
+.lt-mobile-field>div{min-width:0}
+.lt-mobile-label{color:#68788c;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+.lt-mobile .lt-value{max-width:100%;min-width:0;min-height:25px;white-space:normal}
+.lt-mobile .lt-value-text{white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
+.lt-mobile .lt-user{align-items:flex-start}
+.lt-mobile .lt-avatar{width:19px;height:19px;line-height:19px}
+.lt-mobile .lt-performance{flex-wrap:wrap;min-width:0}
+.lt-mobile-performance,.lt-mobile-user_agent,.lt-mobile-request_id,.lt-mobile-upstream_request_id{grid-column:1/-1}
+.lt-mobile .lt-token-sub{max-width:100%}
+.lt-mobile-more{border-top:1px dashed #e2e8f0}
+.lt-mobile-more[open] summary{margin-bottom:5px}
+.lt-mobile-more .lt-mobile-grid{padding-bottom:3px}
+@media(max-width:360px){.lt-mobile-row{padding:10px}.lt-mobile-right{max-width:115px}}
