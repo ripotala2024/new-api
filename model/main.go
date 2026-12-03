@@ -374,6 +374,7 @@ func migrateDB() error {
 		&Redemption{},
 		&Ability{},
 		&Log{},
+		&UsageReconciliation{},
 		&LoginLog{},
 		&Midjourney{},
 		&TopUp{},
