@@ -601,7 +601,13 @@ function App(){
    return
   }
   if(!session)return
-  if(refresh&&analysisPages.includes(page)&&initialized.current){void execute(page,category);return}
+  if(refresh&&analysisPages.includes(page)&&initialized.current&&query){void execute(page,category);return}
+  // Query handles expire after ten minutes independently of the session.
+  // Renew stale handles on return, but don't silently submit draft filters.
+  if(!was&&query&&data&&analysisPages.includes(page)&&Date.now()-queryIssuedAt.current>=9*60*1000){
+   if(appliedKey.current===queryDraftKey(page==='logs'?category:'common',preset,start,end,filters))void execute(page,category)
+   return
+  }
   if(!was&&page==='logs'&&query&&data&&logTotal===null)void countLogs(query)
  },[frameActive,lifecycle.refresh,session])
  function navigate(next:string){
