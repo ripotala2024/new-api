@@ -146,7 +146,7 @@ func applyReconciliationCacheDelta(receipt *UsageReconciliation, reservation rec
 		}
 	}
 	if deptID > 0 {
-		if err := CacheIncrTokenDeptUsedQuota(deptID, receipt.Delta); err != nil {
+		if err := CacheIncrTokenDeptUsedQuota(deptID, int64(receipt.Delta)); err != nil {
 			_ = CacheDeleteTokenDept(deptID)
 		}
 	}
