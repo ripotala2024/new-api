@@ -4,6 +4,7 @@ package mirror
 // It deliberately keeps the customer-facing request and CCH's provider
 // attempts separate: one New API request may produce several attempts.
 type CCHRequestFact struct {
+	SourceRowID           int64  `json:"source_row_id"`
 	SourceSite            string `json:"source_site_id"`
 	CCHRequestID          string `json:"cch_request_id"`
 	SourceRequestID       string `json:"source_request_id,omitempty"`
