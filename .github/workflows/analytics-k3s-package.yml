@@ -5,12 +5,16 @@ on:
       - 'analytics-site/deploy/k3s/**'
       - 'analytics-site/deploy/package-k3s.py'
       - 'analytics-site/deploy/k3s-install.zip'
+      - 'analytics-site/internal/snapshotgc/**'
+      - 'analytics-site/scripts/*snapshot_gc*.py'
       - '.github/workflows/analytics-k3s-package.yml'
   pull_request:
     paths:
       - 'analytics-site/deploy/k3s/**'
       - 'analytics-site/deploy/package-k3s.py'
       - 'analytics-site/deploy/k3s-install.zip'
+      - 'analytics-site/internal/snapshotgc/**'
+      - 'analytics-site/scripts/*snapshot_gc*.py'
       - '.github/workflows/analytics-k3s-package.yml'
 permissions:
   contents: read
@@ -23,3 +27,14 @@ jobs:
         run: python3 analytics-site/deploy/package-k3s.py --check
       - name: Installer fixture regression
         run: python3 analytics-site/deploy/k3s/test-install.py
+  snapshot-gc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Native mark-and-sweep race regression
+        env:
+          GO111MODULE: 'off'
+          GOTOOLCHAIN: local
+        run: go test -race -v ./analytics-site/internal/snapshotgc
+      - name: Offline GC safety regression
+        run: python3 -m unittest discover -s analytics-site/scripts -p test_snapshot_gc_offline.py -v
