@@ -6,7 +6,7 @@ func TestClassifyCCHFake200ScreenshotCase(t *testing.T) {
 	status := 502
 	diagnostics, attempts, err := ClassifyCCHFake200(
 		"Provider returned: FAKE_200_JSON_ERROR_MESSAGE_NON_EMPTY",
-		\`[{"statusCode":502,"statusCodeInferred":false,"errorMessage":"JSON 中 error.message 非空","reason":"retry_failed"}]\`,
+		`[{"statusCode":502,"statusCodeInferred":false,"errorMessage":"JSON 中 error.message 非空","reason":"retry_failed"}]`,
 		&status,
 	)
 	if err != nil {
@@ -27,10 +27,10 @@ func TestClassifyCCHFake200FallbackSuccess(t *testing.T) {
 	status := 200
 	diagnostics, attempts, err := ClassifyCCHFake200(
 		"",
-		\`[
+		`[
 			{"statusCode":502,"statusCodeInferred":false,"errorMessage":"FAKE_200_JSON_ERROR_MESSAGE_NON_EMPTY","reason":"retry_failed"},
 			{"statusCode":200,"statusCodeInferred":false,"errorMessage":"","reason":"success"}
-		]\`,
+		]`,
 		&status,
 	)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestClassifyCCHFake200InferredOnly(t *testing.T) {
 	status := 429
 	diagnostics, _, err := ClassifyCCHFake200(
 		"rate limited",
-		\`[{"statusCode":429,"statusCodeInferred":true,"errorMessage":"rate limited"}]\`,
+		`[{"statusCode":429,"statusCodeInferred":true,"errorMessage":"rate limited"}]`,
 		&status,
 	)
 	if err != nil {
