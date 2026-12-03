@@ -84,7 +84,7 @@ func(g *snapshotGCController) reserve(req snapshotGCRequest)string{
  g.state.JobID=req.JobID;g.state.Bulk=nil;g.state.Result=nil
  g.state.StartedAt=0;g.state.FinishedAt=0
  if req.Action=="bulk"{
-  g.state.Bulk=&snapshotGCBulkProgress{Phase:"queued",TotalManifests:g.state.Plan.ExpiredManifests,TotalParquet:g.state.Plan.UnreferencedParquet}
+  g.state.Bulk=&snapshotGCBulkProgress{Phase:"queued",TotalManifests:g.state.Plan.ExpiredManifests,TotalParquet:g.state.Plan.UnreferencedParquet,Remaining:g.state.Plan.ExpiredManifests+g.state.Plan.UnreferencedParquet}
  }
  return ""
 }
