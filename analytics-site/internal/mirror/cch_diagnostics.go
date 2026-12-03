@@ -16,9 +16,6 @@ type CCHFake200Diagnostics struct {
 	Terminal       bool
 }
 
-// ClassifyCCHFake200 reads the bounded diagnostics copied from CCH. It does
-// not run JSON expansion in source PostgreSQL; analytics-site performs this
-// once locally while building the DuckDB fact.
 func ClassifyCCHFake200(errorMessage, providerChainJSON string, finalStatus *int) (CCHFake200Diagnostics, []CCHProviderAttemptFact, error) {
 	entries, err := decodeCCHProviderChain(providerChainJSON)
 	if err != nil {
@@ -58,7 +55,7 @@ func ClassifyCCHFake200(errorMessage, providerChainJSON string, finalStatus *int
 		}
 		attempts = append(attempts, CCHProviderAttemptFact{
 			AttemptIndex:       index,
-			ProviderRequestID:  firstString(entry, "upstreamRequestId", "upstream_request_id", "providerRequestId", "provider_request_id"),
+			UpstreamRequestID:  firstString(entry, "upstreamRequestId", "upstream_request_id", "providerRequestId", "provider_request_id"),
 			StatusCode:         status,
 			StatusCodeInferred: statusInferred,
 			Fake200Detected:    attemptCode != "" || statusInferred,
