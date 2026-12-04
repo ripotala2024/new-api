@@ -25,7 +25,7 @@ func StartUsageReconciliationSync() {
 			}
 			for i := range receipts {
 				if err := model.SyncUsageReconciliationCache(&receipts[i]); err != nil {
-					logger.LogWarn(nil, common.LogText("usage reconciliation cache recovery failed: receipt=%d attempts=%d error=%v", receipts[i].Id, receipts[i].CacheSyncAttempts, err))
+					logger.LogWarn(context.Background(), common.LogText("usage reconciliation cache recovery failed: receipt=%d attempts=%d error=%v", receipts[i].Id, receipts[i].CacheSyncAttempts, err))
 				}
 			}
 		}
