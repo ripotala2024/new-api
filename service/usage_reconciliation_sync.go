@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,7 +20,7 @@ func StartUsageReconciliationSync() {
 		run := func() {
 			receipts, err := model.GetPendingUsageReconciliations(100)
 			if err != nil {
-				logger.LogWarn(nil, common.LogText("usage reconciliation cache recovery query failed: %v", err))
+				logger.LogWarn(context.Background(), common.LogText("usage reconciliation cache recovery query failed: %v", err))
 				return
 			}
 			for i := range receipts {
