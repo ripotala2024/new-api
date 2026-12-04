@@ -128,6 +128,11 @@ matched AS (
     u.cache_creation_tokens AS cch_cache_creation_tokens,
     u.cache_creation_5m_tokens AS cch_cache_creation_5m_tokens,
     u.cache_creation_1h_tokens AS cch_cache_creation_1h_tokens,
+    CASE
+      WHEN coalesce(u.cache_creation_tokens, 0) <> 0
+        THEN u.cache_creation_tokens
+      ELSE coalesce(u.cache_creation_5m_tokens, 0) + coalesce(u.cache_creation_1h_tokens, 0)
+    END AS cch_effective_cache_creation_tokens,
     u.cost_usd AS cch_cost_usd
   FROM new_api_latest n
   JOIN cch_request_latest c
@@ -144,14 +149,14 @@ SELECT
   cch_prompt_tokens - coalesce(new_api_prompt_tokens, 0) AS delta_prompt_tokens,
   cch_completion_tokens - coalesce(new_api_completion_tokens, 0) AS delta_completion_tokens,
   cch_cache_read_tokens - coalesce(new_api_cache_read_tokens, 0) AS delta_cache_read_tokens,
-  (cch_cache_creation_tokens + cch_cache_creation_5m_tokens + cch_cache_creation_1h_tokens)
+  cch_effective_cache_creation_tokens
     - coalesce(new_api_cache_creation_tokens, 0) AS delta_cache_creation_tokens,
   CASE
     WHEN coalesce(new_api_prompt_tokens, 0) <> cch_prompt_tokens
       OR coalesce(new_api_completion_tokens, 0) <> cch_completion_tokens
       OR coalesce(new_api_cache_read_tokens, 0) <> cch_cache_read_tokens
       OR coalesce(new_api_cache_creation_tokens, 0)
-         <> cch_cache_creation_tokens + cch_cache_creation_5m_tokens + cch_cache_creation_1h_tokens
+         <> cch_effective_cache_creation_tokens
     THEN 'usage_mismatch'
     ELSE 'usage_match'
   END AS reconciliation_status
@@ -173,8 +178,10 @@ WHERE coalesce(new_api_prompt_tokens, 0) <> cch_prompt_tokens
    OR coalesce(new_api_completion_tokens, 0) <> cch_completion_tokens
    OR coalesce(new_api_cache_read_tokens, 0) <> cch_cache_read_tokens
    OR coalesce(new_api_cache_creation_tokens, 0)
-      <> cch_cache_creation_tokens + cch_cache_creation_5m_tokens + cch_cache_creation_1h_tokens;
+      <> cch_effective_cache_creation_tokens;
 ```
+
+说明：`cache_creation_tokens` 是缓存创建总量；`cache_creation_tokens_5m/1h` 是分档拆分，不应与总量重复相加。查询在总量为 0 时才用 5m+1h 作为兼容兜底。
 
 注意：这个比较只证明“New API 记录的 token 结构”和 CCH 最终 usage 不一致。要计算应退额度，还必须使用 New API 当时的模型价格、用户组倍率、缓存倍率和已扣 quota 重新计算，不能直接用 `cch_cost_usd` 覆盖 New API 的账务字段。
 
