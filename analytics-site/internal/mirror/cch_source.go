@@ -383,6 +383,7 @@ func int64Value(value any) int64 {
 		if err == nil {
 			return result
 		}
+		return 0
 	case int:
 		return int64(typed)
 	case string:
@@ -407,6 +408,7 @@ func cchFloatValue(value any) float64 {
 		if err == nil {
 			return result
 		}
+		return 0
 	case string:
 		var result float64
 		_, _ = fmt.Sscan(strings.TrimSpace(typed), &result)
