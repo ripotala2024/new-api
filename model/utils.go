@@ -24,6 +24,10 @@ const (
 
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
+// batchUpdateBarrier prevents a reconciliation transaction from racing with
+// in-memory batch deltas. Normal writers take the read side; reconciliation
+// briefly takes the write side after flushing pending deltas.
+var batchUpdateBarrier sync.RWMutex
 
 func init() {
 	for range BatchUpdateTypeCount {
@@ -42,6 +46,8 @@ func InitBatchUpdater() {
 }
 
 func addNewRecord(type_ int, id int, value int) {
+	batchUpdateBarrier.RLock()
+	defer batchUpdateBarrier.RUnlock()
 	batchUpdateLocks[type_].Lock()
 	defer batchUpdateLocks[type_].Unlock()
 	old, ok := batchUpdateStores[type_][id]
@@ -63,6 +69,12 @@ func addNewRecord(type_ int, id int, value int) {
 }
 
 func batchUpdate() {
+	batchUpdateBarrier.Lock()
+	defer batchUpdateBarrier.Unlock()
+	batchUpdateLocked()
+}
+
+func batchUpdateLocked() {
 	// check if there's any data to update
 	hasData := false
 	for i := range BatchUpdateTypeCount {
@@ -128,6 +140,20 @@ func batchUpdate() {
 		updateUserQuotaUsedQuotaAndRequestCount(key, userQuotaStore[key], usedQuotaStore[key], requestCountStore[key])
 	}
 	common.SysLog(common.LogText("batch update finished"))
+}
+
+// withBatchUpdateBarrier flushes the in-memory batch delta store and keeps
+// normal batch writers out while fn applies a correction. This makes a
+// reconciliation see all deltas that were already accepted by the batch mode
+// before it changes the same durable balances.
+func withBatchUpdateBarrier(fn func() error) error {
+	if !common.BatchUpdateEnabled {
+		return fn()
+	}
+	batchUpdateBarrier.Lock()
+	defer batchUpdateBarrier.Unlock()
+	batchUpdateLocked()
+	return fn()
 }
 
 func RecordExist(err error) (bool, error) {
