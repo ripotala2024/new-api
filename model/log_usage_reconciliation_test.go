@@ -386,30 +386,25 @@ func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
 	assert.Empty(t, historical.UsageBackfillStatus)
 }
 
-func TestUsageReconciliationRejectsUnvalidatedLiveCacheAndBatch(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		redis bool
-		batch bool
-	}{
-		{name: "batch", batch: true},
-		{name: "redis", redis: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before, after := setupUsageReconciliationDB(t, false)
-			common.RedisEnabled, common.BatchUpdateEnabled = tc.redis, tc.batch
-			_, _, err := ApplyUsageReconciliation(before, after, 9)
-			require.Error(t, err)
-			assert.ErrorContains(t, err, "Redis or batch quota updates")
-			var receipts int64
-			require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
-			assert.Zero(t, receipts)
-			var user User
-			require.NoError(t, DB.First(&user, before.UserId).Error)
-			assert.Equal(t, 9000, user.Quota)
-		})
-	}
+func TestUsageReconciliationSupportsBatchMode(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	oldBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() { common.BatchUpdateEnabled = oldBatch })
+	receipt, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	assert.Equal(t, UsageReconciliationCacheSyncNotRequired, receipt.CacheSyncStatus)
+	var user User
+	require.NoError(t, DB.First(&user, before.UserId).Error)
+	assert.Equal(t, 9800, user.Quota)
+	assert.Equal(t, 200, user.UsedQuota)
+	var token Token
+	require.NoError(t, DB.First(&token, before.TokenId).Error)
+	assert.Equal(t, 9800, token.RemainQuota)
+	assert.Equal(t, 200, token.UsedQuota)
 }
+
 
 func TestUsageReconciliationIdempotentRetrySurvivesSafetyGateChange(t *testing.T) {
 	before, after := setupUsageReconciliationDB(t, false)
