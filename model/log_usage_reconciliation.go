@@ -251,7 +251,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if receipt.CacheSyncStatus == UsageReconciliationCacheSyncPending || receipt.CacheSyncStatus == UsageReconciliationCacheSyncFailed {
 		// The SQL correction is already committed. Cache projection failures are
 		// durable and retried by the background worker; never apply money twice.
-		_ = syncUsageReconciliationCache(receipt)
+		_ = SyncUsageReconciliationCache(receipt)
 	} else if cacheFencePrepared {
 		_ = releaseUsageReconciliationCacheFence(receipt)
 	}
