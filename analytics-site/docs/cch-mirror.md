@@ -84,6 +84,8 @@ analytics-site 不直接扣款、退款或修改余额。运管平台的处理�
 
 当前 Phase 2 的直接 PG reader 是只读验证和过渡方案，仍然会产生受控的 CCH PG 读取。CCH 已有带游标的 `/api/v1/usage-logs/archive/capabilities`、`/changes`、`/snapshot` 管理接口；生产部署应优先让 analytics-site 拉取这个归档协议，或者由 CCH 先写本地 DuckDB/Parquet 再由该接口提供数据。这样 CCH 的分页、时间窗口、敏感字段白名单和更新语义由 CCH 自己控制，analytics-site 不再直连 CCH PG。直接 PG reader 保留为回退和联调工具，不作为长期统计入口。
 
+切换前还有一个跨项目契约门禁：CCH 当前归档投影的 `routingSummary` 只保留供应商 ID、原因、状态码和时间，不包含 `FAKE_200_*` 原因或 `statusCodeInferred`。因此必须在 CCH 的归档白名单中增加脱敏的 `fake200Code`、`statusCodeInferred`、`isSyntheticFake200`（以及需要时的 attempt 级同名字段），否则分析站无法可靠地区分“普通 502”和“假 200 后内部推断为 502”。不得把原始响应体、完整 error message、密钥或 prompt 通过归档接口暴露。
+
 ### Phase 3：统一分析视图
 
 - New API request fact 与 CCH request fact 按 `source_site_id,cch_request_id` 关联；
