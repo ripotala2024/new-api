@@ -221,30 +221,32 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 	}()
 
 	const projection = `
-		id,
-		request_id,
-		COALESCE(cch_request_id, '') AS cch_request_id,
-		status_code,
-		is_success,
-		input_tokens,
-		output_tokens,
-		cache_read_input_tokens,
-		cache_creation_input_tokens,
-		cache_creation_5m_input_tokens,
-		cache_creation_1h_input_tokens,
-		cost_usd::double precision AS cost_usd,
-		extract(epoch from created_at)::bigint AS created_at
+		 t.id,
+		 t.request_id,
+		 COALESCE(t.cch_request_id, '') AS cch_request_id,
+		 t.status_code,
+		 t.is_success,
+		 t.input_tokens,
+		 t.output_tokens,
+		 t.cache_read_input_tokens,
+		 t.cache_creation_input_tokens,
+		 t.cache_creation_5m_input_tokens,
+		 t.cache_creation_1h_input_tokens,
+		 t.cost_usd::double precision AS cost_usd,
+		 extract(epoch from t.created_at)::bigint AS created_at,
+		 extract(epoch from COALESCE(m.updated_at, m.created_at, t.created_at))::bigint AS updated_at
 	`
 	query := fmt.Sprintf(`
 		SELECT q.cursor_stamp, q.id, to_jsonb(q) - 'cursor_stamp'
 		FROM (
 			SELECT
-				extract(epoch from t.created_at)::bigint AS cursor_stamp,
+				extract(epoch from GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at))::bigint AS cursor_stamp,
 				t.%s
 			FROM public.usage_ledger t
-			WHERE (extract(epoch from t.created_at)::bigint, t.id) > ($1, $2)
-			  AND extract(epoch from t.created_at)::bigint < $3
-			ORDER BY t.created_at, t.id
+			LEFT JOIN public.message_request m ON m.id = t.request_id
+			WHERE (extract(epoch from GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at))::bigint, t.id) > ($1, $2)
+			  AND extract(epoch from GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at))::bigint < $3
+			ORDER BY GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at), t.id
 			LIMIT $4
 		) q
 		ORDER BY q.cursor_stamp, q.id
@@ -355,6 +357,7 @@ func decodeCCHUsageRow(raw []byte, localSite string) (CCHUsageFact, error) {
 		StatusCode:          intPointer(value["status_code"]),
 		IsSuccess:            boolValue(value["is_success"]),
 		CreatedAt:            int64Value(value["created_at"]),
+		UpdatedAt:            int64Value(value["updated_at"]),
 	}, nil
 }
 
