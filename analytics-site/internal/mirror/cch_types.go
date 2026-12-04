@@ -62,7 +62,22 @@ type CCHUsageFact struct {
 	UpdatedAt           int64  `json:"updated_at"`
 }
 
-// CCHReconcileJoinEvidence preserves the four IDs needed when a read-only\n// CCH mirror result is later handed to New API's reconcile endpoint. Only\n// LocalRequestID is valid as the endpoint's request_id. The other fields are\n// evidence for the cross-system join and must never be sent as request_id.\ntype CCHReconcileJoinEvidence struct {\n\tLocalRequestID      string `json:"local_request_id"`\n\tNewAPILogID         int64  `json:"new_api_log_id"`\n\tCCHRequestID        string `json:"cch_request_id"`\n\tCCHMessageRequestID int64  `json:"cch_message_request_id"`\n}\n\nfunc (e CCHReconcileJoinEvidence) ReconcileRequestID() string {\n\treturn e.LocalRequestID\n}\n\ntype CCHMirrorCursor struct {
+// CCHReconcileJoinEvidence preserves the four IDs needed when a read-only
+// CCH mirror result is later handed to New API's reconcile endpoint. Only
+// LocalRequestID is valid as the endpoint's request_id. The other fields are
+// evidence for the cross-system join and must never be sent as request_id.
+type CCHReconcileJoinEvidence struct {
+	LocalRequestID      string `json:"local_request_id"`
+	NewAPILogID         int64  `json:"new_api_log_id"`
+	CCHRequestID        string `json:"cch_request_id"`
+	CCHMessageRequestID int64  `json:"cch_message_request_id"`
+}
+
+func (e CCHReconcileJoinEvidence) ReconcileRequestID() string {
+	return e.LocalRequestID
+}
+
+type CCHMirrorCursor struct {
 	Stamp int64 `json:"stamp"`
 	ID    int64 `json:"id"`
 }
