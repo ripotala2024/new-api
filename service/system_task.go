@@ -126,6 +126,10 @@ func StartSystemTaskRunner() {
 			return
 		}
 
+		// Recover committed reconciliation cache projections on startup and
+		// continue retrying them independently from the system-task queue.
+		StartUsageReconciliationSync()
+
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
 		gopool.Go(func() {
 			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
