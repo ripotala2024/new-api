@@ -122,4 +122,4 @@ worker 将数据写入 analytics 数据目录下的 cch/requests、cch/attempts�
       AND fake200_detected
       AND terminal_failure;
 
-用量总账也应按 source_site_id、usage_ledger_id 去重（进程在写文件后崩溃时可能留下孤儿分片）；attempt 分片用于重试链路分析，不能直接累加成客户请求数。
+用量总账也应按 source_site_id、usage_ledger_id 去重，并按 `updated_at DESC` 保留后补后的版本（进程在写文件后崩溃时可能留下孤儿分片）；attempt 分片用于重试链路分析，不能直接累加成客户请求数。
