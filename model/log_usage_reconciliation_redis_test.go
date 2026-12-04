@@ -94,9 +94,6 @@ func TestUsageReconciliationCacheProjectionRetriesWithoutRepeatingMoney(t *testi
 	require.NoError(t, healthy.Close())
 }
 
-// UsageReconciliationCacheSyncStatusPendingForTest keeps the fixture explicit
-// without depending on a production status selected by Redis initialization.
-const UsageReconciliationCacheSyncStatusPendingForTest = UsageReconciliationCacheSyncPending
 
 func TestUsageReconciliationBatchAndRedisCorrectionIsIdempotent(t *testing.T) {
 	before, after := setupUsageReconciliationDB(t, false)
