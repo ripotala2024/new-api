@@ -223,7 +223,6 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			return tx.Model(receipt).Update("log_updated", true).Error
 		}
 		return nil
-	})
 		})
 	}
 	if common.BatchUpdateEnabled {
