@@ -70,6 +70,49 @@ func markUsageReconciliationCacheSync(receipt *UsageReconciliation, status strin
 	return nil
 }
 
+// prepareUsageReconciliationCache fences live quota readers and removes
+// cache snapshots before the SQL correction begins. A failed transaction can
+// safely release the fences because the cache was only invalidated; it was not
+// mutated to a new balance.
+func prepareUsageReconciliationCache(receipt *UsageReconciliation) error {
+	if receipt == nil || !common.RedisEnabled {
+		return nil
+	}
+	if err := setUserQuotaCacheFence(receipt.UserId); err != nil {
+		return err
+	}
+	if err := invalidateUserCache(receipt.UserId); err != nil {
+		return err
+	}
+	if receipt.TokenKey != "" {
+		if err := invalidateTokenCacheForMutation(receipt.TokenKey); err != nil {
+			return err
+		}
+	}
+	if receipt.TokenDeptId > 0 {
+		if err := cacheDeleteTokenDept(receipt.TokenDeptId); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func releaseUsageReconciliationCacheFence(receipt *UsageReconciliation) error {
+	if receipt == nil || !common.RedisEnabled {
+		return nil
+	}
+	var firstErr error
+	if err := clearUserQuotaCacheFence(receipt.UserId); err != nil {
+		firstErr = err
+	}
+	if receipt.TokenKey != "" {
+		if err := clearTokenCacheMutationFence(receipt.TokenKey); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // SyncUsageReconciliationCache projects one already-committed correction into
 // Redis. It only invalidates/rebuilds cache state; the SQL receipt and balances
 // remain the single financial operation. Retrying this function is idempotent.
@@ -81,45 +124,15 @@ func SyncUsageReconciliationCache(receipt *UsageReconciliation) error {
 		return markUsageReconciliationCacheSync(receipt, UsageReconciliationCacheSyncNotRequired, nil)
 	}
 	receipt.CacheSyncAttempts++
-	var firstErr error
-	recordErr := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	// Remove the user hash so a subsequent admission reads the committed SQL
-	// balance. A missing cache is safe: it is hydrated from the database.
-	recordErr(invalidateUserCache(receipt.UserId))
-
-	// The token key is captured in the receipt before the financial transaction
-	// commits, so recovery still works if an administrator deletes the token
-	// before the background worker runs.
-	if receipt.TokenKey != "" {
-		recordErr(invalidateTokenCacheForMutation(receipt.TokenKey))
-	} else {
-		var token Token
-		err := DB.Select("id", commonKeyCol, "dept_id").
-			Where("id = ? AND user_id = ?", receipt.TokenId, receipt.UserId).
-			First(&token).Error
-		if err == nil {
-			receipt.TokenKey, receipt.TokenDeptId = token.Key, token.DeptId
-			recordErr(invalidateTokenCacheForMutation(token.Key))
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			recordErr(err)
-		}
-	}
-
-	if receipt.TokenDeptId > 0 {
-		recordErr(cacheDeleteTokenDept(receipt.TokenDeptId))
-	}
-
-	if firstErr != nil {
-		_ = markUsageReconciliationCacheSync(receipt, UsageReconciliationCacheSyncFailed, firstErr)
-		return firstErr
+	if err := prepareUsageReconciliationCache(receipt); err != nil {
+		_ = markUsageReconciliationCacheSync(receipt, UsageReconciliationCacheSyncFailed, err)
+		return err
 	}
 	if err := markUsageReconciliationCacheSync(receipt, UsageReconciliationCacheSyncApplied, nil); err != nil {
 		return fmt.Errorf("cache projection committed but receipt status update failed: %w", err)
+	}
+	if err := releaseUsageReconciliationCacheFence(receipt); err != nil {
+		return fmt.Errorf("cache projection applied but fence release failed: %w", err)
 	}
 	return nil
 }
