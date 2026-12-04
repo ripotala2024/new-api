@@ -52,8 +52,9 @@ The existing `model/main.go` AutoMigrate list already includes `UsageReconciliat
 ## Verification
 
 - Upstream usage reconciliation database fixtures: passed on the PR head.
-- Read-only catch-up preview, K3s distribution, ops embedding and embedded session cache workflows: passed on the PR head.
-- General CI and analytics mirror workflows: still running when this note was first committed; update this section after completion.
+- Read-only catch-up preview, K3s distribution, ops embedding, embedded session cache and analytics mirror workflows: passed on the PR head.
+- Backend CI: root/relaykit/tokenkit vet, build and test passed.
+- Frontend CI: typecheck passed; Vitest completed 218 files and 2,663 tests successfully, then the GitHub job was cancelled by the existing long-running test timeout. This is an acceptance/infrastructure follow-up, not a reconciliation failure.
 - No main branch, `sync/upstream-2026-11`, PR #46, or production deployment was changed.
 
 ## Remaining boundary
