@@ -20,6 +20,8 @@ type UsageReconciliation struct {
 	LogId        int    `json:"log_id"`
 	UserId       int    `json:"user_id"`
 	TokenId      int    `json:"token_id"`
+	TokenKey      string `json:"-" gorm:"type:varchar(512);default:''"`
+	TokenDeptId   int    `json:"token_dept_id" gorm:"default:0"`
 	ChannelId    int    `json:"channel_id"`
 	OperatorId   int    `json:"operator_id"`
 	OldQuota     int    `json:"old_quota"`
