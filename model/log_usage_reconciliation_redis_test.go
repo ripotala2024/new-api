@@ -129,7 +129,7 @@ func TestUsageReconciliationBatchAndRedisCorrectionIsIdempotent(t *testing.T) {
 
 	var channel Channel
 	require.NoError(t, DB.First(&channel, before.ChannelId).Error)
-	assert.Equal(t, 300, channel.UsedQuota)
+	assert.EqualValues(t, 300, channel.UsedQuota)
 
 	var dept TokenDept
 	require.NoError(t, DB.First(&dept, 1).Error)
