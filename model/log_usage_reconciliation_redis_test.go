@@ -133,7 +133,7 @@ func TestUsageReconciliationBatchAndRedisCorrectionIsIdempotent(t *testing.T) {
 
 	var dept TokenDept
 	require.NoError(t, DB.First(&dept, 1).Error)
-	assert.Equal(t, 300, dept.UsedQuota)
+	assert.EqualValues(t, 300, dept.UsedQuota)
 
 	second, duplicate, err := ApplyUsageReconciliation(before, after, 9)
 	require.NoError(t, err)
