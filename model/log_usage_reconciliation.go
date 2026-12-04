@@ -138,6 +138,12 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
 		}
+		if receipt.TokenKey == "" || receipt.TokenDeptId != token.DeptId {
+			receipt.TokenKey, receipt.TokenDeptId = token.Key, token.DeptId
+			if err := tx.Model(receipt).Updates(map[string]any{"token_key": receipt.TokenKey, "token_dept_id": receipt.TokenDeptId}).Error; err != nil {
+				return err
+			}
+		}
 		delta := receipt.Delta
 		if delta != 0 {
 			snapshot := other.AdminInfo.TokenDeptID
