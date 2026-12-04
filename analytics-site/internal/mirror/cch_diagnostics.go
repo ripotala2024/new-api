@@ -115,7 +115,13 @@ func decodeCCHProviderChain(raw string) ([]map[string]any, error) {
 	return nil, errors.New("CCH provider_chain is neither an array nor an attempts envelope")
 }
 
-func decodeJSONUseNumber(raw []byte, target any) error {\n\tdecoder := json.NewDecoder(bytes.NewReader(raw))\n\tdecoder.UseNumber()\n\treturn decoder.Decode(target)\n}\n\nfunc extractCCHFake200Code(value string) string {
+func decodeJSONUseNumber(raw []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(target)
+}
+
+func extractCCHFake200Code(value string) string {
 	const prefix = "FAKE_200_"
 	start := strings.Index(value, prefix)
 	if start < 0 {
