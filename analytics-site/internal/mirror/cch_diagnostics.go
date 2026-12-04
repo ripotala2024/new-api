@@ -93,11 +93,11 @@ func decodeCCHProviderChain(raw string) ([]map[string]any, error) {
 		return nil, nil
 	}
 	var entries []map[string]any
-	if err := json.Unmarshal([]byte(raw), &entries); err == nil {
+	if err := decodeJSONUseNumber([]byte(raw), &entries); err == nil {
 		return entries, nil
 	}
 	var envelope map[string]any
-	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+	if err := decodeJSONUseNumber([]byte(raw), &envelope); err != nil {
 		return nil, errors.New("invalid CCH provider_chain JSON")
 	}
 	for _, key := range []string{"attempts", "provider_chain", "providerChain"} {
@@ -106,7 +106,7 @@ func decodeCCHProviderChain(raw string) ([]map[string]any, error) {
 			if err != nil {
 				return nil, errors.New("invalid CCH provider_chain envelope")
 			}
-			if err := json.Unmarshal(bytes, &entries); err != nil {
+			if err := decodeJSONUseNumber(bytes, &entries); err != nil {
 				return nil, errors.New("invalid CCH provider_chain attempts")
 			}
 			return entries, nil
@@ -115,7 +115,7 @@ func decodeCCHProviderChain(raw string) ([]map[string]any, error) {
 	return nil, errors.New("CCH provider_chain is neither an array nor an attempts envelope")
 }
 
-func extractCCHFake200Code(value string) string {
+func decodeJSONUseNumber(raw []byte, target any) error {\n\tdecoder := json.NewDecoder(bytes.NewReader(raw))\n\tdecoder.UseNumber()\n\treturn decoder.Decode(target)\n}\n\nfunc extractCCHFake200Code(value string) string {
 	const prefix = "FAKE_200_"
 	start := strings.Index(value, prefix)
 	if start < 0 {
