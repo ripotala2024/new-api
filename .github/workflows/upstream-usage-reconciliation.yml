@@ -1,7 +1,7 @@
 name: Upstream usage reconciliation database fixtures
 on:
   pull_request:
-    branches: [sync/upstream-2026-11]
+    branches: [sync/upstream-2026-11, integration/upstream-2026-11-main-catchup]
     paths:
       - 'model/log_usage_*.go'
       - 'model/main.go'
@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   database-fixtures:
-    if: github.head_ref == 'integration/upstream-2026-11-main-catchup'
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' || github.base_ref == 'integration/upstream-2026-11-main-catchup'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
