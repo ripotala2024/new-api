@@ -35,3 +35,18 @@ func TestCCHMirrorWritesTypedParquetAndState(t *testing.T) {
 	if code != req.Fake200Code { t.Fatalf("code=%q", code) }
 	if _, err := os.Stat(filepath.Join(m.Root, "state.json")); err != nil { t.Fatal(err) }
 }
+
+func TestRewindCCHCursorReopensSameSecondCorrection(t *testing.T) {
+	persisted := CCHMirrorCursor{Stamp: 1700000123, ID: 42}
+	corrected := CCHMirrorCursor{Stamp: 1700000123, ID: 42}
+	rewound := rewindCCHCursor(persisted)
+	if rewound.Stamp >= persisted.Stamp || rewound.ID != 0 {
+		t.Fatalf("rewound cursor=%+v, persisted=%+v", rewound, persisted)
+	}
+	if cchCursorAfter(corrected, persisted) {
+		t.Fatal("strict persisted cursor unexpectedly includes an in-place same-second correction")
+	}
+	if !cchCursorAfter(corrected, rewound) {
+		t.Fatalf("rewound cursor=%+v does not include same-second correction=%+v", rewound, corrected)
+	}
+}
