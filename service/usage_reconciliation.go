@@ -287,6 +287,12 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 	if model.ProjectUsageReconciliation(receipt) != nil {
 		status = "applied_log_pending"
 	}
+	if receipt != nil && (receipt.CacheSyncStatus == model.UsageReconciliationCacheSyncPending ||
+		receipt.CacheSyncStatus == model.UsageReconciliationCacheSyncFailed) {
+		// The financial receipt is committed; only the Redis projection is
+		// waiting for retry and must never cause a second money operation.
+		status = "applied_cache_pending"
+	}
 	result := &UsageReconciliationResult{Receipt: receipt, AlreadyApplied: already, Status: status, FinancialApplied: true}
 	result.OriginalTokens = billingTokensFromSnapshot(receipt.OriginalLog)
 	result.CorrectedTokens = billingTokensFromSnapshot(receipt.CorrectedLog)
