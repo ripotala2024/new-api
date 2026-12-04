@@ -44,7 +44,7 @@ analytics-site 在本地 DuckDB 处理中解析 `provider_chain`，不在 CCH Po
 ## 同步原则
 
 1. `message_request` 使用 `updated_at,id` 增量游标；如果旧版本没有 `updated_at`，使用最近修正窗口，并尽快补齐字段。
-2. `usage_ledger` 使用追加型 `created_at,id` 游标。
+2. `usage_ledger` 不能只使用 `created_at,id`：CCH 会在请求后补时 upsert 同一条 usage 行。当前镜像通过 `message_request.updated_at`（并以 `usage_ledger.created_at` 兜底）推进 usage 游标，并把 `updated_at` 写入 Parquet。
 3. 使用 keyset pagination，禁止 `OFFSET` 和大范围 JSONB 展开。
 4. 每批有行数、字节数和 PostgreSQL statement timeout 限制。
 5. 请求记录允许后续更新；镜像发布前要执行最近窗口修正。
@@ -79,6 +79,10 @@ analytics-site 不直接扣款、退款或修改余额。运管平台的处理�
 - 独立请求、attempt、usage 三个游标；
 - 加入修正窗口、断点、校验和失败重试；
 - 生产先做只读镜像和回放验证。
+
+### 生产源的进一步演进
+
+当前 Phase 2 的直接 PG reader 是只读验证和过渡方案，仍然会产生受控的 CCH PG 读取。CCH 已有带游标的 `/api/v1/usage-logs/archive/capabilities`、`/changes`、`/snapshot` 管理接口；生产部署应优先让 analytics-site 拉取这个归档协议，或者由 CCH 先写本地 DuckDB/Parquet 再由该接口提供数据。这样 CCH 的分页、时间窗口、敏感字段白名单和更新语义由 CCH 自己控制，analytics-site 不再直连 CCH PG。直接 PG reader 保留为回退和联调工具，不作为长期统计入口。
 
 ### Phase 3：统一分析视图
 
