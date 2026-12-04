@@ -77,4 +77,26 @@ func TestStringValueKeepsNumericIDDecimal(t *testing.T) {
 		t.Fatalf("numeric request ID=%q", got)
 	}
 }
-\nfunc TestDecodeCCHUsageRowKeepsLargeNumericRequestID(t *testing.T) {\n\trow, err := decodeCCHUsageRow([]byte(`{\n\t\t"id": 7,\n\t\t"request_id": 9007199254740993,\n\t\t"cch_request_id": "cch-large",\n\t\t"status_code": 200,\n\t\t"is_success": true,\n\t\t"input_tokens": 10,\n\t\t"output_tokens": 4,\n\t\t"cache_read_input_tokens": 2,\n\t\t"cache_creation_input_tokens": 3,\n\t\t"cost_usd": 0.12,\n\t\t"created_at": 1764700000,\n\t\t"updated_at": 1764700012\n\t}`), "cn-main")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif row.RequestID != "9007199254740993" {\n\t\tt.Fatalf("large numeric request ID=%q", row.RequestID)\n\t}\n}\n
+ 
+func TestDecodeCCHUsageRowKeepsLargeNumericRequestID(t *testing.T) {
+	row, err := decodeCCHUsageRow([]byte(`{
+		"id": 7,
+		"request_id": 9007199254740993,
+		"cch_request_id": "cch-large",
+		"status_code": 200,
+		"is_success": true,
+		"input_tokens": 10,
+		"output_tokens": 4,
+		"cache_read_input_tokens": 2,
+		"cache_creation_input_tokens": 3,
+		"cost_usd": 0.12,
+		"created_at": 1764700000,
+		"updated_at": 1764700012
+	}`), "cn-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.RequestID != "9007199254740993" {
+		t.Fatalf("large numeric request ID=%q", row.RequestID)
+	}
+}
