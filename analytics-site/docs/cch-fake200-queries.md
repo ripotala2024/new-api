@@ -165,7 +165,7 @@ WHERE coalesce(new_api_prompt_tokens, 0) <> cch_prompt_tokens
    OR coalesce(new_api_completion_tokens, 0) <> cch_completion_tokens
    OR coalesce(new_api_cache_read_tokens, 0) <> cch_cache_read_tokens
    OR coalesce(new_api_cache_creation_tokens, 0)
-      <> cch_cache_creation_tokens + cch_cache_creation_5m_tokens + cch_cache_creation_1h_tokens
+      <> cch_effective_cache_creation_tokens
 ORDER BY new_api_created_at DESC, site, new_api_source_id;
 ```
 
