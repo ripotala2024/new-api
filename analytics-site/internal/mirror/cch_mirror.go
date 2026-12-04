@@ -57,6 +57,23 @@ type CCHMirrorStatus struct {
 
 const cchMirrorStateVersion = 1
 
+// CCH corrections can arrive with the same PostgreSQL second and row ID as
+// the persisted cursor. Re-read a bounded window each cycle and rely on
+// published Parquet deduplication to keep the latest row visible.
+const cchMirrorCorrectionWindow = 2 * time.Minute
+
+func rewindCCHCursor(cursor CCHMirrorCursor) CCHMirrorCursor {
+	window := int64(cchMirrorCorrectionWindow / time.Second)
+	if cursor.Stamp <= window {
+		return CCHMirrorCursor{}
+	}
+	return CCHMirrorCursor{Stamp: cursor.Stamp - window}
+}
+
+func cchCursorAfter(candidate, after CCHMirrorCursor) bool {
+	return candidate.Stamp > after.Stamp || (candidate.Stamp == after.Stamp && candidate.ID > after.ID)
+}
+
 func NewCCHMirror(root string, source CCHSource, batchSize int, interval time.Duration) (*CCHMirror, error) {
 	if err := source.Validate(); err != nil { return nil, err }
 	if batchSize < 1 || batchSize > MaxBatchRows { return nil, errors.New("invalid CCH mirror batch size") }
@@ -127,11 +144,12 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 	cutoff := time.Now().Unix() - 60
 	if cutoff <= 0 { return nil }
 	var requestRows, attemptRows, usageRows int64
+	m.stateMu.RLock()
+	requestCursor := m.state.RequestCursor
+	m.stateMu.RUnlock()
+	requestQueryCursor := rewindCCHCursor(requestCursor)
 	for {
-		m.stateMu.RLock()
-		cursor := m.state.RequestCursor
-		m.stateMu.RUnlock()
-		page, err := m.Source.PullRequests(ctx, cursor, cutoff, m.BatchSize)
+		page, err := m.Source.PullRequests(ctx, requestQueryCursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
 			file, err := m.writeRequests(ctx, page.Rows)
@@ -149,20 +167,22 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 			m.stateMu.Unlock()
 			attemptRows += int64(len(page.Attempts))
 		}
-		if !page.Exhausted && page.Next == cursor {
+		if !page.Exhausted && page.Next == requestQueryCursor {
 			return m.finishError(errors.New("CCH request cursor did not advance"))
 		}
 		m.stateMu.Lock()
 		m.state.RequestCursor = page.Next
 		m.stateMu.Unlock()
 		if err := m.saveState(); err != nil { return m.finishError(err) }
+		requestQueryCursor = page.Next
 		if page.Exhausted { break }
 	}
+	m.stateMu.RLock()
+	usageCursor := m.state.UsageCursor
+	m.stateMu.RUnlock()
+	usageQueryCursor := rewindCCHCursor(usageCursor)
 	for {
-		m.stateMu.RLock()
-		cursor := m.state.UsageCursor
-		m.stateMu.RUnlock()
-		page, err := m.Source.PullUsage(ctx, cursor, cutoff, m.BatchSize)
+		page, err := m.Source.PullUsage(ctx, usageQueryCursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
 			file, err := m.writeUsage(ctx, page.Rows)
@@ -172,13 +192,14 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 			m.stateMu.Unlock()
 			usageRows += int64(len(page.Rows))
 		}
-		if !page.Exhausted && page.Next == cursor {
+		if !page.Exhausted && page.Next == usageQueryCursor {
 			return m.finishError(errors.New("CCH usage cursor did not advance"))
 		}
 		m.stateMu.Lock()
 		m.state.UsageCursor = page.Next
 		m.stateMu.Unlock()
 		if err := m.saveState(); err != nil { return m.finishError(err) }
+		usageQueryCursor = page.Next
 		if page.Exhausted { break }
 	}
 	m.stateMu.Lock()
