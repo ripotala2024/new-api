@@ -77,6 +77,8 @@ WHERE fake200_detected;
 
 这条查询只列出 New API 已生成消费日志、CCH 也有最终 usage、且 token 结构不一致的记录。它是“候选”，不是自动退款指令；最终动作仍由 New API 的幂等 usage backfill/reconcile 执行。
 
+默认查询保留“重试后成功”的记录，便于发现预扣与最终 usage 的差异；如果只要“CCH 最终失败、优先进入退款复核”的集合，在 `WHERE n.type = 2 AND c.fake200_detected` 后再加 `AND c.terminal_failure`。`fallback_succeeded` 的记录默认不直接退款。
+
 ```sql
 WITH new_api_latest AS (
   SELECT *
