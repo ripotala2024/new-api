@@ -29,6 +29,13 @@ type UsageReconciliation struct {
 	CreatedAt    int64  `json:"created_at"`
 	OriginalLog  string `json:"-" gorm:"type:text;not null"`
 	CorrectedLog string `json:"-" gorm:"type:text;not null"`
+	// CacheSyncStatus records the durable post-commit cache projection. The
+	// financial SQL transaction is authoritative; a pending status is retried
+	// after a process crash instead of re-applying money.
+	CacheSyncStatus   string `json:"cache_sync_status" gorm:"type:varchar(16);default:'not_required';index"`
+	CacheSyncAttempts int    `json:"cache_sync_attempts" gorm:"default:0"`
+	CacheSyncError    string `json:"cache_sync_error,omitempty" gorm:"type:text"`
+	CacheSyncedAt     int64  `json:"cache_synced_at,omitempty"`
 }
 
 var ErrUsageReconciliationConflict = errors.New("usage reconciliation conflict")
@@ -94,7 +101,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	receipt := &UsageReconciliation{RequestId: original.RequestId, LogId: original.Id, UserId: original.UserId,
 		TokenId: original.TokenId, ChannelId: original.ChannelId, OperatorId: operatorId,
 		OldQuota: original.Quota, NewQuota: corrected.Quota, Delta: corrected.Quota - original.Quota,
-		CreatedAt: time.Now().Unix(), OriginalLog: string(before), CorrectedLog: string(after)}
+		CreatedAt: time.Now().Unix(), OriginalLog: string(before), CorrectedLog: string(after),
+		CacheSyncStatus: usageReconciliationCacheSyncStatus()}
 	nonce := common.GetUUID()
 	receipt.OperationKey = nonce
 	var other struct {
@@ -110,7 +118,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	alreadyApplied := false
 	var token Token
 	var deptID int
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	apply := func() error {
+		return DB.Transaction(func(tx *gorm.DB) error {
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(receipt)
 		if insert.Error != nil {
 			return insert.Error
@@ -125,9 +134,6 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if stored.OperationKey != nonce {
 			alreadyApplied = true
 			return nil
-		}
-		if receipt.Delta != 0 && (common.RedisEnabled || common.BatchUpdateEnabled) {
-			return errors.New("usage reconciliation is unavailable while Redis or batch quota updates are enabled")
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
@@ -212,8 +218,20 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		}
 		return nil
 	})
+		})
+	}
+	if common.BatchUpdateEnabled {
+		err = withBatchUpdateBarrier(apply)
+	} else {
+		err = apply()
+	}
 	if err != nil {
 		return nil, false, err
+	}
+	if receipt.CacheSyncStatus == UsageReconciliationCacheSyncPending || receipt.CacheSyncStatus == UsageReconciliationCacheSyncFailed {
+		// The SQL correction is already committed. Cache projection failures are
+		// durable and retried by the background worker; never apply money twice.
+		_ = syncUsageReconciliationCache(receipt)
 	}
 	return receipt, alreadyApplied, nil
 }
