@@ -98,7 +98,7 @@ cch_request_latest AS (
 ),
 cch_usage_latest AS (
   SELECT *
-  FROM read_parquet('/data/cch/usage/*.parquet')
+  FROM read_parquet('/data/cch/usage/*.parquet', union_by_name = true)
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, usage_ledger_id
     ORDER BY updated_at DESC, created_at DESC, usage_ledger_id DESC
@@ -200,7 +200,7 @@ WITH cch_request_latest AS (
 ),
 cch_usage_keys AS (
   SELECT DISTINCT source_site_id, cch_request_id
-  FROM read_parquet('/data/cch/usage/*.parquet')
+  FROM read_parquet('/data/cch/usage/*.parquet', union_by_name = true)
 )
 SELECT
   c.source_site_id,
