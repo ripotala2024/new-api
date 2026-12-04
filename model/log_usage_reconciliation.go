@@ -151,12 +151,23 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			return fmt.Errorf("%w: token identity changed during reconciliation", ErrUsageReconciliationConflict)
 		}
 		if receipt.Delta != 0 && common.RedisEnabled {
-			// prepare may fail after setting one of the fences; mark the
-			// transaction as fence-owning before calling it so the outer error
-			// path releases any partial preparation.
+			// Redis is a projection, not the financial boundary. If the cache is
+			// unavailable (including during startup or a transient outage), keep
+			// the SQL correction in the same transaction and persist the failed
+			// projection for the retry worker. Mark the transaction as owning any
+			// partial fence before preparation so a later SQL rollback releases it.
 			cacheFencePrepared = true
 			if err := prepareUsageReconciliationCache(receipt); err != nil {
-				return fmt.Errorf("prepare reconciliation cache fence: %w", err)
+				receipt.CacheSyncAttempts++
+				receipt.CacheSyncStatus = UsageReconciliationCacheSyncFailed
+				receipt.CacheSyncError = err.Error()
+				if updateErr := tx.Model(receipt).Updates(map[string]any{
+					"cache_sync_status":   receipt.CacheSyncStatus,
+					"cache_sync_attempts": receipt.CacheSyncAttempts,
+					"cache_sync_error":    receipt.CacheSyncError,
+				}).Error; updateErr != nil {
+					return updateErr
+				}
 			}
 		}
 		delta := receipt.Delta
