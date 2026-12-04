@@ -103,4 +103,21 @@ func TestDecodeCCHUsageRowKeepsLargeNumericRequestID(t *testing.T) {
 		t.Fatalf("large numeric request ID=%q", row.RequestID)
 	}
 }
-\nfunc TestCCHReconcileJoinEvidenceUsesOnlyLocalRequestID(t *testing.T) {\n\tevidence := CCHReconcileJoinEvidence{\n\t\tLocalRequestID:      "new-api-request-42",\n\t\tNewAPILogID:         4201,\n\t\tCCHRequestID:        "cch-request-42",\n\t\tCCHMessageRequestID: 4202,\n\t}\n\tif evidence.LocalRequestID == evidence.CCHRequestID || evidence.NewAPILogID == evidence.CCHMessageRequestID {\n\t\tt.Fatal("contract fixture must use distinct IDs")\n\t}\n\tif got := evidence.ReconcileRequestID(); got != evidence.LocalRequestID {\n\t\tt.Fatalf("reconcile request_id=%q, want local New API request_id %q", got, evidence.LocalRequestID)\n\t}\n\tif got := evidence.ReconcileRequestID(); got == evidence.CCHRequestID || got == fmt.Sprint(evidence.NewAPILogID) || got == fmt.Sprint(evidence.CCHMessageRequestID) {\n\t\tt.Fatalf("reconcile request_id crossed an evidence boundary: %q", got)\n\t}\n}\n
+
+func TestCCHReconcileJoinEvidenceUsesOnlyLocalRequestID(t *testing.T) {
+	evidence := CCHReconcileJoinEvidence{
+		LocalRequestID:      "new-api-request-42",
+		NewAPILogID:         4201,
+		CCHRequestID:        "cch-request-42",
+		CCHMessageRequestID: 4202,
+	}
+	if evidence.LocalRequestID == evidence.CCHRequestID || evidence.NewAPILogID == evidence.CCHMessageRequestID {
+		t.Fatal("contract fixture must use distinct IDs")
+	}
+	if got := evidence.ReconcileRequestID(); got != evidence.LocalRequestID {
+		t.Fatalf("reconcile request_id=%q, want local New API request_id %q", got, evidence.LocalRequestID)
+	}
+	if got := evidence.ReconcileRequestID(); got == evidence.CCHRequestID || got == fmt.Sprint(evidence.NewAPILogID) || got == fmt.Sprint(evidence.CCHMessageRequestID) {
+		t.Fatalf("reconcile request_id crossed an evidence boundary: %q", got)
+	}
+}
