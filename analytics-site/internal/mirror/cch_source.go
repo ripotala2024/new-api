@@ -302,7 +302,7 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 
 func decodeCCHRequestRow(raw []byte, localSite string) (CCHRequestFact, []CCHProviderAttemptFact, error) {
 	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := decodeJSONUseNumber(raw, &value); err != nil {
 		return CCHRequestFact{}, nil, errors.New("invalid CCH request source row")
 	}
 	id := int64Value(value["id"])
