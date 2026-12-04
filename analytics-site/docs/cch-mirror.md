@@ -47,7 +47,7 @@ analytics-site 在本地 DuckDB 处理中解析 `provider_chain`，不在 CCH Po
 2. `usage_ledger` 不能只使用 `created_at,id`：CCH 会在请求后补时 upsert 同一条 usage 行。当前镜像通过 `message_request.updated_at`（并以 `usage_ledger.created_at` 兜底）推进 usage 游标，并把 `updated_at` 写入 Parquet。
 3. 使用 keyset pagination，禁止 `OFFSET` 和大范围 JSONB 展开。
 4. 每批有行数、字节数和 PostgreSQL statement timeout 限制。
-5. 请求记录允许后续更新；镜像发布前要执行最近窗口修正。
+5. 请求和 usage 记录允许后续更新；当前直接 PG reader 每轮回退 2 分钟重新读取并按更新时间去重。超过这个窗口的迟到修正要靠历史回扫；长期生产源应使用 CCH 的 HTTP archive cursor。
 6. CCH PG 只使用独立只读账号，analytics-site 不写入 CCH。
 7. CCH 原始响应、密钥、prompt 和不参与分析的敏感字段不进入镜像。
 8. Parquet/manifest 原子发布，查询只读已发布快照。
