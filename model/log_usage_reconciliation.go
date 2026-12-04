@@ -151,10 +151,13 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			return fmt.Errorf("%w: token identity changed during reconciliation", ErrUsageReconciliationConflict)
 		}
 		if receipt.Delta != 0 && common.RedisEnabled {
+			// prepare may fail after setting one of the fences; mark the
+			// transaction as fence-owning before calling it so the outer error
+			// path releases any partial preparation.
+			cacheFencePrepared = true
 			if err := prepareUsageReconciliationCache(receipt); err != nil {
 				return fmt.Errorf("prepare reconciliation cache fence: %w", err)
 			}
-			cacheFencePrepared = true
 		}
 		delta := receipt.Delta
 		if delta != 0 {
