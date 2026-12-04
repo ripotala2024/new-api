@@ -127,6 +127,9 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
 	}
+	if userQuotaCacheFenced(userId) {
+		return nil, ErrUserAuthCachePending
+	}
 	var userCache UserBase
 	// Try getting from Redis first
 	err := common.RedisHGetObj(getUserCacheKey(userId), &userCache)
