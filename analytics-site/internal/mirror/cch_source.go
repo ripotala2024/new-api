@@ -241,7 +241,7 @@ func (s CCHSource) PullUsage(ctx context.Context, after CCHMirrorCursor, cutoffU
 		FROM (
 			SELECT
 				extract(epoch from GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at))::bigint AS cursor_stamp,
-				t.%s
+				%s
 			FROM public.usage_ledger t
 			LEFT JOIN public.message_request m ON m.id = t.request_id
 			WHERE (extract(epoch from GREATEST(COALESCE(m.updated_at, m.created_at), t.created_at))::bigint, t.id) > ($1, $2)
