@@ -57,6 +57,9 @@ type CCHUsageFact struct {
 	StatusCode          *int   `json:"status_code,omitempty"`
 	IsSuccess           bool   `json:"is_success"`
 	CreatedAt           int64  `json:"created_at"`
+	// UpdatedAt follows message_request.updated_at because usage_ledger is upserted
+	// when the request is corrected after its initial insert.
+	UpdatedAt           int64  `json:"updated_at"`
 }
 
 type CCHMirrorCursor struct {
