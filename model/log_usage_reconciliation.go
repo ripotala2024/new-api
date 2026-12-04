@@ -117,6 +117,22 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if err := common.UnmarshalJsonStr(original.Other, &other); err != nil {
 		return nil, false, err
 	}
+	// Capture the token identity before fencing Redis and entering the money
+	// transaction. The receipt keeps this immutable identity for post-commit
+	// recovery even if the token is later removed.
+	var tokenFence Token
+	if err := DB.Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&tokenFence).Error; err != nil {
+		return nil, false, err
+	}
+	receipt.TokenKey, receipt.TokenDeptId = tokenFence.Key, tokenFence.DeptId
+	cacheFencePrepared := false
+	if receipt.Delta != 0 && common.RedisEnabled {
+		if err := prepareUsageReconciliationCache(receipt); err != nil {
+			_ = releaseUsageReconciliationCacheFence(receipt)
+			return nil, false, fmt.Errorf("prepare reconciliation cache fence: %w", err)
+		}
+		cacheFencePrepared = true
+	}
 	alreadyApplied := false
 	var token Token
 	var deptID int
@@ -140,11 +156,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
 		}
-		if receipt.TokenKey == "" || receipt.TokenDeptId != token.DeptId {
-			receipt.TokenKey, receipt.TokenDeptId = token.Key, token.DeptId
-			if err := tx.Model(receipt).Updates(map[string]any{"token_key": receipt.TokenKey, "token_dept_id": receipt.TokenDeptId}).Error; err != nil {
-				return err
-			}
+		if receipt.TokenKey != token.Key || receipt.TokenDeptId != token.DeptId {
+			return fmt.Errorf("%w: token identity changed during reconciliation", ErrUsageReconciliationConflict)
 		}
 		delta := receipt.Delta
 		if delta != 0 {
@@ -233,12 +246,17 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		err = apply()
 	}
 	if err != nil {
+		if cacheFencePrepared {
+			_ = releaseUsageReconciliationCacheFence(receipt)
+		}
 		return nil, false, err
 	}
 	if receipt.CacheSyncStatus == UsageReconciliationCacheSyncPending || receipt.CacheSyncStatus == UsageReconciliationCacheSyncFailed {
 		// The SQL correction is already committed. Cache projection failures are
 		// durable and retried by the background worker; never apply money twice.
 		_ = syncUsageReconciliationCache(receipt)
+	} else if cacheFencePrepared {
+		_ = releaseUsageReconciliationCacheFence(receipt)
 	}
 	return receipt, alreadyApplied, nil
 }
