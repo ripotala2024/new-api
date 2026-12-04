@@ -208,7 +208,7 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 	m.state.UsageRows += usageRows
 	m.state.UpdatedAt = time.Now().Unix()
 	requestTotal, attemptTotal, usageTotal := m.state.RequestRows, m.state.AttemptRows, m.state.UsageRows
-	requestCursor, usageCursor := m.state.RequestCursor, m.state.UsageCursor
+	requestCursor, usageCursor = m.state.RequestCursor, m.state.UsageCursor
 	m.stateMu.Unlock()
 	if err := m.saveState(); err != nil { return m.finishError(err) }
 	m.mu.Lock()
