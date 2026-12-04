@@ -204,6 +204,12 @@ func intPointer(value any) *int {
 	case int64:
 		result := int(typed)
 		return &result
+	case json.Number:
+		result, err := strconv.ParseInt(typed.String(), 10, 0)
+		if err == nil {
+			value := int(result)
+			return &value
+		}
 	case string:
 		result, err := strconv.Atoi(strings.TrimSpace(typed))
 		if err == nil {
