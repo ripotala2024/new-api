@@ -117,22 +117,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if err := common.UnmarshalJsonStr(original.Other, &other); err != nil {
 		return nil, false, err
 	}
-	// Capture the token identity before fencing Redis and entering the money
-	// transaction. The receipt keeps this immutable identity for post-commit
-	// recovery even if the token is later removed.
-	var tokenFence Token
-	if err := DB.Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&tokenFence).Error; err != nil {
-		return nil, false, err
-	}
-	receipt.TokenKey, receipt.TokenDeptId = tokenFence.Key, tokenFence.DeptId
 	cacheFencePrepared := false
-	if receipt.Delta != 0 && common.RedisEnabled {
-		if err := prepareUsageReconciliationCache(receipt); err != nil {
-			_ = releaseUsageReconciliationCacheFence(receipt)
-			return nil, false, fmt.Errorf("prepare reconciliation cache fence: %w", err)
-		}
-		cacheFencePrepared = true
-	}
 	alreadyApplied := false
 	var token Token
 	var deptID int
@@ -156,8 +141,20 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
 		}
+		if receipt.TokenKey == "" {
+			receipt.TokenKey, receipt.TokenDeptId = token.Key, token.DeptId
+			if err := tx.Model(receipt).Updates(map[string]any{"token_key": receipt.TokenKey, "token_dept_id": receipt.TokenDeptId}).Error; err != nil {
+				return err
+			}
+		}
 		if receipt.TokenKey != token.Key || receipt.TokenDeptId != token.DeptId {
 			return fmt.Errorf("%w: token identity changed during reconciliation", ErrUsageReconciliationConflict)
+		}
+		if receipt.Delta != 0 && common.RedisEnabled {
+			if err := prepareUsageReconciliationCache(receipt); err != nil {
+				return fmt.Errorf("prepare reconciliation cache fence: %w", err)
+			}
+			cacheFencePrepared = true
 		}
 		delta := receipt.Delta
 		if delta != 0 {
