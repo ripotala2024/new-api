@@ -339,7 +339,7 @@ func decodeCCHRequestRow(raw []byte, localSite string) (CCHRequestFact, []CCHPro
 
 func decodeCCHUsageRow(raw []byte, localSite string) (CCHUsageFact, error) {
 	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := decodeJSONUseNumber(raw, &value); err != nil {
 		return CCHUsageFact{}, errors.New("invalid CCH usage source row")
 	}
 	return CCHUsageFact{
@@ -378,6 +378,11 @@ func int64Value(value any) int64 {
 		return int64(typed)
 	case int64:
 		return typed
+	case json.Number:
+		result, err := typed.Int64()
+		if err == nil {
+			return result
+		}
 	case int:
 		return int64(typed)
 	case string:
@@ -397,6 +402,11 @@ func cchFloatValue(value any) float64 {
 		return float64(typed)
 	case int:
 		return float64(typed)
+	case json.Number:
+		result, err := typed.Float64()
+		if err == nil {
+			return result
+		}
 	case string:
 		var result float64
 		_, _ = fmt.Sscan(strings.TrimSpace(typed), &result)
