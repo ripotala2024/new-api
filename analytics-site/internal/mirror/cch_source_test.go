@@ -60,13 +60,14 @@ func TestDecodeCCHUsageRow(t *testing.T) {
 		"cache_read_input_tokens": 2,
 		"cache_creation_input_tokens": 3,
 		"cost_usd": 0.12,
-		"created_at": 1764700000
+		"created_at": 1764700000,
+		"updated_at": 1764700012
 	}`), "cn-main")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if row.UsageLedgerID != 7 || row.RequestID != "123456789" || row.CCHRequestID != "cch-7" || row.PromptTokens != 10 ||
-		row.CompletionTokens != 4 || row.CacheReadTokens != 2 || row.CacheCreationTokens != 3 {
+		row.CompletionTokens != 4 || row.CacheReadTokens != 2 || row.CacheCreationTokens != 3 || row.UpdatedAt != 1764700012 {
 		t.Fatalf("unexpected usage row: %+v", row)
 	}
 }
