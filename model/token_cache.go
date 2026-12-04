@@ -39,12 +39,22 @@ func invalidateTokenCacheForMutation(key string) error {
 	if !common.RedisEnabled || key == "" {
 		return nil
 	}
+	if common.RDB == nil {
+		return common.ErrRedisNotReady
+	}
 	ctx := context.Background()
 	err := common.RDB.Set(ctx, getTokenCacheFenceKey(key), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err()
 	if err != nil {
 		return err
 	}
 	return common.RDB.Del(ctx, getTokenCacheKey(key)).Err()
+}
+
+func clearTokenCacheMutationFence(key string) error {
+	if !common.RedisEnabled || common.RDB == nil || key == "" {
+		return nil
+	}
+	return common.RDB.Del(context.Background(), getTokenCacheFenceKey(key)).Err()
 }
 
 // cacheInitToken publishes a database snapshot only when no mutation fence is
@@ -118,6 +128,14 @@ return 1`
 func cacheGetTokenByKey(key string) (*Token, error) {
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
+	}
+	if common.RDB == nil {
+		return nil, common.ErrRedisNotReady
+	}
+	if fenced, err := common.RDB.Exists(context.Background(), getTokenCacheFenceKey(key)).Result(); err != nil {
+		return nil, err
+	} else if fenced > 0 {
+		return nil, fmt.Errorf("token quota cache is fenced")
 	}
 	var token Token
 	if err := common.RedisHGetObj(getTokenCacheKey(key), &token, "Key", "DeptName", "Username"); err != nil {
