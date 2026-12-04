@@ -22,7 +22,7 @@
 - CCH 请求：`/data/cch/requests/*.parquet`
 - CCH usage：`/data/cch/usage/*.parquet`
 
-New API 的 immutable 分片会跨快照重复保存，因此按 `site, source_id` 保留最新 `revision`。CCH 请求分片可能因 `updated_at` 修正产生多个版本，因此按 `source_site_id, source_row_id` 保留最新版本。usage ledger 是追加审计表，进程在写完 Parquet 后崩溃时可能留下孤儿分片，按 `source_site_id, usage_ledger_id` 去重。
+New API 的 immutable 分片会跨快照重复保存，因此按 `site, source_id` 保留最新 `revision`。CCH 请求分片可能因 `updated_at` 修正产生多个版本，因此按 `source_site_id, source_row_id` 保留最新版本。usage ledger 的 `request_id` 是唯一键，但 CCH 会在请求后补时 upsert 该行；镜像按 `message_request.updated_at` 作为 usage 游标，并按 `source_site_id, usage_ledger_id` 去重，避免初次空用量覆盖后续真实用量。
 
 ## 1. 先统计 fake 200 总量
 
@@ -101,7 +101,7 @@ cch_usage_latest AS (
   FROM read_parquet('/data/cch/usage/*.parquet')
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, usage_ledger_id
-    ORDER BY created_at DESC, usage_ledger_id DESC
+    ORDER BY updated_at DESC, created_at DESC, usage_ledger_id DESC
   ) = 1
 ),
 matched AS (
