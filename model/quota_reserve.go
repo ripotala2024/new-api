@@ -17,6 +17,9 @@ const (
 )
 
 const userQuotaReserveScript = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return -1
+end
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
   or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
@@ -30,6 +33,9 @@ redis.call('HINCRBY', KEYS[1], 'Quota', -tonumber(ARGV[1]))
 return 1`
 
 const userQuotaDeltaScript = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return -1
+end
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
   or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
@@ -39,6 +45,9 @@ redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
 return 1`
 
 const tokenQuotaReserveScript = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return -1
+end
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0
   or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
@@ -54,6 +63,9 @@ redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
 return 1`
 
 const tokenQuotaDeltaScript = `
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return -1
+end
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0
   or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
@@ -78,12 +90,43 @@ func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 	}
 }
 
+const quotaCacheFenceTTL = 30 * time.Second
+
+func getUserQuotaFenceKey(userID int) string {
+	return fmt.Sprintf("quota:user:fence:%d", userID)
+}
+
+func setUserQuotaCacheFence(userID int) error {
+	if !common.RedisEnabled {
+		return nil
+	}
+	if common.RDB == nil {
+		return common.ErrRedisNotReady
+	}
+	return common.RDB.Set(context.Background(), getUserQuotaFenceKey(userID), 1, quotaCacheFenceTTL).Err()
+}
+
+func clearUserQuotaCacheFence(userID int) error {
+	if !common.RedisEnabled || common.RDB == nil {
+		return nil
+	}
+	return common.RDB.Del(context.Background(), getUserQuotaFenceKey(userID)).Err()
+}
+
+func userQuotaCacheFenced(userID int) bool {
+	if !common.RedisEnabled || common.RDB == nil {
+		return false
+	}
+	value, err := common.RDB.Exists(context.Background(), getUserQuotaFenceKey(userID)).Result()
+	return err == nil && value > 0
+}
+
 func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, error) {
 	if !common.RedisEnabled || common.RDB == nil {
 		return cacheQuotaMiss, common.ErrRedisNotReady
 	}
 	result, err := common.RDB.Eval(context.Background(), userQuotaReserveScript,
-		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion).Int()
+		[]string{getUserCacheKey(userID), getUserQuotaFenceKey(userID)}, amount, userID, userCacheSchemaVersion).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -92,7 +135,7 @@ func cacheApplyUserQuotaDelta(userID int, delta int64) (cacheQuotaResult, error)
 		return cacheQuotaMiss, common.ErrRedisNotReady
 	}
 	result, err := common.RDB.Eval(context.Background(), userQuotaDeltaScript,
-		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
+		[]string{getUserCacheKey(userID), getUserQuotaFenceKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -101,7 +144,7 @@ func cacheTryReserveTokenQuota(id int, key string, amount int64) (cacheQuotaResu
 		return cacheQuotaMiss, common.ErrRedisNotReady
 	}
 	result, err := common.RDB.Eval(context.Background(), tokenQuotaReserveScript,
-		[]string{getTokenCacheKey(key)}, amount, id, common.GetTimestamp()).Int()
+		[]string{getTokenCacheKey(key), getTokenCacheFenceKey(key)}, amount, id, common.GetTimestamp()).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -110,7 +153,7 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 		return cacheQuotaMiss, common.ErrRedisNotReady
 	}
 	result, err := common.RDB.Eval(context.Background(), tokenQuotaDeltaScript,
-		[]string{getTokenCacheKey(key)}, delta, id, common.GetTimestamp()).Int()
+		[]string{getTokenCacheKey(key), getTokenCacheFenceKey(key)}, delta, id, common.GetTimestamp()).Int()
 	return quotaResultFromLua(result, err)
 }
 
