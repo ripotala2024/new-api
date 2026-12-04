@@ -1,6 +1,9 @@
 package mirror
 
-import (\n\t"fmt"\n\t"testing"\n)
+import (
+	"fmt"
+	"testing"
+)
 
 func TestDecodeCCHRequestRowBuildsFactsAndAttempts(t *testing.T) {
 	row, attempts, err := decodeCCHRequestRow([]byte(`{
