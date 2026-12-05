@@ -175,6 +175,7 @@ func(s *Server) embeddedErrorGovernance(r *http.Request)bool{
  return ok&&c.Page==embedErrorGovernancePage
 }
 func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
+ if embeddedErrorDrilldownRouteAllowed(r){return true}
  p:=r.URL.Path
  switch r.Method{
  case http.MethodGet:
