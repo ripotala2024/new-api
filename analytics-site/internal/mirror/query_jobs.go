@@ -169,7 +169,7 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
  if id:=j.byKey[key];id!=""{
   if v:=j.entries[id];v!=nil{
    j.expireWaitersLocked(v,time.Now())
-   if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"||op=="bill-preview"))){return j.attachLocked(v)}
+   if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"||op=="bill-preview"||op==errorDrillOperation))){return j.attachLocked(v)}
   }
  }
  // A manual trigger requests a best-effort warm, not a priority override.
