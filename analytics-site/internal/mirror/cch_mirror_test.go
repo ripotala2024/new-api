@@ -108,3 +108,23 @@ func TestCCHMirrorManifestPublishesOnlyCompleteGeneration(t *testing.T) {
 	if err := db.QueryRow(query, filepath.Join(m.Root, oldRel), filepath.Join(m.Root, newPublishedRel)).Scan(&dedupedRows); err != nil { t.Fatal(err) }
 	if dedupedRows != 1 { t.Fatalf("deduped rows=%d, want 1", dedupedRows) }
 }
+
+func TestCCHMirrorManifestFileIsAtomic(t *testing.T) {
+	m, err := NewCCHMirror(t.TempDir(), CCHSource{DSN:"postgres://readonly@127.0.0.1/cch", LocalSite:"cn"}, 10, 10*time.Second)
+	if err != nil { t.Fatal(err) }
+	manifest := CCHMirrorManifest{
+		Version: cchMirrorManifestVersion,
+		Generation: "generation-1",
+		PublishedAt: 1700000000,
+		RequestCursor: CCHMirrorCursor{Stamp:1700000000, ID:7},
+	}
+	if err := m.saveManifest(manifest); err != nil { t.Fatal(err) }
+	if _, err := os.Stat(filepath.Join(m.Root, ".manifest.tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary manifest remains after publish: %v", err)
+	}
+	data, err := os.ReadFile(m.manifestPath())
+	if err != nil { t.Fatal(err) }
+	if !strings.Contains(string(data), `"generation": "generation-1"`) {
+		t.Fatalf("published manifest=%s", data)
+	}
+}
