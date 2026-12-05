@@ -92,6 +92,7 @@ func(s *Server) unifiedConfigView(ctx context.Context)map[string]any{
   row.Pending=value!=c.active[row.Key]
   row.Editable=!m.Immutable&&!c.broken&&!row.Legacy
  }
+ applyRuntimeBudgetBounds(fields,desired,resourceSample())
  v["fields"]=fields;v["restart_required"]=!equalRuntimeValuesIgnoringLock(c.active,desired)
  h,e:=kubeHistory(m)
  state:=map[string]any{"enabled":true,"namespace":s.kube.namespace,"name":s.kube.name,"pod":s.kube.pod,"resource_version":m.Metadata.ResourceVersion,"history":h}

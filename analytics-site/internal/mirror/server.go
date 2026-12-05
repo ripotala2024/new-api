@@ -178,6 +178,7 @@ type Server struct {
  customerMetrics [2]customerAPIMetrics
  selfStore *Store
  billService *AnalyticsBillService
+ logExports *LogExportService
  selfJobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
@@ -214,6 +215,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, err
 	}
 	s.billService = billService
+ logExports,err:=NewLogExportService(store);if err!=nil{return nil,err};s.logExports=logExports
  if o.SelfRanking.Enabled{
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
@@ -380,12 +382,19 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports",s.auth(s.startLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports",s.auth(s.listLogExports))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}",s.auth(s.getLogExport))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports/{id}/cancel",s.auth(s.cancelLogExport))
+ m.HandleFunc("DELETE "+apiPrefix+"/log-exports/{id}",s.auth(s.deleteLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}/download",s.auth(s.downloadLogExport))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))
  m.HandleFunc("POST "+apiPrefix+"/bills",s.auth(s.createBill))
  m.HandleFunc("GET "+apiPrefix+"/bills",s.auth(s.listBills))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}",s.auth(s.getBill))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/cancel",s.auth(s.cancelBill))
+ m.HandleFunc("POST "+apiPrefix+"/bills/{id}/recover-publication",s.auth(s.recoverBillPublication))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/void",s.auth(s.voidBill))
  m.HandleFunc("DELETE "+apiPrefix+"/bills/{id}",s.auth(s.deleteBill))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}/artifacts/{artifact}",s.auth(s.downloadBillArtifact))
@@ -1076,6 +1085,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Only after the exclusive data-root lock is acquired; this directory
  // contains query-generated disposable files, never manifest state.
  if e=cleanupRankScratch(root);e!=nil{return e}
+ if e=cleanupExportScratch(root);e!=nil{return e}
  if e = checkBootstrapFiles(root); e != nil { return e }
 	modePath := filepath.Join(root, "MODE")
 	if b, e := os.ReadFile(modePath); e == nil {
@@ -1128,8 +1138,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
  }
 	cfg=cfg.WithDefaults()
-	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
- if o.Mode=="mirror"{configureManagedGoMemory(resourceSample());configureResourceStrategy(o.ResourceStrategy)}
+	if e=validateOrdinaryBudget(configBudget(cfg),resourceSample());e!=nil{return e}
+ ConfigureProcessResources()
+ if o.Mode=="mirror"{configureResourceStrategy(o.ResourceStrategy)}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
@@ -1170,9 +1181,17 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Bind before starting any background worker. The guard additionally
  // delays cache warming during startup; /healthz never acquires its lock.
  listener,e:=net.Listen("tcp",o.Listen);if e!=nil{return e}
+ // Resume only after the data root, resource stores and listener are ready.
+ // Both workers pin their snapshots before GC or HTTP can run.
+ defer func(){stop();shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.billService.Close(shutdown);e!=nil{log.Printf("analytics bill export shutdown: %v",e)}}()
+ if e=s.billService.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
+ if e=s.logExports.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
+ logPruneDone:=make(chan struct{})
+ go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
+ defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
 	go s.runWarm(ctx)
  gcDone:=make(chan struct{})
  go func(){defer close(gcDone);s.runSnapshotGC(ctx)}()
@@ -1189,6 +1208,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
+  if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e

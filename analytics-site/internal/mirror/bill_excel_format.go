@@ -17,6 +17,7 @@ import (
 const sheetNS="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 const relNS="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 const packageRelNS="http://schemas.openxmlformats.org/package/2006/relationships"
+const maxBillExcelSheets=369
 type billExcelSheet struct{Name,Path string}
 
 // Write ordinary OOXML with one worksheet per CSV, streaming one row at a
@@ -24,7 +25,7 @@ type billExcelSheet struct{Name,Path string}
 // amounts survive Excel's 15-digit number precision and no formula runs.
 // No external library or second warehouse query.
 func streamBillWorkbook(ctx context.Context,out io.Writer,sheets []billExcelSheet)error{
- if len(sheets)==0||len(sheets)>369{return errors.New("invalid bill worksheet count")}
+ if len(sheets)==0||len(sheets)>maxBillExcelSheets{return errors.New("invalid bill worksheet count")}
  archive:=zip.NewWriter(out)
  writePart:=func(name,content string)error{
   w,e:=archive.Create(name);if e!=nil{return e};_,e=io.WriteString(w,content);return e

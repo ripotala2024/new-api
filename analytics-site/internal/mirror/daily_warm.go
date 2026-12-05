@@ -82,6 +82,7 @@ func dailyWarmTargets(m Manifest,overview,ranking bool)[]warmTarget{
 }
 func warmError(e error)string{if errors.Is(e,errWarmCacheWrite){return "REDIS_CACHE_WRITE_FAILED"};return queryError(e)}
 func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)(err error){
+ ctx=withResourceTask(ctx,resourceWarm)
  finish,e:=s.warmGuard.begin(time.Now(),warmTargetLabel(t));if e!=nil{return e}
  completed:=false
  defer func(){finish(completed,time.Now())}()

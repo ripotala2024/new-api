@@ -56,9 +56,7 @@ func(s *Server) kubeRestart(w http.ResponseWriter,r *http.Request){
  }
  st:=s.syncer.Status()
  if !st.Paused||st.Running||st.PGMaintenanceHold||st.Checkpoint!=nil||s.backups.status().Active!=nil||s.jobs.Pending()>0||s.selfJobs!=nil&&s.selfJobs.Pending()>0{fail(w,409,"K3S_RESTART_BUSY");return}
- for _,j:=range s.billService.Jobs.List(){if j.State==analyticsBillStatePending||j.State==analyticsBillStateRunning{fail(w,409,"K3S_RESTART_BUSY");return}}
- s.billService.mu.Lock();bills:=len(s.billService.running);s.billService.mu.Unlock()
- if bills>0{fail(w,409,"K3S_RESTART_BUSY");return}
+ if s.billService.blocksRestart()||s.logExports.Busy(){fail(w,409,"K3S_RESTART_BUSY");return}
  // Cancel low-priority warming and ensure its engine cleanup completes.
  end:=s.jobs.beginForeground()
  accepted:=false

@@ -41,7 +41,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /analytics-site /usr/local/bin/analytics-site
 RUN mkdir -p /data && chown 65532:65532 /data
-ENV GOMAXPROCS=1 GOMEMLIMIT=160MiB
+# Runtime derives conservative defaults from the actual cgroup; explicit
+# deployment GOMAXPROCS/GOMEMLIMIT still take precedence.
 VOLUME ["/data"]
 EXPOSE 3004
 USER 65532:65532

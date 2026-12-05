@@ -12,6 +12,8 @@ const (
 	DefaultCorrection = 300
 	DefaultIOBytes = 4_000_000
 	DefaultDuckDBMemoryMB = 400
+	// Managed startup and online saves enforce the observed cgroup ceiling.
+	MaxDuckDBMemoryMB = 32768
 	DefaultDuckDBSpillMB = 256
 )
 
@@ -62,8 +64,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid I/O byte budget")
 	case c.IOOpsPerSecond < 0 || c.IOOpsPerSecond > 100_000:
 		return fmt.Errorf("invalid application operation budget")
-	case c.DuckDBMemoryMB < 128 || c.DuckDBMemoryMB > 512:
-		return fmt.Errorf("DuckDB budget outside P1 128..512 MB bounds")
+	case c.DuckDBMemoryMB < 128 || c.DuckDBMemoryMB > MaxDuckDBMemoryMB:
+		return fmt.Errorf("DuckDB budget outside 128..%d MB bounds", MaxDuckDBMemoryMB)
 	case c.DuckDBSpillMB < 256 || c.DuckDBSpillMB > 65536:
 		return fmt.Errorf("DuckDB spill budget outside 256..65536 MB")
 	case c.Timezone != "Asia/Shanghai" || c.Threads < 1 || c.Threads > 4:

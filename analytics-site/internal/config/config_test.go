@@ -16,5 +16,7 @@ func TestApprovedDefaults(t *testing.T) {
 	t.Setenv("ANALYTICS_DUCKDB_MEMORY_MB","512")
 	if c,err=Load();err!=nil||c.DuckDBMemoryMB!=512{t.Fatalf("512 MB: %+v %v",c,err)}
 	t.Setenv("ANALYTICS_DUCKDB_MEMORY_MB","800")
+	if c,err=Load();err!=nil||c.DuckDBMemoryMB!=800{t.Fatalf("800 MB syntax: %+v %v",c,err)}
+	t.Setenv("ANALYTICS_DUCKDB_MEMORY_MB","32769")
 	if _, err = Load(); err == nil { t.Fatal("oversized memory budget accepted") }
 }

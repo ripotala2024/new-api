@@ -131,13 +131,10 @@ func(r *memoryRecovery) view()any{
 // Idle recovery competes for the same slot without passing queued work.
 func(s *Store) tryIdleRecovery(sample ResourceSample){
  if !s.stableResources()||memoryPressureLevel(sample)<1||s.waiterCount()!=0{return}
- select{
- case s.gate<-struct{}{}:
-  defer s.release()
-  if s.waiterCount()!=0{return}
-  s.recovery.tryRecover("idle_pressure",s.resourceLane,"idle",observeMemory(),false)
- default:
- }
+ if !s.tryAcquireIdle(){return}
+ defer s.release()
+ if s.waiterCount()!=0{return}
+ s.recovery.tryRecover("idle_pressure",s.resourceLane,"idle",observeMemory(),false)
 }
 
 // Report the next ordinary read's pressure-adjusted budget, not a promise
@@ -148,5 +145,6 @@ func(s *Store) memoryRecoveryStatus()any{
  budget,e:=strategyReadBudget(s.recovery.strategy,s.Budget(),resourceSample())
  view["admission_blocked"]=e!=nil
  if e==nil{view["next_admin_read_budget"]=budget}
+ if s.governor!=nil{view["governor"]=s.governor.view(resourceSample())}
  return view
 }
