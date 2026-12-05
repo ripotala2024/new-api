@@ -129,4 +129,9 @@ func TestCCHMirrorManifestFileIsAtomic(t *testing.T) {
 	if !strings.Contains(string(data), `"generation": "generation-1"`) {
 		t.Fatalf("published manifest=%s", data)
 	}
+	loaded, err := m.loadManifest(CCHMirrorState{})
+	if err != nil { t.Fatal(err) }
+	if loaded.Generation != "generation-1" || loaded.RequestCursor != manifest.RequestCursor {
+		t.Fatalf("loaded manifest=%+v", loaded)
+	}
 }
