@@ -19,8 +19,8 @@
 下面的路径是假设 analytics 数据根目录为 `/data`：
 
 - New API：`/data/immutable/*/common/*/rows.parquet`
-- CCH 请求：`/data/cch/requests/*.parquet`
-- CCH usage：`/data/cch/usage/*.parquet`
+- CCH 请求：`/data/cch/snapshots/<generation>/requests/*.parquet`
+- CCH usage：`/data/cch/snapshots/<generation>/usage/*.parquet`
 
 New API 的 immutable 分片会跨快照重复保存，因此按 `site, source_id` 保留最新 `revision`。CCH 请求分片可能因 `updated_at` 修正产生多个版本，因此按 `source_site_id, source_row_id` 保留最新版本。usage ledger 的 `request_id` 是唯一键，但 CCH 会在请求后补时 upsert 该行；镜像按 `message_request.updated_at` 作为 usage 游标，并按 `source_site_id, usage_ledger_id` 去重，避免初次空用量覆盖后续真实用量。
 
@@ -39,7 +39,7 @@ WITH new_api_latest AS (
 ),
 cch_request_latest AS (
   SELECT *
-  FROM read_parquet('/data/cch/requests/*.parquet')
+  FROM read_parquet('/data/cch/snapshots/<generation>/requests/*.parquet')
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, source_row_id
     ORDER BY updated_at DESC, source_row_id DESC
@@ -90,7 +90,7 @@ WITH new_api_latest AS (
 ),
 cch_request_latest AS (
   SELECT *
-  FROM read_parquet('/data/cch/requests/*.parquet')
+  FROM read_parquet('/data/cch/snapshots/<generation>/requests/*.parquet')
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, source_row_id
     ORDER BY updated_at DESC, source_row_id DESC
@@ -98,7 +98,7 @@ cch_request_latest AS (
 ),
 cch_usage_latest AS (
   SELECT *
-  FROM read_parquet('/data/cch/usage/*.parquet', union_by_name = true)
+  FROM read_parquet('/data/cch/snapshots/<generation>/usage/*.parquet', union_by_name = true)
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, usage_ledger_id
     ORDER BY updated_at DESC, created_at DESC, usage_ledger_id DESC
@@ -192,7 +192,7 @@ WHERE coalesce(new_api_prompt_tokens, 0) <> cch_prompt_tokens
 ```sql
 WITH cch_request_latest AS (
   SELECT *
-  FROM read_parquet('/data/cch/requests/*.parquet')
+  FROM read_parquet('/data/cch/snapshots/<generation>/requests/*.parquet')
   QUALIFY row_number() OVER (
     PARTITION BY source_site_id, source_row_id
     ORDER BY updated_at DESC, source_row_id DESC
@@ -200,7 +200,7 @@ WITH cch_request_latest AS (
 ),
 cch_usage_keys AS (
   SELECT DISTINCT source_site_id, cch_request_id
-  FROM read_parquet('/data/cch/usage/*.parquet', union_by_name = true)
+  FROM read_parquet('/data/cch/snapshots/<generation>/usage/*.parquet', union_by_name = true)
 )
 SELECT
   c.source_site_id,
