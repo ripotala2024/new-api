@@ -26,6 +26,11 @@ global.dd = {
     if (path === '/api/dingtalk/miniapp/login') {
       loginCalls++;
       assert.strictEqual(opts.headers.Authorization, undefined);
+      assert.strictEqual(opts.method, 'POST');
+      assert.strictEqual(opts.headers['Content-Type'], 'application/x-www-form-urlencoded');
+      assert.strictEqual(opts.headers['content-type'], undefined, 'native bridge must see one Content-Type header');
+      assert.strictEqual(typeof opts.data, 'object');
+      assert.strictEqual(opts.data.auth_code, 'code-' + authCalls);
       if (bindingState) {
         opts.success({ status: 200, data: { state: bindingState, message: bindingState === 'pending' ? '待审批' : '已撤销' } });
       } else {
@@ -35,6 +40,11 @@ global.dd = {
     }
     requestCalls++;
     assert.ok(opts.headers.Authorization);
+    if (opts.method === 'POST') {
+      assert.strictEqual(opts.headers['Content-Type'], 'application/json');
+      assert.strictEqual(typeof opts.data, 'string', 'JSON body must be explicitly serialized');
+      assert.doesNotThrow(() => JSON.parse(opts.data));
+    }
     if (path === "/api/dingtalk/miniapp/session") {
       opts.success({ status: 200, data: { state: probeState } });
     } else if (sdkErrorNext) {

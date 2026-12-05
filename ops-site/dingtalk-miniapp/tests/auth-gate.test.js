@@ -20,6 +20,8 @@ global.dd = {
     if (endpoint === '/api/dingtalk/miniapp/login') {
       loginCalls++;
       assert.strictEqual(opts.headers['X-Ops-Auth-Protocol'], '3');
+      assert.strictEqual(opts.headers['Content-Type'], 'application/x-www-form-urlencoded');
+      assert.strictEqual(opts.data.auth_code, 'single-use-code-' + authCalls);
       if (mode === 'domain-denied') return opts.fail({ error: 11, errorMsg: '无权调用' });
       if (mode === 'backend-fail') return opts.success({ status: 200, data: { state: 'error', stage: 'user_identity', code: 'identity_failed', platform_code: 40078, message: '授权码验证失败' } });
       if (mode === 'pending' || mode === 'blocked') return opts.success({ status: 200, data: { state: mode } });

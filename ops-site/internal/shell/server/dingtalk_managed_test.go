@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -28,6 +29,12 @@ func TestManagedDingTalkApprovalAndHTTPRevocation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"accessToken":"app-token","expireIn":7200})
 	})
 	mux.HandleFunc("POST /topapi/v2/user/getuserinfo",func(w http.ResponseWriter,r *http.Request){
+		var input struct { Code string `json:"code"` }
+		if err:=json.NewDecoder(r.Body).Decode(&input);err!=nil ||
+			(input.Code!="verified-code" && input.Code!="opaque+code/=%&") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"errcode":0,"result":map[string]string{"userid":"ding-user","unionid":"union-user","name":"员工"}})
 	})
 	up:=httptest.NewServer(mux)
@@ -69,9 +76,19 @@ func TestManagedDingTalkApprovalAndHTTPRevocation(t *testing.T) {
 		require.NoError(t,json.Unmarshal(w.Body.Bytes(),&out))
 		return out
 	}
-	pending:=login()
+	// Exercise the actual native form body, not just a mocked JavaScript object.
+	form:=url.Values{"auth_code":{"opaque+code/=%&"}}.Encode()
+	formReq:=httptest.NewRequest(http.MethodPost,"/api/dingtalk/miniapp/login",strings.NewReader(form))
+	formReq.Header.Set("Content-Type","application/x-www-form-urlencoded")
+	formReq.Header.Set("X-Ops-Auth-Protocol","3")
+	formRec:=httptest.NewRecorder()
+	srv.Handler().ServeHTTP(formRec,formReq)
+	require.Equal(t,http.StatusOK,formRec.Code)
+	var pending map[string]any
+	require.NoError(t,json.Unmarshal(formRec.Body.Bytes(),&pending))
 	require.Equal(t,"pending",pending["state"])
 	require.Empty(t,pending["token"])
+	require.Equal(t,"pending",login()["state"],"legacy JSON retries share the existing pending application")
 	require.Equal(t,http.StatusForbidden,req(http.MethodGet,"/admin/api/dingtalk",nil,employeeCookie,"").Code)
 	res:=req(http.MethodGet,"/admin/api/dingtalk",nil,rootCookie,"")
 	require.Equal(t,http.StatusOK,res.Code)
