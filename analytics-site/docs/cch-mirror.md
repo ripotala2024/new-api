@@ -52,6 +52,12 @@ analytics-site 在本地 DuckDB 处理中解析 `provider_chain`，不在 CCH Po
 7. CCH 原始响应、密钥、prompt 和不参与分析的敏感字段不进入镜像。
 8. Parquet/manifest 原子发布，查询只读已发布快照。
 
+## 原子快照发布
+
+每轮同步先把三个数据集写入 `cch/.staging/<generation>/`。请求、attempt 和 usage 全部完成后，再把整轮目录原子重命名到 `cch/snapshots/<generation>/`，最后原子替换 `cch/manifest.json`。进程中断时，旧 manifest 和旧游标继续有效，未完成的 staging 目录不会进入分析查询。
+
+DuckDB 查询必须先读取 `manifest.json` 中当前 generation 的文件列表，再读取对应的 snapshot 文件。不要直接 glob `cch/requests`、`cch/usage` 或 `.staging`。重复回放会产生新的不可变分片，查询按 `source_site_id + source_row_id` 或对应 usage 主键取最新版本去重。
+
 ## 账务边界
 
 analytics-site 可以生成：
@@ -116,7 +122,7 @@ worker 将数据写入 analytics 数据目录下的 cch/requests、cch/attempts�
         PARTITION BY source_site_id, source_row_id
         ORDER BY updated_at DESC
       ) AS rn
-      FROM read_parquet('/data/cch/requests/*.parquet')
+      FROM read_parquet('/data/cch/snapshots/<generation>/requests/*.parquet')
     )
     SELECT count(*) AS fake200_terminal_count
     FROM latest
