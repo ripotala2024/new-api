@@ -32,6 +32,10 @@ type errorCleanupRecord struct {
  ClusterID string `json:"cluster_id,omitempty"`
  CandidateCount int64 `json:"candidate_count"`
  CandidateEstimate int64 `json:"candidate_estimate"`
+ ReceiptSkipped int64 `json:"receipt_skipped"`
+ ReceiptScope string `json:"receipt_scope,omitempty"`
+ ReceiptWarning string `json:"receipt_warning,omitempty"`
+ ForceRecheck bool `json:"force_recheck,omitempty"`
  Fingerprint string `json:"fingerprint"`
  Source string `json:"source_identity"`
  Database string `json:"database,omitempty"`
@@ -152,7 +156,7 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
- var body struct{ClusterID string `json:"cluster_id"`;Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`}
+ var body struct{ClusterID string `json:"cluster_id"`;Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`;ForceRecheck bool `json:"force_recheck"`}
  if decode(w,r,&body)!=nil||!validErrorWindow(body.Start,body.End)||!cleanableErrorFingerprint(body.Fingerprint){fail(w,400,"ERROR_CLEANUP_INVALID_TARGET");return}
  g.mu.Lock();defer g.mu.Unlock()
  if g.broken{fail(w,409,"ERROR_CLEANUP_AUDIT_FAILED");return}
@@ -167,7 +171,7 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
  var nonce [16]byte
  if _,e=rand.Read(nonce[:]);e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
- rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,Operator:s.errorGovernanceOperator(r),Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
+ rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,ForceRecheck:body.ForceRecheck,Operator:s.errorGovernanceOperator(r),Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
  g.prependCleanupRecord(rec)
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
  ctx,cancel:=context.WithCancel(s.jobContext);g.cancel=cancel;g.done=make(chan struct{})
@@ -327,7 +331,9 @@ func (s *Server) finishErrorCleanup(ctx context.Context,err error,preview bool){
  g.mu.Lock()
  rec:=&g.records[0]
  switch{
- case err==nil&&preview&&ctx.Err()==nil:rec.State="ready";rec.Phase="confirm";rec.Ready=time.Now().Unix();rec.Reason=""
+ case err==nil&&preview&&ctx.Err()==nil:
+  rec.Reason=""
+  if rec.Count==0{rec.State="no_match";rec.Phase="done";rec.Finished=time.Now().Unix()}else{rec.State="ready";rec.Phase="confirm";rec.Ready=time.Now().Unix()}
  case err==nil&&!preview:if rec.Skipped>0{rec.State="partial"}else{rec.State="success"};rec.Phase="done";rec.Finished=time.Now().Unix();rec.Reason=""
  case rec.InFlight:rec.State="interrupted";rec.Reason="ERROR_CLEANUP_COMMIT_UNCERTAIN";rec.Finished=time.Now().Unix()
  case ctx.Err()!=nil:rec.State="canceled";rec.Reason="ERROR_CLEANUP_CANCELED";rec.Finished=time.Now().Unix()
@@ -361,14 +367,26 @@ func (s *Server) executeErrorPreview(ctx context.Context,rec errorCleanupRecord)
 
 // Both manual and explicitly authorized scheduled rules use this exact
 // source verification and frozen-plan creation path.
-func(s *Server) executeErrorPreviewKeys(ctx context.Context,rec errorCleanupRecord,keysFile io.Reader,count int64)error{
+func(s *Server) executeErrorPreviewKeys(ctx context.Context,rec errorCleanupRecord,keysFile io.ReadSeeker,count int64)error{
  g:=s.errLogs
  if e:=ctx.Err();e!=nil{return e}
- if e:=g.update(func(r *errorCleanupRecord){r.CandidateCount=count;r.Phase="scan"});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
+ if e:=g.update(func(r *errorCleanupRecord){r.CandidateCount=count;r.Phase="local"});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
  // Freeze only records currently present and matching, after the exact
  // deduplicated list was exported locally. No full-range PG scan.
  conn,db,rel,e:=errorCleanupConnect(ctx,s.opt.Source,false);if e!=nil{return e};defer closePGMaintenanceConn(conn)
- if e=g.update(func(r *errorCleanupRecord){r.Database=db;r.Relation=rel});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
+ rec.Database=db;rec.Relation=rel
+ identity:=s.errorReceiptIdentity(ctx,conn,rec,db,rel)
+ rec.ReceiptScope=identity.Scope
+ receipts:=s.newErrorReceiptBuffer(rec,identity.Scope);defer receipts.finish()
+ if rec.ForceRecheck{
+  receiptPath,pathErr:=errorReceiptPath(g.dir,rec.Source)
+  if pathErr!=nil{return pathErr}
+  if e=s.resetErrorReceipts(ctx,receiptPath);e!=nil{return errors.New("ERROR_CLEANUP_RECEIPT_RESET_FAILED")}
+ }
+ filtered,excluded,e:=s.filterErrorReceipts(ctx,rec,identity,keysFile,count,receipts);if e!=nil{return e}
+ if filtered!=nil{defer func(){filtered.Close();_ = os.Remove(filtered.Name())}();keysFile=filtered}
+ count-=excluded
+ if e=g.update(func(r *errorCleanupRecord){r.Database=db;r.Relation=rel;r.ReceiptScope=identity.Scope;r.ReceiptSkipped=excluded;r.Phase="scan"});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
  f,e:=os.OpenFile(errorPlanPath(g.dir,rec.ID),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")};defer f.Close()
  var matched,scanned int64
  digest:=sha256.New()
@@ -381,13 +399,16 @@ func(s *Server) executeErrorPreviewKeys(ctx context.Context,rec errorCleanupReco
   work,cancel:=context.WithTimeout(ctx,6*time.Second);found,e:=lookupPGErrorRows(work,conn,keys,false);cancel()
   if e!=nil{return errors.New("ERROR_CLEANUP_SCAN_FAILED")}
   buf:=make([]byte,0,n*16)
+  missing:=make([]errorLocalKey,0,len(keys))
   for _,k:=range keys{
    matches:=found[k]
+   if len(matches)==0{missing=append(missing,k);continue}
    if len(matches)!=1||matches[0].Content==nil||matches[0].Relation!=rel||errorFingerprint(*matches[0].Content)!=rec.Fingerprint{continue}
    matched++
    buf=binary.BigEndian.AppendUint64(buf,uint64(k.ID));buf=binary.BigEndian.AppendUint64(buf,uint64(k.Stamp))
   }
   if len(buf)>0{if _,e=f.Write(buf);e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")};_,_=digest.Write(buf)}
+  receipts.add(ctx,missing)
   scanned+=n
   elapsed:=time.Since(started)
   if e=g.update(func(r *errorCleanupRecord){r.Count=matched;r.Scanned=scanned;r.LastMS=elapsed.Milliseconds();r.Batches++});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
@@ -412,6 +433,9 @@ func (s *Server) executeErrorDelete(ctx context.Context,rec errorCleanupRecord)e
  if _,e=f.Seek(0,io.SeekStart);e!=nil{return errors.New("ERROR_CLEANUP_REPREVIEW")}
  conn,db,rel,e:=errorCleanupConnect(ctx,s.opt.Source,true);if e!=nil{return e};defer closePGMaintenanceConn(conn)
  if db!=rec.Database||rel!=rec.Relation{return errors.New("ERROR_CLEANUP_SOURCE_CHANGED")}
+ identity:=s.errorReceiptIdentity(ctx,conn,rec,db,rel)
+ if rec.ReceiptScope!=""&&identity.Scope!=rec.ReceiptScope{return errors.New("ERROR_CLEANUP_REPREVIEW")}
+ receipts:=s.newErrorReceiptBuffer(rec,identity.Scope);defer receipts.finish()
  for {
   if e=g.awaitErrorHealth(ctx,conn,"delete");e!=nil{return e}
   pace:=g.current()
@@ -424,12 +448,14 @@ func (s *Server) executeErrorDelete(ctx context.Context,rec errorCleanupRecord)e
   if e=g.update(func(r *errorCleanupRecord){r.InFlight=true});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
   started:=time.Now()
   work,cancel:=context.WithTimeout(ctx,7*time.Second)
-  deleted,uncertain,batchErr:=deleteErrorBatch(work,conn,rec,keys)
+  deletedKeys,uncertain,batchErr:=deleteErrorBatch(work,conn,rec,keys)
   cancel()
   if batchErr!=nil{
    if !uncertain{_ = g.update(func(r *errorCleanupRecord){r.InFlight=false})}
    return batchErr
   }
+  deleted:=int64(len(deletedKeys))
+  receipts.add(ctx,deletedKeys)
   elapsed:=time.Since(started)
   if e=g.update(func(r *errorCleanupRecord){r.Processed+=n;r.Deleted+=deleted;r.Skipped+=n-deleted;r.Batches++;r.LastMS=elapsed.Milliseconds();r.Rate=float64(deleted)/(elapsed.Seconds()+float64(pace.IntervalMS)/1000);r.InFlight=false});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
   if pace.Processed+n>=rec.Count{return nil}
@@ -441,37 +467,38 @@ func (s *Server) executeErrorDelete(ctx context.Context,rec errorCleanupRecord)e
 // Every delete must revalidate the frozen ID, timestamp, error type and exact
 // normalized content. Locked, removed or modified rows are skipped/reported,
 // never used to broaden a predicate. No arbitrary client SQL.
-func deleteErrorBatch(ctx context.Context,conn *pgx.Conn,rec errorCleanupRecord,keys []errorLocalKey)(deleted int64,uncertain bool,err error){
+func deleteErrorBatch(ctx context.Context,conn *pgx.Conn,rec errorCleanupRecord,keys []errorLocalKey)(deleted []errorLocalKey,uncertain bool,err error){
  tx,e:=conn.BeginTx(ctx,pgx.TxOptions{AccessMode:pgx.ReadWrite})
- if e!=nil{return 0,false,errors.New("ERROR_CLEANUP_TX_FAILED")}
+ if e!=nil{return nil,false,errors.New("ERROR_CLEANUP_TX_FAILED")}
  defer func(){closeCtx,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel();_ = tx.Rollback(closeCtx)}()
  for _,q:=range []string{"SET LOCAL statement_timeout='5s'","SET LOCAL lock_timeout='500ms'","SET LOCAL idle_in_transaction_session_timeout='5s'","SET LOCAL enable_seqscan=off"}{
-  if _,e=tx.Exec(ctx,q);e!=nil{return 0,false,errors.New("ERROR_CLEANUP_TX_FAILED")}
+  if _,e=tx.Exec(ctx,q);e!=nil{return nil,false,errors.New("ERROR_CLEANUP_TX_FAILED")}
  }
  // Keep DDL/DELETE triggers and cascading side effects fenced for each
  // small transaction. Normal SELECT/INSERT/UPDATE remain compatible.
- if _,e=tx.Exec(ctx,"LOCK TABLE ONLY public.logs IN ROW EXCLUSIVE MODE");e!=nil{return 0,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
+ if _,e=tx.Exec(ctx,"LOCK TABLE ONLY public.logs IN ROW EXCLUSIVE MODE");e!=nil{return nil,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
  var safe,indexed,unique bool
- if e=tx.QueryRow(ctx,errorPGWriteSafety,rec.Relation).Scan(&safe);e!=nil||!safe{return 0,false,errors.New("ERROR_CLEANUP_WRITE_UNSAFE")}
- if e=tx.QueryRow(ctx,errorPGIndexCatalog,rec.Relation).Scan(&indexed,&unique);e!=nil||!indexed||!unique{return 0,false,errors.New("ERROR_CLEANUP_UNIQUE_KEY_REQUIRED")}
+ if e=tx.QueryRow(ctx,errorPGWriteSafety,rec.Relation).Scan(&safe);e!=nil||!safe{return nil,false,errors.New("ERROR_CLEANUP_WRITE_UNSAFE")}
+ if e=tx.QueryRow(ctx,errorPGIndexCatalog,rec.Relation).Scan(&indexed,&unique);e!=nil||!indexed||!unique{return nil,false,errors.New("ERROR_CLEANUP_UNIQUE_KEY_REQUIRED")}
  found,e:=lookupPGErrorRows(ctx,tx,keys,true)
- if e!=nil{return 0,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
+ if e!=nil{return nil,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
  tids:=make([]string,0,len(keys))
+ matched:=make([]errorLocalKey,0,len(keys))
  for _,k:=range keys{
   matches:=found[k]
   if len(matches)!=1{continue}
   row:=matches[0]
-  if row.Relation!=rec.Relation{return 0,false,errors.New("ERROR_CLEANUP_SOURCE_CHANGED")}
-  if row.Content!=nil&&errorFingerprint(*row.Content)==rec.Fingerprint{tids=append(tids,row.TID)}
+  if row.Relation!=rec.Relation{return nil,false,errors.New("ERROR_CLEANUP_SOURCE_CHANGED")}
+  if row.Content!=nil&&errorFingerprint(*row.Content)==rec.Fingerprint{tids=append(tids,row.TID);matched=append(matched,k)}
  }
  if len(tids)>0{
   // Delete only the exact tuples locked and revalidated above. An existing
   // unique (created_at,id) key is as safe as a single-column ID primary key;
   // ctid is never persisted or reused outside this transaction.
   tag,e:=tx.Exec(ctx,"DELETE FROM ONLY public.logs WHERE type=5 AND ctid=ANY(($1::text[])::tid[])",tids)
-  if e!=nil{return 0,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
-  deleted=tag.RowsAffected();if deleted!=int64(len(tids)){return 0,false,errors.New("ERROR_CLEANUP_BATCH_COUNT_CHANGED")}
+  if e!=nil{return nil,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
+  if tag.RowsAffected()!=int64(len(tids)){return nil,false,errors.New("ERROR_CLEANUP_BATCH_COUNT_CHANGED")}
  }
- if e=tx.Commit(ctx);e!=nil{return 0,true,errors.New("ERROR_CLEANUP_COMMIT_UNCERTAIN")}
- return deleted,false,nil
+ if e=tx.Commit(ctx);e!=nil{return nil,true,errors.New("ERROR_CLEANUP_COMMIT_UNCERTAIN")}
+ return matched,false,nil
 }
