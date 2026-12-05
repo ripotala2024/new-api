@@ -78,7 +78,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
     return stations.find((st) => st.is_default) || stations[0]
   }, [stations, selectedId])
 
-  const useEnvFallback = !effectiveStation?.analytics_configured && envConfigured && !stations.some((st) => st.analytics_configured)
+  const useEnvFallback = page !== 'error-governance' && !effectiveStation?.analytics_configured && envConfigured && !stations.some((st) => st.analytics_configured)
   const canEmbed = Boolean(effectiveStation?.analytics_configured || useEnvFallback)
 
   const embedSrc = useMemo(() => {
@@ -203,7 +203,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
                 : '尚未配置可用的分析站嵌入参数'}
             </div>
             <p className="text-muted">
-              请前往「系统与运维 → 数据源设置 → 运营站点」编辑该站点，填写对应分析站的 HTTPS 根地址（如{' '}
+              {page === 'error-governance' && '错误日志清理必须明确绑定运营站点，不能使用全局地址兜底。'}请前往「系统与运维 → 数据源设置 → 运营站点」编辑该站点，填写对应分析站的 HTTPS 根地址（如{' '}
               <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">https://analytics.example.com</code>
               ）；分析站 v2 嵌入协议会自动复用该站点的管理员 SK 与 UID 签发会话。
             </p>
