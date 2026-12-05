@@ -68,7 +68,9 @@ type errorCleanupRecord struct {
 type errorGovernance struct {
  mu sync.Mutex
  dir string
- records []errorCleanupRecord
+ records []errorCleanupRecord // only the current task, including transient last result
+ auditEntries []errorCleanupAuditEntry
+ auditIDs map[string]bool
  autoRules []errorAutoRule
  autoRulesBroken bool
  broken bool
@@ -84,18 +86,18 @@ func validErrorWindow(start,end int64)bool{
 func validErrorPacing(batch,delay int)bool{return batch>=100&&batch<=1000&&delay>=1000&&delay<=60000}
 func errorPlanPath(dir,id string)string{return filepath.Join(dir,"error-log-plan-"+id+".bin")}
 func errorCleanupActive(state string)bool{return state=="previewing"||state=="running"||state=="paused"||state=="pressure_paused"}
-// Caller holds g.mu; automatic no-op runs must not evict manual audits.
-func(g *errorGovernance) prependCleanupRecord(rec errorCleanupRecord){
- all:=append([]errorCleanupRecord{rec},g.records...)
- out:=make([]errorCleanupRecord,0,len(all));manual,scheduled:=0,0
- for _,item:=range all{
-  if item.RuleID!=""{if scheduled>=errorCleanupAutoRetention{continue};scheduled++}else{if manual>=errorCleanupManualRetention{continue};manual++}
-  out=append(out,item)
- }
- g.records=out
-}
+// Caller holds g.mu. The durable history is independent of current task
+// progress, so normal zero-delete runs never consume history capacity.
+func(g *errorGovernance) prependCleanupRecord(rec errorCleanupRecord){g.records=[]errorCleanupRecord{rec}}
 func (g *errorGovernance) persistLocked()error{
- if e:=durableJSON(filepath.Join(g.dir,errorCleanupLedgerName),g.records);e!=nil{g.broken=true;return e};return nil
+ journal:=[]errorCleanupRecord{}
+ if len(g.records)>0{
+  rec:=g.records[0]
+  if errorCleanupActive(rec.State)||rec.State=="ready"{journal=append(journal,rec)}else{
+   if e:=g.archiveCleanupRecordLocked(rec,time.Now().Unix());e!=nil{g.broken=true;return e}
+  }
+ }
+ if e:=durableJSON(filepath.Join(g.dir,errorCleanupLedgerName),journal);e!=nil{g.broken=true;return e};return nil
 }
 func (g *errorGovernance) update(fn func(*errorCleanupRecord))error{
  g.mu.Lock();defer g.mu.Unlock()
@@ -108,23 +110,26 @@ func (g *errorGovernance) current()errorCleanupRecord{
 func (s *Server) initErrorGovernance()error{
  if s.opt.Runtime==nil||s.opt.Mode!="mirror"{return nil}
  g:=&errorGovernance{dir:s.opt.Runtime.dir,records:[]errorCleanupRecord{},cluster:errorClusterView{State:"idle",Items:[]errorCluster{}}}
+ if e:=g.loadCleanupAuditLocked(time.Now().Unix());e!=nil{return e}
  path:=filepath.Join(g.dir,errorCleanupLedgerName)
  if st,e:=os.Lstat(path);e==nil{
   if !st.Mode().IsRegular()||st.Mode().Perm()&0077!=0||st.Size()>2*1024*1024{return errors.New("unsafe error governance audit")}
   raw,e:=readSmallBackupFile(path,2*1024*1024)
   if e!=nil||json.Unmarshal(raw,&g.records)!=nil||len(g.records)>errorCleanupManualRetention+errorCleanupAutoRetention{return errors.New("invalid error governance audit")}
   for _,rec:=range g.records{if !validPGMaintenanceID(rec.ID)||!validPGMaintenanceSourceID(rec.Source){return errors.New("invalid error cleanup audit identity")}}
-  if len(g.records)>0{
-   rec:=&g.records[0]
+  // Migrate the legacy mixed task/history ledger before replacing it.
+  // Files are idempotent by task ID if startup is interrupted.
+  now:=time.Now().Unix()
+  for i:=range g.records{
+   rec:=&g.records[i]
    if errorCleanupActive(rec.State)||rec.State=="ready"{
-    rec.State="interrupted";rec.Reason="ERROR_CLEANUP_RESTART_REPREVIEW";rec.Finished=time.Now().Unix()
-    // A transaction might have committed before the local journal write.
-    // Never silently replay a stale preview or claim an exact final count.
-    if e=g.persistLocked();e!=nil{return e}
+    rec.State="interrupted";rec.Reason="ERROR_CLEANUP_RESTART_REPREVIEW";rec.Finished=now
    }
-   // No stale plan survives a restart. Only known audit IDs can be removed.
-   for _,item:=range g.records{_ = os.Remove(errorPlanPath(g.dir,item.ID))}
+   if e=g.archiveCleanupRecordLocked(*rec,now);e!=nil{return e}
   }
+  for _,item:=range g.records{_ = os.Remove(errorPlanPath(g.dir,item.ID))}
+  if len(g.records)>0{g.records=g.records[:1]}
+  if e=g.persistLocked();e!=nil{return e}
  }else if !errors.Is(e,os.ErrNotExist){return errors.New("cannot read error governance audit")}
  g.loadAutoRules()
  s.errLogs=g
@@ -135,7 +140,7 @@ func (s *Server) errorGovernanceStatus(w http.ResponseWriter,r *http.Request){
  g:=s.errLogs
  if g==nil{writeJSON(w,200,map[string]any{"available":false});return}
  g.mu.Lock();defer g.mu.Unlock()
- view:=map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"duckdb","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records,"rules":g.autoRules,"rule_error":g.autoRulesBroken}
+ view:=map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"duckdb","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records,"audit_total":len(g.auditEntries),"audit_retention_days":7,"rules":g.autoRules,"rule_error":g.autoRulesBroken}
  if s.store!=nil{m:=s.store.Current();view["data_as_of"]=m.DataAsOf;view["coverage_start"]=m.CoverageStart;view["snapshot_id"]=m.ID}
  if source,e:=s.opt.Source.Identity();e==nil{view["rule_source_identity"]=source}
  writeJSON(w,200,view)
