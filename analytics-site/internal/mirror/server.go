@@ -173,6 +173,8 @@ type Server struct {
  pgHealthLast atomic.Pointer[pgHealthReport]
  pgMaint *pgMaintenance
  errLogs *errorGovernance
+ errorAttribution *errorAttributionService
+ errorAlerts *errorAlertService
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
@@ -226,6 +228,10 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  if e:=s.initPGMaintenance();e!=nil{return nil,e}
  if e:=s.initErrorGovernance();e!=nil{return nil,e}
+ if s.errLogs!=nil{
+  s.errorAttribution=newErrorAttributionService()
+  if source,e:=s.opt.Source.Identity();e==nil{s.errorAlerts=newErrorAlertService(s.errLogs.dir,source)}
+ }
  s.kube,err=newKubeConfigClient();if err!=nil{s.kubeError=err.Error()}
  s.routes(assets)
 	return s, nil
@@ -320,7 +326,9 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
   // session, even if the browser happens to possess both credentials.
   if embeddedRequested(r){
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
-   if s.embeddedErrorGovernance(r){
+   if s.embeddedErrorAlertDelivery(r){
+    if !embeddedErrorAlertDeliveryRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if s.embeddedErrorGovernance(r){
     if !embeddedErrorGovernanceRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
    }else if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
   }else if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
@@ -452,6 +460,13 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/rules",s.auth(s.saveErrorAutoRule))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/overview",s.auth(s.errorAttributionStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/overview",s.auth(s.startErrorAttribution))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/overview/cancel",s.auth(s.cancelErrorAttribution))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/alerts",s.auth(s.errorAlertStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/alerts/rules",s.auth(s.saveErrorAlertRule))
+ m.HandleFunc("POST "+apiPrefix+"/error-alert-delivery/claim",s.auth(s.claimErrorAlert))
+ m.HandleFunc("POST "+apiPrefix+"/error-alert-delivery/ack",s.auth(s.ackErrorAlert))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -1205,6 +1220,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  autoCleanupDone:=make(chan struct{})
  go func(){defer close(autoCleanupDone);s.runErrorAutoScheduler(ctx)}()
  defer func(){stop();<-autoCleanupDone}()
+ errorAlertsDone:=make(chan struct{})
+ go func(){defer close(errorAlertsDone);s.runErrorAlertScheduler(ctx)}()
+ defer func(){stop();<-errorAlertsDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();_ = s.waitErrorAttribution(shutdown)}()
  logPruneDone:=make(chan struct{})
  go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
  defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
@@ -1227,6 +1245,8 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
   if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
   <-autoCleanupDone
+  <-errorAlertsDone
+  if waitErr:=s.waitErrorAttribution(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitErrorCleanup(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e
