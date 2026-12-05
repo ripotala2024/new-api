@@ -157,6 +157,7 @@ func(s *Server) saveErrorAutoRule(w http.ResponseWriter,r *http.Request){
   if rule.Source!=source{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
  }
  if body.Enabled&&!rule.Enabled{
+  if g.cancel!=nil&&len(g.records)>0&&g.records[0].RuleID==rule.ID{fail(w,409,"ERROR_CLEANUP_BUSY");return}
   if body.Confirm!=errorAutoConfirm{fail(w,400,"ERROR_AUTO_CONFIRM_REQUIRED");return}
   if !s.opt.PGMaintenance.Enabled{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
   rule.EnabledBy=operator;rule.ConsecutiveFailures=0;rule.LastReason=""
@@ -188,7 +189,7 @@ func errorAutoWindow(rule errorAutoRule,m Manifest,now int64)(start,end int64,re
  if cutoff<=rule.Cursor{return 0,0,"ERROR_AUTO_SYNC_WAIT"}
  span:=max(int64(3600),int64(rule.IntervalMinutes)*60)
  span=min(span,int64(6*3600))
- return max(rule.Floor,rule.Cursor-errorAutoOverlap),min(cutoff,rule.Cursor+span),""
+ return max(m.CoverageStart,max(rule.Floor,rule.Cursor-errorAutoOverlap)),min(cutoff,rule.Cursor+span),""
 }
 
 func(g *errorGovernance) autoRuleDue(now int64)int{
