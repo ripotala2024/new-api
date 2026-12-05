@@ -168,6 +168,16 @@ func (s *Server) gate() http.Handler {
 			miniappError(w, http.StatusUnauthorized, "session_expired", "登录已过期")
 			return
 		}
+		if ck, err := r.Cookie(auth.CookieName); err == nil && strings.HasPrefix(ck.Value, "dt.") {
+			if user, ok := s.opts.DingTalk.VerifyWebCookie(ck.Value); ok {
+				if _, _, enabled := s.userPermMap(user); enabled {
+					s.authzGate(w, r)
+					return
+				}
+			}
+			http.Error(w, "DingTalk session expired or revoked", http.StatusUnauthorized)
+			return
+		}
 		protected.ServeHTTP(w, r)
 	})
 }
@@ -327,6 +337,10 @@ func (s *Server) currentUser(r *http.Request) string {
 		return user
 	}
 	if ck, err := r.Cookie(auth.CookieName); err == nil {
+		if strings.HasPrefix(ck.Value, "dt.") {
+			u, _ := s.opts.DingTalk.VerifyWebCookie(ck.Value)
+			return u
+		}
 		if u, ok := s.opts.Auth.Verify(ck.Value); ok {
 			return u
 		}
@@ -708,6 +722,22 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
+	switch {
+	case errors.Is(err, dingtalk.ErrPendingApproval):
+		// A successful identity exchange is not a login. Return a structured pending state even
+		// when the native SDK hides HTTP error bodies; no session token is issued.
+		writeJSON(w, map[string]string{"state": "pending", "message": "绑定申请已提交，请等待管理员审批"})
+		return
+	case errors.Is(err, dingtalk.ErrBindingBlocked):
+		writeJSON(w, map[string]string{"state": "blocked", "message": "绑定申请被拒绝或已撤销，请联系管理员"})
+		return
+	case errors.Is(err, dingtalk.ErrAccountDisabled):
+		writeJSON(w, map[string]string{"state": "blocked", "message": "运管账号已停用或删除，请联系管理员"})
+		return
+	case errors.Is(err, dingtalk.ErrNotConfigured):
+		miniappError(w, http.StatusServiceUnavailable, "not_configured", "钉钉免登未启用或未配置")
+		return
+	}
 	if errors.Is(err, dingtalk.ErrUnmappedUser) {
 		miniappError(w, http.StatusForbidden, "unmapped_user", "钉钉账号尚未绑定运管账号")
 		return
@@ -825,7 +855,7 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
 		return
 	}
-	username, target, ok := s.opts.DingTalk.ConsumeWebHandoffWithTarget(r.URL.Query().Get("code"))
+	username, target, webToken, expiresAt, ok := s.opts.DingTalk.ConsumeWebSession(r.URL.Query().Get("code"))
 	if !ok {
 		http.Error(w, "invalid or expired web handoff", http.StatusUnauthorized)
 		return
@@ -834,9 +864,14 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	expiresAt := time.Now().Add(auth.SessionTTL())
+	if webToken == "" {
+		// Only explicit legacy Authenticator fixtures use this path. Managed deployments
+		// always issue a revocable scoped credential.
+		expiresAt = time.Now().Add(auth.SessionTTL())
+		webToken = s.opts.Auth.Sign(username, expiresAt)
+	}
 	cookie := &http.Cookie{
-		Name: auth.CookieName, Value: s.opts.Auth.Sign(username, expiresAt), Path: "/",
+		Name: auth.CookieName, Value: webToken, Path: "/",
 		Expires: expiresAt, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
 	}
 	// 兑换时再次按当前权限检查目的页，防止发码后撤权。
@@ -892,6 +927,16 @@ func (s *Server) handleSessionKeepalive(w http.ResponseWriter, r *http.Request) 
 	}
 	ck, err := r.Cookie(auth.CookieName)
 	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if strings.HasPrefix(ck.Value, "dt.") {
+		if user, ok := s.opts.DingTalk.VerifyWebCookie(ck.Value); ok {
+			if _, _, enabled := s.userPermMap(user); enabled {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

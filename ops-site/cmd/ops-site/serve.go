@@ -209,10 +209,6 @@ func runServe(cfg *config.Config) error {
 	authMgr := auth.New(cfg.SessionKey)
 	deps.Actor = func(r *http.Request) string { return getUserFromRequest(r, authMgr) }
 
-	dingTalkAuth, err := dingtalk.NewFromEnv(&http.Client{Timeout: 15 * time.Second}, cfg.SessionKey)
-	if err != nil {
-		return fmt.Errorf("init dingtalk miniapp auth: %w", err)
-	}
 	// authz 库 + Store（放在 buildDeps 之后、New 之前）。
 	authzDB, err := store.DB(authz.NS, authz.Migrations())
 	if err != nil {
@@ -228,9 +224,36 @@ func runServe(cfg *config.Config) error {
 		return fmt.Errorf("init authz store: %w", err)
 	}
 
+	dingDB, err := store.DB(dingtalk.NS, dingtalk.Migrations())
+	if err != nil {
+		return fmt.Errorf("open dingtalk db: %w", err)
+	}
+	dingTalkAuth, err := dingtalk.NewManaged(dingDB, []byte(os.Getenv("OPS_SECRET_KEY")), &http.Client{Timeout: 15 * time.Second}, func(username string) (int64, bool) {
+		user, ok := authzStore.UserByUsername(username)
+		if !ok || username == cfg.AdminUser {
+			return 0, false
+		}
+		return user.ID, true
+	})
+	if err != nil {
+		return fmt.Errorf("init managed dingtalk auth: %w", err)
+	}
+	actor := func(r *http.Request) string {
+		if user, ok := dingTalkAuth.VerifyRequest(r); ok {
+			return user
+		}
+		if cookie, err := r.Cookie(auth.CookieName); err == nil {
+			if user, ok := dingTalkAuth.VerifyWebCookie(cookie.Value); ok {
+				return user
+			}
+		}
+		return getUserFromRequest(r, authMgr)
+	}
+	deps.Actor = actor
+
 	// 后置注入 deps.Audit：闭包内取当前登录用户并写细粒度审计。
 	deps.Audit = func(featureID, detail string, r *http.Request) {
-		user := getUserFromRequest(r, authMgr)
+		user := actor(r)
 		_ = authzStore.WriteAudit(authz.AuditEntry{
 			TS:         time.Now().Unix(),
 			Username:   user,

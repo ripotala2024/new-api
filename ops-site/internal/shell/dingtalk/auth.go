@@ -50,6 +50,7 @@ type LoginResult struct {
 
 // Authenticator 负责钉钉授权码换取身份和本地 Bearer Session。
 type Authenticator struct {
+	managed *managedStore
 	client       *http.Client
 	clientID     string
 	clientSecret string
@@ -66,6 +67,7 @@ type Authenticator struct {
 }
 
 type webHandoff struct {
+	token string
 	username  string
 	target    string
 	expiresAt time.Time
@@ -171,30 +173,34 @@ func (a *Authenticator) applicationAccessToken(ctx context.Context) (string, err
 	return a.appToken, nil
 }
 
-// Login exchanges the enterprise miniapp's one-time authCode for a corporate user identity.
-func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult, error) {
-	if a == nil {
-		return LoginResult{}, ErrNotConfigured
-	}
+// Identity contains only attributes verified by DingTalk's corporate auth-code exchange.
+type Identity struct {
+	UserID string
+	UnionID string
+	Name string
+}
+
+func (a *Authenticator) exchangeIdentity(ctx context.Context, authCode string) (Identity, error) {
 	authCode = strings.TrimSpace(authCode)
 	if authCode == "" {
-		return LoginResult{}, errors.New("auth_code is required")
+		return Identity{}, errors.New("auth_code is required")
 	}
 	token, err := a.applicationAccessToken(ctx)
 	if err != nil {
-		return LoginResult{}, err
+		return Identity{}, err
 	}
 	var info struct {
 		ErrCode *int `json:"errcode"`
 		Result struct {
 			UserID string `json:"userid"`
 			UnionID string `json:"unionid"`
+			Name string `json:"name"`
 		} `json:"result"`
 	}
 	query := url.Values{"access_token": {token}}
 	if err := a.requestJSON(ctx, http.MethodPost, a.userInfoBaseURL+"/topapi/v2/user/getuserinfo?"+query.Encode(),
 		map[string]string{"code": authCode}, "", &info); err != nil {
-		return LoginResult{}, errors.New("dingtalk corporate user exchange failed")
+		return Identity{}, errors.New("dingtalk corporate user exchange failed")
 	}
 	if info.ErrCode == nil || *info.ErrCode != 0 {
 		if info.ErrCode != nil && (*info.ErrCode == 40014 || *info.ErrCode == 42001) {
@@ -204,10 +210,24 @@ func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult
 			}
 			a.appTokenMu.Unlock()
 		}
-		return LoginResult{}, errors.New("dingtalk rejected the corporate auth code")
+		return Identity{}, errors.New("dingtalk rejected the corporate auth code")
 	}
-	userID := strings.TrimSpace(info.Result.UserID)
-	unionID := strings.TrimSpace(info.Result.UnionID)
+	return Identity{UserID: strings.TrimSpace(info.Result.UserID), UnionID: strings.TrimSpace(info.Result.UnionID), Name: strings.TrimSpace(info.Result.Name)}, nil
+}
+
+// Login exchanges a corporate auth code; the managed deployment never authorizes an unapproved identity.
+func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult, error) {
+	if a == nil {
+		return LoginResult{}, ErrNotConfigured
+	}
+	if a.managed != nil {
+		return a.managed.login(ctx, authCode)
+	}
+	identity, err := a.exchangeIdentity(ctx, authCode)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	userID, unionID := identity.UserID, identity.UnionID
 	username, unionUsername := a.userMap[userID], a.userMap[unionID]
 	if username != "" && unionUsername != "" && username != unionUsername {
 		return LoginResult{}, ErrUnmappedUser
@@ -265,7 +285,7 @@ func (a *Authenticator) CreateWebHandoffForTarget(token, target string) (string,
 			delete(a.handoffs, key)
 		}
 	}
-	a.handoffs[code] = webHandoff{username: username, target: target, expiresAt: now.Add(webHandoffTTL)}
+	a.handoffs[code] = webHandoff{token: token, username: username, target: target, expiresAt: now.Add(webHandoffTTL)}
 	a.handoffMu.Unlock()
 	return code, true
 }
@@ -276,26 +296,48 @@ func (a *Authenticator) ConsumeWebHandoff(code string) (string, bool) {
 	return username, ok
 }
 
-// ConsumeWebHandoffWithTarget returns the bound destination and invalidates the code.
+// ConsumeWebHandoffWithTarget retains the old helper contract for callers and tests.
 func (a *Authenticator) ConsumeWebHandoffWithTarget(code string) (string, string, bool) {
-	if a == nil {
-		return "", "", false
+	username, target, _, _, ok := a.ConsumeWebSession(code)
+	return username, target, ok
+}
+
+// ConsumeWebSession revalidates the originating session and issues a separately scoped,
+// revocable WebView credential. In the legacy test-only mode cookie is empty.
+func (a *Authenticator) ConsumeWebSession(code string) (username, target, cookie string, expiry time.Time, ok bool) {
+	if a == nil || strings.TrimSpace(code) == "" {
+		return
 	}
 	code = strings.TrimSpace(code)
-	if code == "" {
-		return "", "", false
-	}
-	now := time.Now()
 	a.handoffMu.Lock()
-	handoff, ok := a.handoffs[code]
-	if ok {
+	handoff, found := a.handoffs[code]
+	if found {
 		delete(a.handoffs, code)
 	}
 	a.handoffMu.Unlock()
-	if !ok || !now.Before(handoff.expiresAt) {
-		return "", "", false
+	if !found || !time.Now().Before(handoff.expiresAt) {
+		return
 	}
-	return handoff.username, handoff.target, true
+	if a.managed != nil {
+		user, web, exp, valid := a.managed.webSession(handoff.token)
+		if !valid {
+			return
+		}
+		return user, handoff.target, "dt."+web, exp, true
+	}
+	user, valid := a.verify(handoff.token)
+	if !valid || user != handoff.username {
+		return
+	}
+	return user, handoff.target, "", time.Time{}, true
+}
+
+// VerifyWebCookie accepts only the WebView scope, never a native Bearer token.
+func (a *Authenticator) VerifyWebCookie(cookie string) (string, bool) {
+	if a == nil || a.managed == nil || !strings.HasPrefix(cookie, "dt.") {
+		return "", false
+	}
+	return a.managed.verify(strings.TrimPrefix(cookie, "dt."), "web")
 }
 
 func (a *Authenticator) sign(username, userID string, expiresAt time.Time) string {
@@ -308,6 +350,9 @@ func (a *Authenticator) sign(username, userID string, expiresAt time.Time) strin
 }
 
 func (a *Authenticator) verify(token string) (string, bool) {
+	if a.managed != nil {
+		return a.managed.verify(token, "native")
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
 		return "", false
