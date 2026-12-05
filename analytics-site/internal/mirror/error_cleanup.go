@@ -61,6 +61,8 @@ type errorGovernance struct {
  cancel context.CancelFunc
  done chan struct{}
  cluster errorClusterView
+ clusterCancel context.CancelFunc
+ clusterDone chan struct{}
 }
 func validErrorWindow(start,end int64)bool{
  return start>0&&end>start&&end-start<=31*86400&&end<=time.Now().Unix()
@@ -108,7 +110,7 @@ func (s *Server) errorGovernanceStatus(w http.ResponseWriter,r *http.Request){
  g:=s.errLogs
  if g==nil{writeJSON(w,200,map[string]any{"available":false});return}
  g.mu.Lock();defer g.mu.Unlock()
- writeJSON(w,200,map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"text_enabled":s.opt.Source.IncludeText,"audit_failed":g.broken,"cluster":g.cluster,"records":g.records,"data_as_of":s.store.Current().DataAsOf,"coverage_start":s.store.Current().CoverageStart})
+ writeJSON(w,200,map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"postgresql","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records})
 }
 func (s *Server) errorCleanupAdmission()error{
  if s.opt.Mode!="mirror"||s.opt.Runtime==nil||s.errLogs==nil{return errors.New("ERROR_GOVERNANCE_UNAVAILABLE")}
@@ -126,11 +128,15 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
- var body struct{Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`}
+ var body struct{ClusterID string `json:"cluster_id"`;Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`}
  if decode(w,r,&body)!=nil||!validErrorWindow(body.Start,body.End)||!cleanableErrorFingerprint(body.Fingerprint){fail(w,400,"ERROR_CLEANUP_INVALID_TARGET");return}
  g.mu.Lock();defer g.mu.Unlock()
  if g.broken{fail(w,409,"ERROR_CLEANUP_AUDIT_FAILED");return}
- if g.cancel!=nil||len(g.records)>0&&g.records[0].State=="ready"{fail(w,409,"ERROR_CLEANUP_BUSY");return}
+ if g.clusterCancel!=nil||g.cancel!=nil||len(g.records)>0&&g.records[0].State=="ready"{fail(w,409,"ERROR_CLEANUP_BUSY");return}
+ if g.cluster.State!="ready"||g.cluster.ID!=body.ClusterID||g.cluster.Start!=body.Start||g.cluster.End!=body.End{fail(w,409,"ERROR_CLUSTER_RESCAN_REQUIRED");return}
+ allowed:=false
+ for _,item:=range g.cluster.Items{if item.Fingerprint==body.Fingerprint&&item.Cleanable{allowed=true;break}}
+ if !allowed{fail(w,400,"ERROR_CLEANUP_INVALID_TARGET");return}
  id,e:=s.opt.Source.Identity()
  if e!=nil||validateActivationRoot(s.store.Root,id,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
  if _,e=readPGMaintenanceEndpoint(s.opt.Source);e!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
@@ -152,7 +158,7 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  var body struct{ID string `json:"id"`;Confirm string `json:"confirm"`;Count int64 `json:"count"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
  if decode(w,r,&body)!=nil||body.Confirm!=errorCleanupConfirm||!validErrorPacing(body.Batch,body.Delay){fail(w,400,"ERROR_CLEANUP_CONFIRM_REQUIRED");return}
  g.mu.Lock();defer g.mu.Unlock()
- if g.broken||g.cancel!=nil||len(g.records)==0{fail(w,409,"ERROR_CLEANUP_BUSY");return}
+ if g.broken||g.clusterCancel!=nil||g.cancel!=nil||len(g.records)==0{fail(w,409,"ERROR_CLEANUP_BUSY");return}
  rec:=g.records[0]
  if rec.ID!=body.ID||rec.State!="ready"||rec.Count<=0||rec.Count!=body.Count||time.Now().Unix()-rec.Ready>1800{fail(w,409,"ERROR_CLEANUP_REPREVIEW");return}
  source,e:=s.opt.Source.Identity()
@@ -161,6 +167,7 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  rec.State="running";rec.Phase="delete";rec.Started=time.Now().Unix();rec.BatchSize=body.Batch;rec.IntervalMS=body.Delay;g.records[0]=rec
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
  ctx,cancel:=context.WithCancel(s.jobContext);g.cancel=cancel;g.done=make(chan struct{})
+ if g.cluster.State=="ready"{g.cluster.State="stale"}
  go s.runErrorDelete(ctx,rec)
  writeJSON(w,202,rec)
 }
@@ -278,9 +285,9 @@ func (s *Server) finishErrorCleanup(ctx context.Context,err error,preview bool){
  g.mu.Unlock()
 }
 func (s *Server) waitErrorCleanup(ctx context.Context)error{
- g:=s.errLogs;if g==nil{return nil};g.mu.Lock();done:=g.done;g.mu.Unlock()
- if done==nil{return nil}
- select{case <-done:return nil;case <-ctx.Done():return ctx.Err()}
+ g:=s.errLogs;if g==nil{return nil};g.mu.Lock();done,clusterDone:=g.done,g.clusterDone;g.mu.Unlock()
+ for _,ch:=range []chan struct{}{done,clusterDone}{if ch!=nil{select{case <-ch:case <-ctx.Done():return ctx.Err()}}}
+ return nil
 }
 func (s *Server) runErrorPreview(ctx context.Context,rec errorCleanupRecord){
  err:=s.executeErrorPreview(ctx,rec);s.finishErrorCleanup(ctx,err,true)

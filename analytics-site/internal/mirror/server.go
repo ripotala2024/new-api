@@ -445,6 +445,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/cancel",s.auth(s.cancelPGMaintenance))
  m.HandleFunc("GET "+apiPrefix+"/admin/error-governance",s.auth(s.errorGovernanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/clusters",s.auth(s.startErrorClusters))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/clusters/control",s.auth(s.controlErrorClusters))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/preview",s.auth(s.previewErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
