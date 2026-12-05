@@ -52,6 +52,7 @@ type Options struct {
  CatchupIO int64
  PGMaintenance pgMaintenanceConfig
  SnapshotGC snapshotGCConfig
+ Traffic trafficConfig
  // Version is the build version of the executable, not an environment setting.
  Version string
 }
@@ -132,6 +133,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
  o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode);if err!=nil{return o,err}
  o.SnapshotGC,err=readSnapshotGCConfig(get);if err!=nil{return o,err}
+ o.Traffic,err=readTrafficConfig(get,o.Mode);if err!=nil{return o,err}
  o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
  rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
@@ -167,6 +169,7 @@ type Server struct {
 	storageMu sync.Mutex
 	lastStorage StorageInfo
  snapshotGC *snapshotGCController
+ traffic *trafficService
 	backups      backupGate
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
@@ -206,6 +209,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	s.jobs=NewQueryJobs()
  s.jobs.gcScope=store.beginGCScope
  s.snapshotGC=newSnapshotGCController(o.SnapshotGC)
+ s.traffic=newTrafficService(o.Traffic)
  if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {
@@ -370,6 +374,7 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/traffic/trend",s.auth(s.trafficTrend))
  m.HandleFunc("GET "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCAction))
  m.HandleFunc("GET "+apiPrefix+"/admin/resources/restart",s.auth(s.resourceRestartStatus))
