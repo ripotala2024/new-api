@@ -12,7 +12,8 @@ const base='**/api/analytics/v1/admin/error-governance'
 const fp='status_code=503, No available providers'
 const longFingerprint='status_code=400, The encrypted content for item cmp_'+ '0123456789abcdef'.repeat(16) + ' could not be verified. Reason: encrypted content could not be decrypted or parsed.'
 const now=Math.floor(Date.now()/1000)-60
-const errors=[],requests=[]
+const errors=[],requests=[],overviewRequests=[]
+const latestMinute=Math.floor(now/60)*60
 async function assertFingerprintWrapped(cell){
  const result=await cell.evaluate(el=>{
   const bounds=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el)
@@ -22,6 +23,7 @@ async function assertFingerprintWrapped(cell){
  assert.equal(result.whiteSpace,'pre-wrap');assert.equal(result.tableLayout,'fixed');assert.ok(result.within,'fingerprint text must stay inside its own column');assert.ok(result.lines>1,'long unbroken IDs must wrap')
 }
 let cluster={state:'idle'},records=[],rules=[],embeddedMode=false
+let overviewView={id:'overview-old',state:'ready',snapshot_id:'local-snapshot',start:latestMinute-3600,end:latestMinute,bucket_seconds:300,total:700,unknown:0,missing_fingerprint:0,distribution:[{code:'503',count:700}],buckets:[{stamp:latestMinute-300,code:'503',count:700}],slices_done:1,slices_total:1}
 page.on('pageerror',e=>errors.push(e.message))
 try{
  await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:embeddedMode?'embed-error-governance':'admin',mode:'demo'}}))
@@ -61,13 +63,29 @@ try{
   records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,receipt_skipped:10,scanned:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
- await page.route(base+'/overview',route=>route.fulfill({json:{available:true,coverage_start:now-7*86400,data_as_of:now,snapshot_id:'local-snapshot',view:{id:'overview-1',state:'ready',start:now-3600,end:now,bucket_seconds:300,total:700,unknown:0,missing_fingerprint:0,distribution:[{code:'503',count:700}],buckets:[{stamp:Math.floor((now-60)/300)*300,code:'503',count:700}],slices_done:1,slices_total:1}}}))
+ await page.route(base+'/overview',route=>{
+  if(route.request().method()==='POST'){
+   const body=route.request().postDataJSON();overviewRequests.push(body)
+   overviewView={...overviewView,id:'overview-'+overviewRequests.length,start:body.start,end:body.end,bucket_seconds:300,buckets:[{stamp:Math.floor((body.end-60)/300)*300,code:'503',count:700}]}
+   return route.fulfill({json:overviewView})
+  }
+  return route.fulfill({json:{available:true,coverage_start:now-7*86400,data_as_of:now,snapshot_id:'local-snapshot',view:overviewView}})
+ })
  await page.route(base+'/alerts',route=>route.fulfill({json:{available:true,health:'disabled',rules:[],events:[]}}))
  await page.goto(origin)
  await page.locator('aside').getByRole('button',{name:'错误归因',exact:true}).click()
  await page.getByRole('tab',{name:'错误概览',exact:true}).waitFor()
  await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
  await page.getByRole('img',{name:'按时间分桶的错误日志数量趋势图'}).waitFor()
+ assert.deepEqual(overviewRequests,[{start:latestMinute-86400,end:latestMinute}],'opening ignores a previous one-hour server result')
+ assert.ok(await page.getByRole('button',{name:'最近24小时',exact:true}).evaluate(el=>el.classList.contains('bg-accent')))
+ await Promise.all([page.waitForResponse(resp=>resp.url().endsWith('/admin/error-governance/overview')&&resp.request().method()==='POST'),page.getByRole('button',{name:'最近6小时',exact:true}).click()])
+ await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
+ assert.deepEqual(overviewRequests.at(-1),{start:latestMinute-21600,end:latestMinute})
+ await page.getByRole('tab',{name:'指纹分析',exact:true}).click()
+ await page.getByRole('tab',{name:'错误概览',exact:true}).click()
+ await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
+ assert.equal(overviewRequests.length,2,'switching tabs must preserve the chosen interval')
  await page.getByRole('tab',{name:'指纹分析',exact:true}).click()
  await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
  const scan=page.getByRole('button',{name:'本地统计错误',exact:true})
@@ -102,6 +120,8 @@ try{
  await page.setViewportSize({width:1440,height:1000})
  const target=page.getByRole('row').filter({hasText:fp})
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).waitFor()
+ const actions=await target.locator('.eg-actions').evaluate(el=>{const box=el.getBoundingClientRect(),buttons=[...el.querySelectorAll('button')].map(b=>b.getBoundingClientRect());return {count:buttons.length,sameRow:buttons.every(b=>Math.abs(b.top-buttons[0].top)<2),contained:buttons.every(b=>b.left>=box.left-1&&b.right<=box.right+1)}})
+ assert.equal(actions.count,3);assert.ok(actions.sameRow&&actions.contained,'desktop fingerprint actions must fit on one row')
  assert.equal(await page.getByRole('row').filter({hasText:'[REDACTED]'}).getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).click()
  await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
@@ -132,6 +152,9 @@ try{
  // Reopen as the root-only embedded page, retaining the server-side plan.
  embeddedMode=true
  await page.goto(origin+'/?embed=1&page=error-governance&frame=fixture-frame#skey=fixture-ticket')
+ await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
+ assert.deepEqual(overviewRequests.at(-1),{start:latestMinute-86400,end:latestMinute},'new embedded session defaults to 24 hours')
+ assert.equal(overviewRequests.length,3)
  await page.getByRole('tab',{name:'清理管理',exact:true}).click()
  await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
  assert.equal(await page.locator('aside').count(),0)
