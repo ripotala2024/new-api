@@ -7,12 +7,14 @@ const pretty=(v:any)=>typeof v==='number'?v.toLocaleString('zh-CN',{maximumFract
 const shanghai=(v:number)=>v>0?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 const asInput=(v:number)=>new Date((v+8*3600)*1000).toISOString().slice(0,16)
 const fromInput=(v:string)=>Math.floor(Date.parse(v+'+08:00')/1000)
-const states:Obj={waiting:'等待下一次执行',blocked:'已阻止',stale:'统计已过期，需重新统计',idle:'未开始',running:'执行中',previewing:'扫描 PG 中',ready:'等待确认',paused:'手动暂停',pressure_paused:'负载保护暂停',partial:'部分完成',success:'已完成',canceled:'已取消',failed:'失败',interrupted:'中断，需重新预检'}
+const states:Obj={waiting:'等待下一次执行',blocked:'已阻止',stale:'统计已过期，需重新统计',idle:'未开始',running:'执行中',previewing:'扫描 PG 中',ready:'等待确认',no_match:'预检结束 · 无匹配待清理记录',paused:'手动暂停',pressure_paused:'负载保护暂停',partial:'部分完成',success:'已完成',canceled:'已取消',failed:'失败',interrupted:'中断，需重新预检'}
 const reasons:Obj={
  manual:'管理员暂停',health_check:'重新检查 PG 健康状态',health_unknown:'无法确认 PG 健康状态',pg_busy_or_replication_lag:'PG 活跃连接、锁等待或复制延迟异常',pg_probe_slow:'PG 探测响应较慢',
  ERROR_CLEANUP_RESTART_REPREVIEW:'服务重启，旧清单不可继续；最后一批可能已提交，请重新预检',
  ERROR_CLEANUP_COMMIT_UNCERTAIN:'最后一批事务提交结果未知，请重新预检，不要直接重试',
  ERROR_CLEANUP_AUDIT_FAILED:'审计记录写入失败，已停止，请检查配置卷',
+ ERROR_CLEANUP_RECEIPT_UNAVAILABLE:'本地回执缓存不可用，后续可能需要重新核验',
+ ERROR_CLEANUP_RECEIPT_RESET_FAILED:'无法重置本地清理回执，请检查分析站存储',
  ERROR_CLEANUP_PLAN_LIMIT:'本次匹配超过 500 万条，请缩短时间范围',
  ERROR_CLEANUP_SCHEMA_OR_PRIVILEGE:'旧版 PG 安全检查失败；请重新统计',
  ERROR_CLEANUP_READ_SCHEMA:'PG 只读核验不可用：现有 logs 表、读取权限或数据源状态不符合要求。无需新增表',
@@ -75,6 +77,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  const [start,setStart]=useState('')
  const [end,setEnd]=useState('')
  const [backfill,setBackfill]=useState(false)
+ const [forceRecheck,setForceRecheck]=useState(false)
  const [clusterBatch,setClusterBatch]=useState(1000)
  const [clusterDelay,setClusterDelay]=useState(1000)
  const lastCluster=useRef('')
@@ -106,7 +109,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
   finally{loading.current=false}
  }
  useEffect(()=>{if(selectedWindow?.start&&selectedWindow?.end){initialized.current=true;setStart(asInput(selectedWindow.start));setEnd(asInput(selectedWindow.end))}},[selectedWindow])
- useEffect(()=>{if(!active){setConfirm('');setRuleDraft(old=>old?{...old,confirm:''}:null);return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
+ useEffect(()=>{if(!active){setConfirm('');setForceRecheck(false);setRuleDraft(old=>old?{...old,confirm:''}:null);return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
  async function act(path:string,body:Obj){
   if(!active||busy)return false
   setBusy(true);setError('')
@@ -168,10 +171,11 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
      {cluster?.state==='failed'&&<p role="alert" className="text-sm text-rose-700">{reasons[cluster.error]||cluster.error}</p>}
      {cluster?.state==='ready'&&<>
       <div className="flex flex-wrap gap-5 text-sm"><span>本地归档错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>未分类 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
-      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（本地快照统计完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。历史次数不会因 PG 清理而改变，PG 实际剩余可清理数量以每次预检为准。</p>
+      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（本地快照统计完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。历史次数不会因 PG 清理而改变，PG 预检默认跳过已确认删除或不存在的记录，仅核验未确认候选。历史次数不是 PG 当前存量。</p>
       {cluster.legacy_missing>0&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">还有 {pretty(cluster.legacy_missing)} 条历史错误尚未提取指纹。可勾选上面的「补采历史缺失指纹」重新统计，仅读取这些候选 ID。</div>}
+      <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={forceRecheck} disabled={busy||!!locked} onChange={e=>setForceRecheck(e.target.checked)}/>强制重新核验（仅在 PG 数据恢复等情况下使用，将重置当前数据源的本地回执）</label>
       <div className="overflow-x-auto"><table className="eg-clusters"><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>本地历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
-      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={async()=>{if(await act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end}))onCleanup?.()}}>PG 清理预检</Btn>{item.cleanable&&<Btn disabled={busy||view.audit_failed||view.rule_error} onClick={()=>openRule(item)}>{ruleFor(item.fingerprint)?'配置定时规则':'定时清理'}</Btn>}{item.cleanable&&onAlert&&<Btn onClick={()=>onAlert({kind:'fingerprint',value:item.fingerprint})}>设告警</Btn>}{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
+      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={async()=>{if(forceRecheck&&!window.confirm('确认重置此数据源的清理回执并重新核验？此操作不删除 PG 日志，但可能耗时较长。'))return;const ok=await act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end,...(forceRecheck?{force_recheck:true}:{})});setForceRecheck(false);if(ok)onCleanup?.()}}>PG 清理预检</Btn>{item.cleanable&&<Btn disabled={busy||view.audit_failed||view.rule_error} onClick={()=>openRule(item)}>{ruleFor(item.fingerprint)?'配置定时规则':'定时清理'}</Btn>}{item.cleanable&&onAlert&&<Btn onClick={()=>onAlert({kind:'fingerprint',value:item.fingerprint})}>设告警</Btn>}{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
       </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段暂无可展示的错误指纹。</p>}</div>
      </>}
     </div>
@@ -208,14 +212,17 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{rec.trigger==='scheduled'?'定时清理 · ':''}{states[rec.state]||rec.state}</strong><span className="text-xs text-muted">任务 ID：{rec.id}</span></div>
       <p className="break-all rounded-lg bg-slate-50 p-3 text-sm">{rec.fingerprint}</p>
       <p className="text-xs text-muted">目标 PG：{rec.database||'待检查'} · {shanghai(rec.start)} — {shanghai(rec.end)}（结束时间不含）</p>
-      {rec.phase==='local'&&<p role="status" className="text-sm text-muted">正在从本地 DuckDB 提取、去重候选 ID，尚未访问 PG。</p>}
-      {rec.phase==='scan'&&<><Progress value={rec.scanned||0} total={rec.candidate_count||1} label="PG 候选记录核验进度"/><p className="text-sm">本地候选 {pretty(rec.candidate_count)} 条；已核验 {pretty(rec.scanned)} 条；当前匹配 {pretty(rec.count)} 条。</p></>}
+      {rec.phase==='local'&&<p role="status" className="text-sm text-muted">正在准备本地候选并过滤已清理回执；仅获取 PG 数据源身份，不逐条核验历史记录。</p>}
+      {rec.phase==='scan'&&<><Progress value={(rec.scanned||0)+(rec.receipt_skipped||0)} total={rec.candidate_count||1} label="候选处理进度"/><p className="text-sm">本地候选 {pretty(rec.candidate_count)} 条；回执跳过 {pretty(rec.receipt_skipped||0)} 条；本次 PG 实际核验 {pretty(rec.scanned||0)} 条；当前匹配 {pretty(rec.count)} 条。</p></>}
+      {rec.receipt_warning&&<p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{reasons[rec.receipt_warning]||rec.receipt_warning}</p>}
+      {(ready||rec.state==='no_match'||rec.phase==='done')&&<p className="text-sm text-muted">历史候选 {pretty(rec.candidate_count)} 条 · 回执跳过 {pretty(rec.receipt_skipped||0)} 条 · 本次 PG 核验 {pretty(rec.scanned||0)} 条</p>}
+      {rec.state==='no_match'&&<div className="rounded-lg border border-line bg-slate-50 p-4 text-sm"><strong>预检结束：无匹配待清理记录</strong><p className="mt-1 text-xs text-muted">已结束任务，无需再次确认。回执是此前的删除或不存在证明，不是实时 PG 存量；数据恢复后请强制重新核验。</p></div>}
       {ready&&<div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
        <strong>PG 预检完成：{pretty(rec.count)} 条</strong>
        <p className="text-sm">本地候选 {pretty(rec.candidate_count)} 条。清单只包含 PG 当前仍存在且匹配的记录 ID。删除时再次复核；新写入日志不会自动加入任务。清单有效期为 30 分钟。</p>
        {rec.count>0&&<label className="grid gap-1 text-sm">确认删除不可撤销，请输入 DELETE ERROR LOGS<input className={fieldClass} value={confirm} onChange={e=>setConfirm(e.target.value)} autoComplete="off"/></label>}
       </div>}
-      {(rec.started_at>0||rec.phase==='delete'||rec.phase==='done')&&<>
+      {(rec.started_at>0||rec.phase==='delete'||(rec.phase==='done'&&rec.state!=='no_match'))&&<>
        <Progress value={rec.processed||0} total={rec.count||1} label="清单处理进度（已提交批次）"/>
        <Progress value={rec.deleted||0} total={rec.count||1} label="实际删除进度"/>
        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -238,7 +245,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
         <Btn disabled={busy} onClick={()=>action('cancel')}>{ready?'放弃预检':'取消任务'}</Btn>
        </div>
       </>}
-      <p className="text-xs leading-5 text-muted">负载保护使用 PG 活跃连接、表锁、复制状态及探测延迟；这不是直接的 CPU/I/O 测量。状态未知时暂停，连续两次健康后继续。手动任务跳过的行需重新预检；定时规则未完成的范围会重新核验，连续失败或执行中断会停用规则。服务重启后需重新预检。</p>
+      <p className="text-xs leading-5 text-muted">负载保护使用 PG 活跃连接、表锁、复制状态及探测延迟；这不是直接的 CPU/I/O 测量。状态未知时暂停，连续两次健康后继续。已成功删除或在只读核验中确认不存在的记录会保存本地回执，后续手动和定时预检跳过。锁定、内容变化或提交不确定的行不会被标记已清理。PG 重启、数据源或表身份变化时自动失效；服务重启后需重新生成未完成的删除清单。</p>
      </>}
     </div>
    </Panel>

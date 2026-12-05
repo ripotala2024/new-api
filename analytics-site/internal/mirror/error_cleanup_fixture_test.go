@@ -70,6 +70,7 @@ func TestErrorCleanupDisposableFixture(t *testing.T){
  require.NoError(t,g.update(func(r *errorCleanupRecord){r.State="running";r.Phase="delete"}))
  rec=g.current();require.NoError(t,s.executeErrorDelete(ctx,rec))
  got:=g.current();require.EqualValues(t,4,got.Processed);require.EqualValues(t,2,got.Deleted);require.EqualValues(t,2,got.Skipped);require.EqualValues(t,1,got.Batches);require.False(t,got.InFlight)
+ require.NotEmpty(t,got.ReceiptScope);require.Empty(t,got.ReceiptWarning)
  require.NoError(t,tx.Rollback(ctx))
  rows,e:=admin.Query(ctx,"SELECT id FROM logs ORDER BY id");require.NoError(t,e)
  var ids []int64
@@ -83,6 +84,7 @@ func TestErrorCleanupDisposableFixture(t *testing.T){
  rec2:=errorCleanupRecord{ID:strings.Repeat("6",32),Source:identity,ClusterID:cluster.ID,CandidateEstimate:4,Fingerprint:fp,Start:start,End:start+100,State:"previewing",Phase:"local",BatchSize:100,IntervalMS:1000}
  g.records=[]errorCleanupRecord{rec2};require.NoError(t,s.executeErrorPreview(ctx,rec2))
  rec2=g.current();require.EqualValues(t,1,rec2.Count);require.EqualValues(t,4,rec2.CandidateCount)
+ require.EqualValues(t,2,rec2.ReceiptSkipped);require.EqualValues(t,2,rec2.Scanned);require.Empty(t,rec2.ReceiptWarning)
  // A destructive trigger blocks only DELETE, not the preceding read check.
  _,e=admin.Exec(ctx,"CREATE TRIGGER test_delete_guard BEFORE DELETE ON public.logs FOR EACH ROW EXECUTE FUNCTION public.test_update_guard()");require.NoError(t,e)
  c,_,_,e:=errorCleanupConnect(ctx,source,false);require.NoError(t,e);closePGMaintenanceConn(c)
@@ -105,6 +107,7 @@ func TestErrorCleanupDisposableFixture(t *testing.T){
  require.NoError(t,s.executeErrorAutoCleanup(ctx,scheduled,rule,m))
  result:=g.current()
  require.EqualValues(t,4,result.CandidateCount)
+ require.EqualValues(t,2,result.ReceiptSkipped);require.EqualValues(t,2,result.Scanned)
  require.EqualValues(t,1,result.Count)
  require.EqualValues(t,1,result.Deleted)
  require.Zero(t,result.Skipped)
@@ -113,4 +116,15 @@ func TestErrorCleanupDisposableFixture(t *testing.T){
  for rows.Next(){var id int64;require.NoError(t,rows.Scan(&id));ids=append(ids,id)}
  require.NoError(t,rows.Err());rows.Close()
  require.Equal(t,[]int64{3,4,6,7,8},ids)
+ // On subsequent preflight only the changed-content row remains eligible
+ // for a fresh lookup, not the three successfully deleted rows.
+ rec3:=rec2;rec3.ID=strings.Repeat("8",32);rec3.Count=0;rec3.Scanned=0;rec3.ReceiptSkipped=0;rec3.State="previewing";rec3.Phase="local"
+ g.records=[]errorCleanupRecord{rec3};require.NoError(t,s.executeErrorPreview(ctx,rec3))
+ result=g.current();require.EqualValues(t,4,result.CandidateCount);require.EqualValues(t,3,result.ReceiptSkipped);require.EqualValues(t,1,result.Scanned);require.Zero(t,result.Count)
+ // An explicit reset supports a same-instance data restore/reinsert.
+ _,e=admin.Exec(ctx,"INSERT INTO logs(id,created_at,type,content) VALUES(1,$1,5,$2)",start,content);require.NoError(t,e)
+ rec4:=rec3;rec4.ID=strings.Repeat("9",32);rec4.ForceRecheck=true
+ g.records=[]errorCleanupRecord{rec4};require.NoError(t,s.executeErrorPreview(ctx,rec4))
+ result=g.current();require.EqualValues(t,4,result.Scanned);require.Zero(t,result.ReceiptSkipped);require.EqualValues(t,1,result.Count)
+ require.NoError(t,admin.QueryRow(ctx,"SELECT count(*) FROM logs WHERE id=1 AND type=5").Scan(&before));require.EqualValues(t,1,before,"forced recheck is read-only")
 }
