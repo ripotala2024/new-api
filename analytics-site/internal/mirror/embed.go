@@ -35,7 +35,8 @@ type embedClaims struct {
  Expires int64 `json:"exp"`
 }
 const embedErrorGovernancePage="error-governance"
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage}
+const embedErrorAlertDeliveryPage="error-alert-delivery"
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage||p==embedErrorAlertDeliveryPage}
 
 // Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
 // wildcards, whitespace, or CSP delimiters in frame-ancestors.
@@ -121,9 +122,9 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
  // A source binding change requires an independently reviewed restart.
  if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage)
+ allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorAlertDeliveryPage)
  if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- if !allowed{if b.Page==embedErrorGovernancePage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
+ if !allowed{if b.Page==embedErrorGovernancePage||b.Page==embedErrorAlertDeliveryPage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
@@ -141,7 +142,7 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
 func(s *Server) embedFrameParent(r *http.Request)string{
  if !s.embedAvailable()||(r.URL.Path!="/"&&r.URL.Path!="/index.html")||r.URL.Query().Get("embed")!="1"{return ""}
  frame,ok:=s.verifyEmbed("frame",r.URL.Query().Get("frame"),time.Now())
- if !ok||frame.Page!=r.URL.Query().Get("page"){return ""}
+ if !ok||frame.Page==embedErrorAlertDeliveryPage||frame.Page!=r.URL.Query().Get("page"){return ""}
  return frame.Parent
 }
 func embeddedRequested(r *http.Request)bool{return r.Header.Get("X-Analytics-Embed")!=""||r.Header.Get(embedSessionHeader)!=""||r.Header.Get(embedFrameHeader)!=""}
@@ -164,7 +165,7 @@ func embeddedBillWrite(s *Server,r *http.Request)bool{
  c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
  return ok&&c.Page=="bills"&&c.BillWrite
 }
-func embedRole(c embedClaims)string{if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
+func embedRole(c embedClaims)string{if c.Page==embedErrorAlertDeliveryPage{return "embed-error-alert-delivery"};if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
 
 // The error-governance grant has its own closed route allowlist. It is
 // neither a standalone admin session nor an ordinary embedded read grant.
@@ -177,13 +178,22 @@ func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
  p:=r.URL.Path
  switch r.Method{
  case http.MethodGet:
-  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"
+  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"||p==apiPrefix+"/admin/error-governance/overview"||p==apiPrefix+"/admin/error-governance/alerts"
  case http.MethodPost:
   switch p{
-  case apiPrefix+"/admin/error-governance/clusters",apiPrefix+"/admin/error-governance/clusters/control",apiPrefix+"/admin/error-governance/preview",apiPrefix+"/admin/error-governance/start",apiPrefix+"/admin/error-governance/control",apiPrefix+"/admin/error-governance/rules":return true
+  case apiPrefix+"/admin/error-governance/clusters",apiPrefix+"/admin/error-governance/clusters/control",apiPrefix+"/admin/error-governance/preview",apiPrefix+"/admin/error-governance/start",apiPrefix+"/admin/error-governance/control",apiPrefix+"/admin/error-governance/rules",apiPrefix+"/admin/error-governance/overview",apiPrefix+"/admin/error-governance/overview/cancel",apiPrefix+"/admin/error-governance/alerts/rules":return true
   }
  }
  return false
+}
+// Delivery grants cannot access any browser, query, or cleanup endpoint.
+func(s *Server) embeddedErrorAlertDelivery(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorAlertDeliveryPage
+}
+func embeddedErrorAlertDeliveryRouteAllowed(r *http.Request)bool{
+ return r.Method=="POST"&&(r.URL.Path==apiPrefix+"/error-alert-delivery/claim"||r.URL.Path==apiPrefix+"/error-alert-delivery/ack")
 }
 // Never allow a standalone cookie to elevate an explicitly embedded request.
 func(s *Server) errorGovernanceAuthenticated(r *http.Request)bool{

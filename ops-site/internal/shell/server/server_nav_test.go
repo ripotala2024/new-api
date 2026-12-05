@@ -106,7 +106,7 @@ func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.Contains(t, rec.Body.String(), "系统与运维")
 	require.Contains(t, rec.Body.String(), "用户与角色")
-	require.Contains(t, rec.Body.String(), "错误日志清理")
+	require.Contains(t, rec.Body.String(), "错误归因")
 }
 
 // TestNav_ReadonlyUserNoAdminGroup 验证只读用户不会看到用户与角色入口。
@@ -121,5 +121,5 @@ func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	require.NotContains(t, rec.Body.String(), "用户与角色")
-	require.NotContains(t, rec.Body.String(), "错误日志清理")
+	require.NotContains(t, rec.Body.String(), "错误归因")
 }

@@ -68,7 +68,9 @@ function Progress({value,total,label}:{value:number,total:number,label:string}){
  return <div className="space-y-1.5"><div className="flex justify-between gap-2 text-sm"><span>{label}</span><strong className="num">{percent.toFixed(1)}%</strong></div>
  <progress aria-label={label} className="h-3 w-full accent-teal-600" max={100} value={percent}/></div>
 }
-export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,refreshToken=0}:any){
+export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,refreshToken=0,section='fingerprints',selectedWindow,onCleanup,onAlert}:any){
+ const fingerprintSection=section==='fingerprints'
+ const cleanupSection=section==='cleanup'
  const [view,setView]=useState<Obj|null>(null)
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
@@ -106,7 +108,8 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
   }catch(e){setError(message(e))}
   finally{loading.current=false}
  }
- useEffect(()=>{if(!active){setConfirm('');setRuleDraft(old=>old?{...old,confirm:''}:null);return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
+ useEffect(()=>{if(selectedWindow?.start&&selectedWindow?.end){initialized.current=true;setStart(asInput(selectedWindow.start));setEnd(asInput(selectedWindow.end))}},[selectedWindow])
+ useEffect(()=>{if(!active){setConfirm('');setForceRecheck(false);setRuleDraft(old=>old?{...old,confirm:''}:null);return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
  async function act(path:string,body:Obj){
   if(!active||busy)return false
   setBusy(true);setError('')
@@ -115,8 +118,8 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  const cluster=view?.cluster
  const rules:Obj[]=view?.rules||[]
  const ruleFor=(fp:string)=>rules.find(r=>r.fingerprint===fp&&(!view?.rule_source_identity||r.source_identity===view.rule_source_identity))
- const editRule=(r:Obj)=>setRuleDraft({...r,action:'save',confirm:''})
- const openRule=(item:Obj)=>{const existing=ruleFor(item.fingerprint);if(existing)editRule(existing);else setRuleDraft({action:'save',id:'',cluster_id:cluster.id,fingerprint:item.fingerprint,interval_minutes:10,enabled:false,include_history:false,confirm:''})}
+ const editRule=(r:Obj)=>{setRuleDraft({...r,action:'save',confirm:''});onCleanup?.()}
+ const openRule=(item:Obj)=>{const existing=ruleFor(item.fingerprint);if(existing)editRule(existing);else {setRuleDraft({action:'save',id:'',cluster_id:cluster.id,fingerprint:item.fingerprint,interval_minutes:10,enabled:false,include_history:false,confirm:''});onCleanup?.()}}
  const changeRule=(k:string,value:any)=>setRuleDraft(old=>old?{...old,[k]:value}:null)
  const existingRule=rules.find(r=>r.id===ruleDraft?.id)
  const ruleNeedsConfirm=!!ruleDraft?.enabled&&!existingRule?.enabled
@@ -139,9 +142,9 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
   {!view&&<Panel title="错误日志治理"><p className="p-5 text-sm text-muted">读取状态…</p></Panel>}
   {view&&!view.available&&<Panel title="错误日志治理"><p className="p-5 text-sm text-muted">仅支持具备持久化运行配置的镜像模式。</p></Panel>}
   {view?.available&&<>
-   {!view.write_enabled&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">当前允许只读统计与预检。实际删除须部署时设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启，且数据源账号需具备 logs 的 DELETE 权限及 PG 健康统计可见性。</div>}
+   {cleanupSection&&!view.write_enabled&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">当前允许只读统计与预检。实际删除须部署时设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启，且数据源账号需具备 logs 的 DELETE 权限及 PG 健康统计可见性。</div>}
    {view.audit_failed&&<div role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-800">审计写入失败，已禁止继续操作。</div>}
-   <Panel title="本地 DuckDB 错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
+   {fingerprintSection&&<Panel title="本地 DuckDB 错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
     <div className="space-y-4 p-4">
      <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-xs text-muted">开始时间（北京时间）<input type="datetime-local" className={fieldClass} value={start} onChange={e=>setStart(e.target.value)}/></label>
@@ -172,11 +175,12 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
       {cluster.legacy_missing>0&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">还有 {pretty(cluster.legacy_missing)} 条历史错误尚未提取指纹。可勾选上面的「补采历史缺失指纹」重新统计，仅读取这些候选 ID。</div>}
       <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" checked={forceRecheck} disabled={busy||!!locked} onChange={e=>setForceRecheck(e.target.checked)}/>强制重新核验（仅在 PG 数据恢复等情况下使用，将重置当前数据源的本地回执）</label>
       <div className="overflow-x-auto"><table className="eg-clusters"><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>本地历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
-      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={()=>{if(forceRecheck&&!window.confirm('确认重置此数据源的清理回执并重新核验？此操作不删除 PG 日志，但可能耗时较长。'))return;void act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end,...(forceRecheck?{force_recheck:true}:{})});setForceRecheck(false)}}>PG 清理预检</Btn>{item.cleanable&&<Btn disabled={busy||view.audit_failed||view.rule_error} onClick={()=>openRule(item)}>{ruleFor(item.fingerprint)?'配置定时规则':'定时清理'}</Btn>}{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
+      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={async()=>{if(forceRecheck&&!window.confirm('确认重置此数据源的清理回执并重新核验？此操作不删除 PG 日志，但可能耗时较长。'))return;const ok=await act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end,...(forceRecheck?{force_recheck:true}:{})});setForceRecheck(false);if(ok)onCleanup?.()}}>PG 清理预检</Btn>{item.cleanable&&<Btn disabled={busy||view.audit_failed||view.rule_error} onClick={()=>openRule(item)}>{ruleFor(item.fingerprint)?'配置定时规则':'定时清理'}</Btn>}{item.cleanable&&onAlert&&<Btn onClick={()=>onAlert({kind:'fingerprint',value:item.fingerprint})}>设告警</Btn>}{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
       </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段暂无可展示的错误指纹。</p>}</div>
      </>}
     </div>
-   </Panel>
+   </Panel>}
+   {cleanupSection&&<>
    <Panel title="自动清理规则">
     <div className="space-y-4 p-4">
      <p className="text-sm text-muted">每条规则仅授权一个完整归一化错误指纹，默认停用。启用后分析站服务端独立运行，不需要保持页面打开。停用规则立即请求取消其未完成任务，已提交的删除不可撤销。</p>
@@ -246,6 +250,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
     </div>
    </Panel>
    <Panel title="清理审计"><div className="overflow-x-auto"><table><thead><tr><th>开始</th><th>触发方式</th><th>错误类型</th><th>预检匹配</th><th>已删除</th><th>跳过</th><th>状态</th></tr></thead><tbody>{(view.records||[]).map((x:Obj)=><tr key={x.id}><td className="whitespace-nowrap">{shanghai(x.created_at)}</td><td>{x.trigger==='scheduled'?'定时':'手动'}</td><td className="max-w-[500px] break-all">{x.fingerprint}</td><td className="num">{pretty(x.count)}</td><td className="num">{pretty(x.deleted)}</td><td className="num">{pretty(x.skipped)}</td><td>{states[x.state]||x.state}</td></tr>)}</tbody></table>{!view.records?.length&&<p className="p-4 text-sm text-muted">暂无记录</p>}</div></Panel>
+   </>}
   </>}
  </div>
 }

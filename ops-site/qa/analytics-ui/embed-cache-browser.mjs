@@ -13,7 +13,7 @@ import {test} from 'node:test'
 const require=createRequire(path.join(process.env.OPS_BROWSER_MODULE_DIR,'package.json'))
 const {chromium}=require('playwright-core')
 const dist=path.resolve('ops-site/web/dist')
-const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心','error-governance':'错误日志清理'}
+const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心','error-governance':'错误归因'}
 const stations=[{id:'a',name:'站点 A',is_default:true,analytics_configured:true},{id:'b',name:'站点 B',analytics_configured:true}]
 const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:page==='error-governance'?'write':'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
 const origins={}
@@ -225,7 +225,7 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot)
   assert.equal(issued.length,beforeResize)
   await tabbar.getByRole('button',{name:'更多',exact:true}).click()
-  await page.getByTestId('ding-miniapp-more').getByRole('button',{name:/错误日志清理/}).click()
+  await page.getByTestId('ding-miniapp-more').getByRole('button',{name:/错误归因/}).click()
   await openMobile('error-governance')
   assert.equal(issued.at(-1).p,'error-governance')
   assert.deepEqual(mobileErrors,[])
