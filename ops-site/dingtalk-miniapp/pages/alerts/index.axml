@@ -1,12 +1,21 @@
 <view class="page">
-  <view class="hero"><view class="hero-title">告警</view><view class="hero-subtitle">需要优先处理的报错事件</view></view>
-  <view class="card" a:if="{{loading}}"><view class="muted">加载中…</view></view>
-  <view class="card" a:for="{{items}}" a:for-item="item" a:key="id">
-    <view class="card-title">{{item.channel_name || '未记录渠道'}}</view>
-    <view class="card-meta">{{item.first_content || '无报错内容'}}</view>
-    <view class="card-meta">{{item.station_id}} · {{item.status}}</view>
-    <view><text class="badge badge-danger">错误 {{item.status_code || '—'}}</text><text class="badge">{{item.last_seen || ''}}</text></view>
+  <view class="hero"><view class="hero-title">错误监控</view><view class="hero-subtitle">报错、延迟与扣费异常</view></view>
+  <view class="tabs" a:if="{{tabs.length}}">
+    <view a:for="{{tabs}}" a:for-item="tab" a:key="id" class="tab {{active === tab.id ? 'active' : ''}}" data-id="{{tab.id}}" onTap="selectTab">{{tab.name}}</view>
   </view>
-  <view class="card" a:if="{{!loading && !items.length}}"><view class="muted">暂无未处理告警</view></view>
+  <picker a:if="{{stationNames.length}}" mode="selector" range="{{stationNames}}" value="{{stationIndex}}" onChange="selectStation">
+    <view class="card picker">站点：{{stationName}} ▾</view>
+  </picker>
+  <view class="card" a:if="{{denied && !error}}"><view class="muted">当前账号没有监控权限</view></view>
+  <view class="card" a:if="{{loading}}"><view class="muted">加载中…</view></view>
+  <view class="card" a:for="{{items}}" a:for-item="item" a:key="id" data-target="{{item.target}}" onTap="openDetail">
+    <view class="card-title">{{item.title}}</view>
+    <view class="card-meta">{{item.detail}}</view>
+    <view class="card-meta">{{item.station}} · {{item.time}}</view>
+    <view class="badge">{{item.meta}}</view><view class="card-meta link">查看详情 / Web 处置 ›</view>
+  </view>
+  <view class="card" a:if="{{!loading && !denied && !error && !items.length}}"><view class="muted">暂无待处理记录</view></view>
+  <view class="button secondary" a:if="{{hasMore && !loading}}" onTap="more">加载更多</view>
+  <view class="button secondary" a:if="{{webPath && !denied}}" onTap="openWeb">进入完整监控工作区</view>
   <view class="card" a:if="{{error}}"><view class="error">{{error}}</view><view class="button" onTap="reload">重试</view></view>
 </view>

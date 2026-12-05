@@ -15,6 +15,7 @@ ding -v
 
 ```bash
 npm run lint
+npm test
 npm run dev
 npm run preview
 npm run upload
@@ -63,17 +64,24 @@ cp .env.example .env
 
 ## Web 管理台
 
-复杂配置通过原生 `web-view` 页面进入。小程序先调用 `/api/dingtalk/miniapp/web-session`，服务端签发一次性短时 handoff code，再建立普通 Web Cookie 后跳转到 `/app/`，不会把长期 Bearer Session 放进 Web 地址。
+复杂配置通过原生 `web-view` 页面进入。小程序先调用 `/api/dingtalk/miniapp/web-session?target=...`，服务端按当前 RBAC 校验并将目标 SPA 页面绑定到一次性短时 handoff code，再建立普通 Web Cookie 后跳转到 `/app/#...`，不会把长期 Bearer Session 放进 Web 地址。
 
 需要在钉钉开放平台安全中心配置：
 
 - ops-site API HTTPS 域名
 - Webview 可信域名
 
-## 页面
+## V0.2 页面与权限
 
-- 首页，用户、权限、站点和待处理告警摘要
-- 告警，报错事件列表和详情入口
-- 余额，用户余额监控摘要
-- 渠道，站点与高频运维入口
-- 系统，当前身份、权限和 Web 管理台入口
+- 首页：当前可见的动态入口、报错/延迟预警计数与监控名单余额摘要；经营总览通过分析站 WebView 进入。
+- 监控：报错监控、延迟预警、扣费异常，按子功能独立权限展示，支持站点筛选及分页。详情和处置进入对应 Web 工作区。
+- 余额：渠道余额（最近采集记录）与用户余额（启用巡检名单最近快照，非全量），无需在首页主动拉取主站全量用户和令牌。
+- 渠道：按运营站点查询渠道状态、最近一小时错误数/错误率，支持搜索和分批显示；写操作仍在 Web 中完成。
+- 更多：根据新版导航及细粒度权限展示分析站、测试、运维、关联系统等全部已授权入口。
+- 底部原生 Tab 固定，未授权 Tab 显示无权限，不请求未授权业务数据。
+
+`bootstrap` 统一使用新版 SPA 导航与有效权限；移动端请求带 `X-Ops-Miniapp: 1`，无效会话返回 JSON 401，不进入 HTML 登录页。客户端对只读请求自动重新免登一次，不重放写请求。Web handoff 一次性有效且目标由服务端授权。
+
+发布前必须先部署兼容 V0.2 的 ops-site 后端。使用真实企业授权码验证钉钉 Android/iOS 免登、账号未映射、角色撤权、续期、受限角色、WebView 跳转、可信域名与 Cookie。K8S 示例 Secret 已预留免登配置；不得提交任何真实凭据或把发布 token 包入小程序运行时资源。现有一次性 Web handoff 保存在单实例进程内；多副本需共享状态或可靠的粘性路由，不在本版本范围内。
+
+`npm run lint` 仅检查 JavaScript 语法；`npm test` 执行 mock SDK 回归，二者均不替代官方 CLI 预览、正式编译或真机验证。

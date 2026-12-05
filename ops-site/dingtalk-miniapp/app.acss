@@ -122,3 +122,16 @@ page {
   font-size: 25rpx;
   line-height: 1.6;
 }
+
+.hero { margin-bottom: 20rpx; }
+.menu-grid { display: flex; flex-wrap: wrap; margin: 0 -8rpx; }
+.menu-tile { width: calc(50% - 16rpx); margin: 0 8rpx 16rpx; padding: 22rpx; box-sizing: border-box; background: #fff; border: 1rpx solid #e2e8f0; border-radius: 18rpx; }
+.tabs { display: flex; flex-wrap: wrap; margin: 0 0 20rpx; background: #fff; border-radius: 18rpx; padding: 8rpx; }
+.tab { flex: 1; text-align: center; padding: 20rpx 6rpx; color: #64748b; font-size: 25rpx; border-radius: 12rpx; }
+.tab.active { color: #2563eb; background: #eff6ff; font-weight: 600; }
+.button.secondary { background: #fff; color: #2563eb; border: 1rpx solid #dbeafe; margin-bottom: 16rpx; }
+.picker { font-size: 27rpx; font-weight: 600; }
+.search { font-size: 27rpx; min-height: 52rpx; }
+.balance-value { font-size: 34rpx; font-weight: 600; margin-top: 12rpx; }
+.link { color: #2563eb; }
+.small { font-size: 21rpx; margin-top: 8rpx; }

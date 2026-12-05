@@ -38,7 +38,7 @@ const corpId = config.DINGTALK_CORP_ID || '';
 const miniAppId = config.DINGTALK_MINI_APP_ID || '';
 const apiToken = config.DINGTALK_API_TOKEN || '';
 const appType = config.DINGTALK_APP_TYPE || 'mp';
-const version = config.DINGTALK_VERSION || '0.1.0';
+const version = config.DINGTALK_VERSION || require('../package.json').version;
 const runtimeArgs = commandArgs.slice();
 
 if (command === 'preview') {

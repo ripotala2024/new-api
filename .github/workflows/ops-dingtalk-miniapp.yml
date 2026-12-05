@@ -1,0 +1,39 @@
+name: Ops DingTalk miniapp
+on:
+  pull_request:
+    paths:
+      - 'ops-site/dingtalk-miniapp/**'
+      - 'ops-site/internal/shell/dingtalk/**'
+      - 'ops-site/internal/shell/server/**'
+      - 'ops-site/internal/feature/userbalance/**'
+      - '.github/workflows/ops-dingtalk-miniapp.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  miniapp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ops-site/dingtalk-miniapp
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm run lint
+      - run: npm test
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ops-site
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ops-site/go.mod
+          cache-dependency-path: ops-site/go.sum
+      - run: go test ./internal/shell/dingtalk ./internal/shell/server ./internal/feature/userbalance -count=1

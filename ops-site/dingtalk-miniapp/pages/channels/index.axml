@@ -1,12 +1,19 @@
 <view class="page">
-  <view class="hero"><view class="hero-title">渠道</view><view class="hero-subtitle">站点和运维入口</view></view>
-  <view class="card" a:for="{{stations}}" a:for-item="item" a:key="id">
-    <view class="card-title">{{item.name}}</view>
-    <view class="card-meta">站点 ID：{{item.id}}</view>
+  <view class="hero"><view class="hero-title">渠道管理</view><view class="hero-subtitle">渠道状态与最近一小时请求统计</view></view>
+  <picker a:if="{{stationNames.length}}" mode="selector" range="{{stationNames}}" value="{{stationIndex}}" onChange="selectStation">
+    <view class="card picker">运营站点：{{stationName}} ▾</view>
+  </picker>
+  <view class="card" a:if="{{stationNames.length}}"><input class="search" value="{{keyword}}" placeholder="搜索渠道名称、ID 或类型" onInput="search" /></view>
+  <view class="card" a:if="{{loading}}"><view class="muted">加载中…</view></view>
+  <view class="card" a:if="{{denied && !error}}"><view class="muted">当前账号没有渠道管理权限</view></view>
+  <view class="card" a:for="{{items}}" a:for-item="item" a:key="id">
+    <view class="card-title">{{item.title}}</view>
+    <view class="card-meta">#{{item.id}} · {{item.type}} · {{item.detail}}</view>
+    <view class="badge {{item.danger ? 'badge-danger' : ''}}">{{item.state}}</view>
+    <view class="card-meta">错误数 {{item.errors}} · 错误率 {{item.rate}}</view>
   </view>
-  <view class="card">
-    <view class="card-title">更多渠道操作</view>
-    <view class="card-meta">复杂配置和写操作继续在 Web 运管平台完成，权限与小程序保持一致。</view>
-    <view class="button" onTap="openWeb">打开 Web 运管平台</view>
-  </view>
+  <view class="card" a:if="{{!loading && !error && !denied && !items.length}}"><view class="muted">暂无匹配渠道</view></view>
+  <view class="button secondary" a:if="{{!loading && items.length < total}}" onTap="more">加载更多（{{items.length}} / {{total}}）</view>
+  <view class="button secondary" a:if="{{stationNames.length && !denied}}" onTap="openWeb">进入完整渠道管理</view>
+  <view class="card" a:if="{{error}}"><view class="error">{{error}}</view><view class="button" onTap="reload">重试</view></view>
 </view>

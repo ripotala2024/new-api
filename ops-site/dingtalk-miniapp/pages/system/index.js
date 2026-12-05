@@ -1,27 +1,22 @@
 const api = require('../../services/api');
+const ui = require('../../services/workspace');
 
 Page({
-  data: { username: '', featureCount: 0, stationCount: 0, apiBaseUrl: '', error: '' },
-
-  onShow() {
-    const config = getApp().globalData;
-    this.setData({ apiBaseUrl: config.apiBaseUrl || '', error: '' });
-    api.bootstrap().then(data => {
-      this.setData({
-        username: data.user && data.user.username ? data.user.username : '',
-        featureCount: (data.features || []).length,
-        stationCount: (data.stations || []).length
-      });
-    }).catch(error => this.setData({ error: error.message || '加载失败' }));
+  data: { username: '', featureCount: 0, stationCount: 0, features: [], groups: [], loading: false, denied: false, error: '' },
+  onShow() { return this.reload(); },
+  onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
+  reload() {
+    const seq = ui.begin(this, { features: [], groups: [], denied: false, username: '', featureCount: 0, stationCount: 0 });
+    return api.bootstrap().then(boot => ui.apply(this, seq, {
+      username: boot.user && boot.user.username || '',
+      featureCount: boot.features.length, stationCount: boot.stations.length,
+      features: boot.features, groups: ui.groups(boot.features), loading: false
+    })).catch(error => ui.fail(this, seq, error));
   },
-
-  openWeb() {
-    api.webSession()
-      .then(data => {
-        dd.navigateTo({
-          url: '/pages/webview/index?path=' + encodeURIComponent(data.path)
-        });
-      })
-      .catch(error => dd.showToast({ content: error.message || '无法打开 Web 管理台' }));
-  }
+  openMenu(e) {
+    const item = this.data.features.find(row => row.id === e.currentTarget.dataset.id);
+    if (item) ui.openMenu(item);
+  },
+  openWeb() { ui.openTarget(''); },
+  reauthenticate() { api.clearToken(); this.reload(); }
 });
