@@ -60,6 +60,7 @@ type Authenticator struct {
 
 type webHandoff struct {
 	username  string
+	target    string
 	expiresAt time.Time
 }
 
@@ -199,6 +200,11 @@ func (a *Authenticator) VerifyRequest(r *http.Request) (string, bool) {
 
 // CreateWebHandoff creates a one-time short-lived code for opening the authenticated Web SPA in a miniapp web-view.
 func (a *Authenticator) CreateWebHandoff(token string) (string, bool) {
+	return a.CreateWebHandoffForTarget(token, "")
+}
+
+// CreateWebHandoffForTarget stores a server-validated SPA target with the single-use code.
+func (a *Authenticator) CreateWebHandoffForTarget(token, target string) (string, bool) {
 	if a == nil {
 		return "", false
 	}
@@ -218,19 +224,25 @@ func (a *Authenticator) CreateWebHandoff(token string) (string, bool) {
 			delete(a.handoffs, key)
 		}
 	}
-	a.handoffs[code] = webHandoff{username: username, expiresAt: now.Add(webHandoffTTL)}
+	a.handoffs[code] = webHandoff{username: username, target: target, expiresAt: now.Add(webHandoffTTL)}
 	a.handoffMu.Unlock()
 	return code, true
 }
 
 // ConsumeWebHandoff exchanges a one-time code for the mapped ops username.
 func (a *Authenticator) ConsumeWebHandoff(code string) (string, bool) {
+	username, _, ok := a.ConsumeWebHandoffWithTarget(code)
+	return username, ok
+}
+
+// ConsumeWebHandoffWithTarget returns the bound destination and invalidates the code.
+func (a *Authenticator) ConsumeWebHandoffWithTarget(code string) (string, string, bool) {
 	if a == nil {
-		return "", false
+		return "", "", false
 	}
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return "", false
+		return "", "", false
 	}
 	now := time.Now()
 	a.handoffMu.Lock()
@@ -240,9 +252,9 @@ func (a *Authenticator) ConsumeWebHandoff(code string) (string, bool) {
 	}
 	a.handoffMu.Unlock()
 	if !ok || !now.Before(handoff.expiresAt) {
-		return "", false
+		return "", "", false
 	}
-	return handoff.username, true
+	return handoff.username, handoff.target, true
 }
 
 func (a *Authenticator) sign(username, userID string, expiresAt time.Time) string {

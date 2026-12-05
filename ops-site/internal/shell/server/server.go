@@ -4,11 +4,13 @@ package server
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,8 +149,20 @@ func (s *Server) gate() http.Handler {
 			return
 		}
 		// Bearer Session 供钉钉小程序直接访问现有 feature API，并继续经过同一套 RBAC。
-		if s.dingTalkUser(r) != "" {
+		user := s.dingTalkUser(r)
+		miniapp := r.Header.Get("X-Ops-Miniapp") == "1" || strings.HasPrefix(r.URL.Path, "/api/dingtalk/miniapp/")
+		if user != "" {
+			if _, _, ok := s.userPermMap(user); !ok {
+				miniappError(w, http.StatusForbidden, "account_disabled", "运管账号不存在或已停用")
+				return
+			}
 			s.authzGate(w, r)
+			return
+		}
+		// 小程序请求不允许降级为浏览器 Cookie 或 HTML 登录页。
+		// 不影响外站代理自身携带的 Authorization 头。
+		if miniapp {
+			miniappError(w, http.StatusUnauthorized, "session_expired", "登录已过期")
 			return
 		}
 		protected.ServeHTTP(w, r)
@@ -304,14 +318,17 @@ func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, user, fe
 	s.mux.ServeHTTP(rec, r)
 }
 
-// currentUser 从 cookie 解析已登录用户名。
+// currentUser 优先使用已验证的小程序身份，避免 WebView Cookie 覆盖 Bearer 用户。
 func (s *Server) currentUser(r *http.Request) string {
+	if user := s.dingTalkUser(r); user != "" {
+		return user
+	}
 	if ck, err := r.Cookie(auth.CookieName); err == nil {
 		if u, ok := s.opts.Auth.Verify(ck.Value); ok {
 			return u
 		}
 	}
-	return s.dingTalkUser(r)
+	return ""
 }
 
 func (s *Server) dingTalkUser(r *http.Request) string {
@@ -660,41 +677,97 @@ func maxNavLevel(items []navItem, ids ...string) string {
 	return best
 }
 
+// miniappError keeps native clients out of browser redirects and avoids leaking upstream auth details.
+func miniappError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
+}
+
 // handleDingTalkMiniAppLogin 使用一次性 authCode 换取本地 Bearer Session。
 func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.opts.DingTalk == nil {
-		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		miniappError(w, http.StatusServiceUnavailable, "not_configured", "钉钉免登未配置")
 		return
 	}
 	var req struct {
 		AuthCode string `json:"auth_code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.AuthCode) == "" {
+		miniappError(w, http.StatusBadRequest, "invalid_auth_code", "授权码无效")
 		return
 	}
 	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
+	if errors.Is(err, dingtalk.ErrUnmappedUser) {
+		miniappError(w, http.StatusForbidden, "unmapped_user", "钉钉账号尚未绑定运管账号")
+		return
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		miniappError(w, http.StatusUnauthorized, "login_failed", "钉钉免登失败，请重试")
+		return
+	}
+	if _, _, ok := s.userPermMap(result.Username); !ok {
+		miniappError(w, http.StatusForbidden, "account_disabled", "运管账号不存在或已停用")
 		return
 	}
 	writeJSON(w, result)
 }
 
-// handleDingTalkMiniAppWebSession creates a short-lived one-time handoff for the Web SPA.
+// miniappTargetAllowed accepts only visible SPA routes and explicitly authorized monitoring subpages.
+// Arbitrary URLs, proxy paths, APIs and raw redirect destinations are never accepted.
+func (s *Server) miniappTargetAllowed(r *http.Request, target string) bool {
+	if target == "" {
+		return true
+	}
+	for _, item := range s.shellNav(r) {
+		if item.Path == target {
+			return true
+		}
+	}
+	subpages := map[string]string{
+		"/f/errmon/":           "errmon",
+		"/f/latmon/":           "latmon",
+		"/f/billingalert/":     "billingalert",
+		"/f/userbalance/":      "userbalance",
+		"/f/datasource/monitor": permDatasourceMonitor,
+	}
+	if perm, ok := subpages[target]; ok {
+		feature := perm
+		if perm == permDatasourceMonitor {
+			feature = "datasource"
+		}
+		return s.hasMountedFeature(feature) && s.requestHasPerm(r, perm, authz.LevelRead)
+	}
+	if strings.HasPrefix(target, "/f/errmon/detail?event=") {
+		id, err := strconv.ParseInt(strings.TrimPrefix(target, "/f/errmon/detail?event="), 10, 64)
+		return err == nil && id > 0 && s.hasMountedFeature("errmon") && s.requestHasPerm(r, "errmon", authz.LevelRead)
+	}
+	if strings.HasPrefix(target, "/f/latmon/?event=") {
+		id, err := strconv.ParseInt(strings.TrimPrefix(target, "/f/latmon/?event="), 10, 64)
+		return err == nil && id > 0 && s.hasMountedFeature("latmon") && s.requestHasPerm(r, "latmon", authz.LevelRead)
+	}
+	return false
+}
+
+// handleDingTalkMiniAppWebSession binds an authorized SPA target to the one-time handoff.
 func (s *Server) handleDingTalkMiniAppWebSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if s.opts.DingTalk == nil {
-		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		miniappError(w, http.StatusServiceUnavailable, "not_configured", "钉钉免登未配置")
+		return
+	}
+	target := r.URL.Query().Get("target")
+	if !s.miniappTargetAllowed(r, target) {
+		miniappError(w, http.StatusForbidden, "forbidden_target", "无权访问该页面")
 		return
 	}
 	value := strings.TrimSpace(r.Header.Get("Authorization"))
-	if !strings.HasPrefix(value, "Bearer ") {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	code, ok := s.opts.DingTalk.CreateWebHandoff(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	code, ok := s.opts.DingTalk.CreateWebHandoffForTarget(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")), target)
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		miniappError(w, http.StatusUnauthorized, "session_expired", "登录已过期")
 		return
 	}
 	writeJSON(w, map[string]string{
@@ -704,25 +777,53 @@ func (s *Server) handleDingTalkMiniAppWebSession(w http.ResponseWriter, r *http.
 
 // handleDingTalkMiniAppWebLogin consumes a one-time code and establishes the normal Web cookie.
 func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if s.opts.DingTalk == nil || s.opts.Auth == nil {
 		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
 		return
 	}
-	username, ok := s.opts.DingTalk.ConsumeWebHandoff(r.URL.Query().Get("code"))
+	username, target, ok := s.opts.DingTalk.ConsumeWebHandoffWithTarget(r.URL.Query().Get("code"))
 	if !ok {
 		http.Error(w, "invalid or expired web handoff", http.StatusUnauthorized)
 		return
 	}
-	expiresAt := time.Now().Add(12 * time.Hour)
-	http.SetCookie(w, &http.Cookie{
+	if _, _, ok := s.userPermMap(username); !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	expiresAt := time.Now().Add(auth.SessionTTL())
+	cookie := &http.Cookie{
 		Name: auth.CookieName, Value: s.opts.Auth.Sign(username, expiresAt), Path: "/",
 		Expires: expiresAt, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
-	})
-	http.Redirect(w, r, "/app/", http.StatusFound)
+	}
+	// 兑换时再次按当前权限检查目的页，防止发码后撤权。
+	check := r.Clone(r.Context())
+	check.Header.Del("Authorization")
+	check.Header.Del("Cookie")
+	check.AddCookie(cookie)
+	if !s.miniappTargetAllowed(check, target) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	http.SetCookie(w, cookie)
+	location := shell.AppPath
+	if target != "" {
+		location += "#" + url.PathEscape(target)
+	}
+	w.Header().Set("Location", location)
+	w.WriteHeader(http.StatusFound)
 }
 
-// handleDingTalkMiniAppBootstrap 返回小程序启动所需的用户、权限和站点摘要。
+// handleDingTalkMiniAppBootstrap returns the same navigation and effective permissions as the SPA.
 func (s *Server) handleDingTalkMiniAppBootstrap(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	user := s.currentUser(r)
+	perms, full, ok := s.userPermMap(user)
+	if !ok {
+		miniappError(w, http.StatusForbidden, "account_disabled", "运管账号不存在或已停用")
+		return
+	}
 	type stationView struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -734,8 +835,9 @@ func (s *Server) handleDingTalkMiniAppBootstrap(w http.ResponseWriter, r *http.R
 		}
 	}
 	writeJSON(w, map[string]any{
-		"user":     map[string]string{"username": s.currentUser(r)},
-		"features": s.visibleNav(r),
+		"user": map[string]string{"username": user},
+		"features": s.shellNav(r),
+		"perms": s.buildEffectivePermsForMe(perms, full),
 		"stations": stations,
 	})
 }
