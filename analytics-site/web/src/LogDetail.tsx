@@ -41,12 +41,12 @@ function Fields({items,onCopy}:{items:Item[];onCopy?:(text:string)=>void}){
 function Notice({children,kind='info'}:{children:React.ReactNode;kind?:'info'|'warn'|'good'}){
  return <div className={'ld-notice ld-notice-'+kind}><span className="ld-notice-icon"><Glyph name={kind==='warn'?'alert':'info'} size={17}/></span><div>{children}</div></div>
 }
-function BillingPanel({b:recorded,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
+function BillingPanel({b:recorded,d,demo,createdAt}:{b?:Billing;d:Obj;demo:boolean;createdAt?:number}){
  if(!recorded)return <Notice kind="warn">当前后端未返回费用解释数据，请更新服务版本。实际额度仍以日志记录为准。</Notice>
  // Tiered prices are a local, read-only presentation of a narrowly supported
  // recorded tier. Never replace the persisted quota or the backend result.
- const preview=recorded.mode==='tiered'&&!present(recorded.recomputed_usd)?previewTieredBilling(recorded,d):undefined
- const b:Billing=preview?{...recorded,lines:preview.lines,original_usd:preview.original,recomputed_usd:preview.total,recomputed_quota:preview.total*recorded.quota_per_unit,status:'partial',reason:'按日志中命中的档位、历史单价和已记录的 Token 用量展示基础费用；未执行历史表达式，不代表完整结算。'}:recorded
+ const preview=recorded.mode==='tiered'&&!present(recorded.recomputed_usd)?previewTieredBilling(recorded,d,createdAt):undefined
+ const b:Billing=preview?{...recorded,lines:preview.lines,original_usd:preview.original,recomputed_usd:preview.total,recomputed_quota:preview.total*recorded.quota_per_unit,status:'partial',reason:preview.timeRules.length?'已展示命中档位的基础费用；附加时间倍率仅按日志记录时间估算（结算时刻可能不同），不代表完整结算。':'按日志中命中的档位、历史单价和已记录的 Token 用量展示基础费用；未执行历史表达式，不代表完整结算。'}:recorded
  const c={Rate:b.currency_rate,QuotaPerUnit:b.quota_per_unit}
  const money=(value:unknown)=>usdCny(value,c)
  const price=(value:unknown)=>formatBillingUnitPrice(value,b.currency_rate)
@@ -76,6 +76,12 @@ function BillingPanel({b:recorded,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
     <div className="ld-formula" data-testid="billing-formula"><div className="ld-formula-caption">计费过程 · 本条日志实际数值{b.status==='partial'?'（基础费用参考）':''}</div>
       {tokens?<div className="ld-formula-text">({terms.length?terms.map(l=>l.label+' '+num(l.quantity,0)+' tokens / 1M tokens × '+price(l.unit_price_usd)).join(' + '):'0'}) × {ratioLabel} {num(b.group_ratio,12)}</div>:<div className="ld-formula-text">{num(b.lines[0]?.quantity,0)} 次 × {price(b.model_price)} / 次 × {ratioLabel} {num(b.group_ratio,12)}</div>}
       <div className="ld-formula-text">= <strong>{money(b.recomputed_usd)}</strong> <span>（重算{b.status==='partial'?'基础':''}费用）</span></div>
+      {preview&&preview.timeRules.length>0&&<div data-testid="billing-time-rules">
+        <div className="ld-formula-caption">附加时间倍率 · 按历史日志时间估算</div>
+        {preview.timeRules.map((rule,i)=><div className="ld-formula-text" key={i}>规则 {i+1}：{rule.expression} → 命中 × {num(rule.yes,12)}，未命中 × {num(rule.no,12)}；{present(rule.factor)?'估算倍率 × '+num(rule.factor,12):'倍率未知'}</div>)}
+        {present(preview.estimatedTotal)?<div className="ld-formula-text">{money(b.recomputed_usd)} × {preview.timeRules.map(rule=>num(rule.factor,12)).join(' × ')} = <strong>{money(preview.estimatedTotal)}</strong>（按日志时间估算）</div>:<div className="ld-formula-text">缺少可用历史时间或时区，附加倍率暂无法核实；上方基础费用仍可查看。</div>}
+        <div className="ld-formula-text ld-formula-secondary">实际记录费用：{money(b.recorded_usd)}。日志写入时间并非冻结的表达式结算时刻，跨时间边界或存在其他计费项时可能不同。</div>
+      </div>}
       <div className="ld-formula-text ld-formula-secondary">倍率前基础原价：{money(b.original_usd)}　·　理论额度（原始单位）：{num(b.recomputed_quota,6)} quota</div><div className="ld-formula-text ld-formula-secondary">单价与金额为显示精度；实际扣费以日志记录额度为准。</div>
     </div>
    </>}
@@ -129,7 +135,7 @@ export default function LogDetail({row,category,onCopy}:{row:Obj;category?:strin
  const diagnostics:Item[]=[{label:'日志 ID',value:row.id,copy:true},{label:'源事件 ID',value:row.source_id,copy:true},{label:'来源站点',value:row.site},{label:'记录错误码',value:row.status_code},{label:'结算状态',value:d.billing_settlement_status},{label:'历史额度换算单位',value:d.reconciliation_quota_per_unit},{label:'错误类型',value:d.error_type},{label:'错误代码',value:d.error_code},{label:'拒绝阶段',value:d.stage},{label:'令牌部门 ID',value:d.token_dept_id},{label:'本地估算 Token',value:present(d.local_count_tokens)?(d.local_count_tokens?'是':'否'):undefined},{label:'多密钥渠道',value:present(d.is_multi_key)?(d.is_multi_key?'是':'否'):undefined},{label:'密钥序号',value:d.multi_key_index},{label:'用量回填',value:d.usage_backfill_status},{label:'流结束原因',value:d.stream_end_reason},{label:'流异常次数',value:d.stream_error_count},{label:'记录更新时间',value:Number(row.updated_at)>0?date(row.updated_at):undefined}]
  return <article className="log-detail" data-testid="request-inspector" data-category={cat}>
   <header className="ld-intro"><div><div className="ld-eyebrow">{request?'REQUEST INSPECTOR':'LOG INSPECTOR'} / #{row.id??'—'}</div><div className="ld-title-line"><h2>{title}</h2><span className={'ld-tag '+(error?'ld-tag-error':consume?'ld-tag-good':'ld-tag-muted')}>{tag}</span></div><div className="ld-intro-meta"><span>{date(row.created_at||row.submit_time)}</span><span className="ld-dot"/><span>{categories[cat]||cat}</span>{request&&row.is_stream===true&&<><span className="ld-dot"/><span>流式请求</span></>}</div></div>{demo&&<span className="ld-demo">演示日志</span>}</header>
-  {consume&&<BillingPanel b={b} d={d} demo={demo}/>}
+  {consume&&<BillingPanel b={b} d={d} demo={demo} createdAt={row.created_at}/>}
   {error&&<div className="ld-error-hero"><span className="ld-icon"><Glyph name="alert" size={23}/></span><div><div className="ld-muted">请求异常 · {present(row.status_code)?'HTTP '+row.status_code:'错误码未记录'}</div><h3>{d.error_code||d.error_type||d.stream_end_reason||'请求错误记录'}</h3>{(d.error_type||d.stage)&&<p>{[d.error_type,d.stage].filter(Boolean).join(' · ')}</p>}<p>{d.content||d.fail_reason||'错误原文未记录或未开启日志文本同步。'}</p></div></div>}
   {common&&!request&&<div className="ld-ledger"><div className="ld-small-heading">账务 / 系统记录</div><strong>{quotaCny(row.quota,currency)}</strong><p>{d.content||'此类记录不适用消费 Token 计费公式。'}</p></div>}
   {request&&<TokenUsage row={row} b={b} d={d}/>}

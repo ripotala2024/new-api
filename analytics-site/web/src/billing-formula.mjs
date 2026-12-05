@@ -8,10 +8,100 @@ function count(value) {
   const n=billingNumber(value)
   return Number.isSafeInteger(n)?n:undefined
 }
+function splitTimeRules(expression) {
+  let body=expression.trim().replace(/^v1:\s*/,'')
+  if(!body.startsWith('('))return {body,rules:[]}
+  function groupAt(source){
+    if(!source.startsWith('('))return
+    let depth=0,quoted=false,escaped=false
+    for(let i=0;i<source.length;i++){
+      const ch=source[i]
+      if(quoted){
+        if(escaped)escaped=false
+        else if(ch==='\\')escaped=true
+        else if(ch==='"')quoted=false
+        continue
+      }
+      if(ch==='"'){quoted=true;continue}
+      if(ch==='(')depth++
+      else if(ch===')'&&--depth===0)return {inner:source.slice(1,i),rest:source.slice(i+1).trim()}
+    }
+  }
+  const first=groupAt(body)
+  if(!first)return
+  body=first.inner.trim()
+  let rest=first.rest
+  const rules=[]
+  const num=String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
+  const choice=new RegExp(String.raw`^([\s\S]+?)\s*\?\s*(${num})\s*:\s*(${num})$`)
+  const compare=/^(weekday|hour|minute|month|day)\(\s*"([A-Za-z0-9_+./-]{1,128})"\s*\)\s*(<=|>=|==|!=|<|>)\s*(\d{1,3})$/
+  while(rest){
+    if(!rest.startsWith('*')||rules.length>=16)return
+    const part=groupAt(rest.slice(1).trim())
+    if(!part)return
+    const ternary=choice.exec(part.inner.trim())
+    if(!ternary)return
+    const yes=billingNumber(ternary[2]),no=billingNumber(ternary[3])
+    if(yes===undefined||no===undefined)return
+    const conditions=[]
+    for(const raw of ternary[1].split(/\s*&&\s*/)){
+      const m=compare.exec(raw.trim())
+      if(!m||conditions.length>=16)return
+      const n=Number(m[4])
+      const bounds={weekday:[0,6],hour:[0,23],minute:[0,59],month:[1,12],day:[1,31]}
+      if(n<bounds[m[1]][0]-1||n>bounds[m[1]][1]+1)return
+      conditions.push({field:m[1],zone:m[2],op:m[3],value:n})
+    }
+    rules.push({expression:ternary[1].trim(),conditions,yes,no})
+    rest=part.rest
+  }
+  return {body,rules}
+}
+function previewTimeRules(rules,createdAt){
+  // created_at is logged after settlement; this is only an estimate.
+  // Never use the current time or reverse-engineer the recorded quota.
+  if(!rules.length)return {rules:[],factor:1}
+  const seconds=count(createdAt)
+  const date=seconds!==undefined&&seconds>0&&seconds<=253402300799?new Date(seconds*1000):undefined
+  const cache=new Map(),weekdays=['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+  function partsFor(zone){
+    if(cache.has(zone))return cache.get(zone)
+    if(!date)return
+    try{
+      const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,weekday:'short',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric',hourCycle:'h23'}).formatToParts(date).map(p=>[p.type,p.value]))
+      const result={weekday:weekdays.indexOf(parts.weekday),hour:Number(parts.hour),minute:Number(parts.minute),month:Number(parts.month),day:Number(parts.day)}
+      if(result.weekday<0||Object.values(result).some(v=>!Number.isInteger(v)))return
+      cache.set(zone,result)
+      return result
+    }catch{return}
+  }
+  function compare(a,op,b){
+    switch(op){
+      case '<':return a<b
+      case '<=':return a<=b
+      case '>':return a>b
+      case '>=':return a>=b
+      case '==':return a===b
+      case '!=':return a!==b
+    }
+  }
+  const estimates=rules.map(rule=>{
+    const values=rule.conditions.map(c=>{
+      const p=partsFor(c.zone)
+      return p===undefined?undefined:compare(p[c.field],c.op,c.value)
+    })
+    const factor=values.some(v=>v===undefined)?undefined:values.every(Boolean)?rule.yes:rule.no
+    return {expression:rule.expression,yes:rule.yes,no:rule.no,factor}
+  })
+  const factor=estimates.every(r=>r.factor!==undefined)?estimates.reduce((n,r)=>n*r.factor,1):undefined
+  return {rules:estimates,factor:Number.isFinite(factor)?factor:undefined}
+}
 function parseTieredTokenPrices(expression, matchedTier) {
   // Accept only the visual editor's v1 token-price grammar; never execute an expression.
   if(typeof expression!=='string'||expression.length>8192||typeof matchedTier!=='string'||!matchedTier) return
-  let remaining=expression.trim().replace(/^v1:\s*/,'')
+  const split=splitTimeRules(expression)
+  if(!split)return
+  let remaining=split.body
   const literal=String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
   const condition=String.raw`(?:p|c|len)\s*(?:<=|>=|<|>)\s*${literal}`
   const clause=new RegExp(String.raw`^(?:(${condition}(?:\s*&&\s*${condition})*)\s*\?\s*)?tier\(\s*"([^"\\\r\n]+)"\s*,\s*([^()]*)\)`)
@@ -59,9 +149,9 @@ function parseTieredTokenPrices(expression, matchedTier) {
     remaining=remaining.slice(1).trim()
   }
   const selected=tiers.get(matchedTier)
-  return selected?{selected,used}:undefined
+  return selected?{selected,used,timeRules:split.rules}:undefined
 }
-export function previewTieredBilling(b,d) {
+export function previewTieredBilling(b,d,createdAt) {
   // This is a display-only breakdown for simple recorded token tiers, not a settlement replay.
   if(b.mode!=='tiered'||d.is_task===true||d.task_id!=null||!['inclusive','anthropic'].includes(b.usage_semantic))return
   const parsed=parseTieredTokenPrices(b.expression,b.matched_tier)
@@ -110,7 +200,9 @@ export function previewTieredBilling(b,d) {
     lines.push({key,label,quantity,unit:'million_tokens',unit_price_usd:price,usd:amount*group,display:''})
   }
   if(!Number.isFinite(original)||!Number.isFinite(total))return
-  return {lines,original,total}
+  const time=previewTimeRules(parsed.timeRules,createdAt)
+  const estimatedTotal=time.factor!==undefined?total*time.factor:undefined
+  return {lines,original,total,timeRules:time.rules,timeFactor:time.factor,estimatedTotal:Number.isFinite(estimatedTotal)?estimatedTotal:undefined}
 }
 export function formatBillingUnitPrice(value, rate){
   const usd=billingNumber(value),r=billingNumber(rate)
