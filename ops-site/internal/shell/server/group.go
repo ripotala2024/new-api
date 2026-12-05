@@ -36,6 +36,7 @@ var featureGroup = map[string]string{
 	"analytics-rank":     groupChannel,
 	"analytics-bills":    groupChannel,
 	"analytics-logs":     groupMonitor,
+	"analytics-error-governance": groupMonitor,
 	"error-monitor":      groupMonitor,
 	"balance-monitor":    groupMonitor,
 	"probe-intelligence": groupTest,
