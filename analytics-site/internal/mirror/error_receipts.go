@@ -75,9 +75,10 @@ func(s *Server) appendErrorReceipts(ctx context.Context,path,scope string,keys [
  })
 }
 func(s *Server) resetErrorReceipts(ctx context.Context,path string)error{
- if _,e:=os.Lstat(path);errors.Is(e,os.ErrNotExist){return nil}else if e!=nil{return e}
  return s.withErrorCatalog(ctx,path,true,func(work context.Context,db *sql.DB)error{
-  _,e:=db.ExecContext(work,"DROP TABLE IF EXISTS errorgov.receipt_v1");return e
+  tx,e:=db.BeginTx(work,nil);if e!=nil{return e};defer tx.Rollback()
+  if _,e=tx.ExecContext(work,"CREATE OR REPLACE TABLE errorgov.receipt_v1(scope VARCHAR,id BIGINT,stamp BIGINT)");e!=nil{return e}
+  return tx.Commit()
  })
 }
 func(s *Server) findErrorReceipts(ctx context.Context,path,scope string,keys []errorLocalKey)(map[errorLocalKey]bool,error){
@@ -152,7 +153,7 @@ func writeErrorReceiptKeys(w io.Writer,keys []errorLocalKey)error{
 func legacyErrorReceiptProof(records []errorCleanupRecord,rec errorCleanupRecord,count int64,digest string,pgStarted int64)bool{
  if count<=0||pgStarted<=0||!validPGMaintenanceSourceID(digest)||rec.Database==""||rec.Relation==0{return false}
  for _,old:=range records{
-  if old.ID!=rec.ID&&old.State=="success"&&!old.InFlight&&old.Source==rec.Source&&old.Database==rec.Database&&old.Relation==rec.Relation&&old.Fingerprint==rec.Fingerprint&&old.Start==rec.Start&&old.End==rec.End&&old.Started>=pgStarted&&old.Finished>=old.Started&&old.Count==count&&old.CandidateCount==count&&old.Scanned==count&&old.Processed==count&&old.Deleted==count&&old.Skipped==0&&old.PlanSHA256==digest{return true}
+  if old.ID!=rec.ID&&old.State=="success"&&old.ReceiptScope==""&&!old.InFlight&&old.Source==rec.Source&&old.Database==rec.Database&&old.Relation==rec.Relation&&old.Fingerprint==rec.Fingerprint&&old.Start==rec.Start&&old.End==rec.End&&old.Started>=pgStarted&&old.Finished>=old.Started&&old.Count==count&&old.CandidateCount==count&&old.Scanned==count&&old.Processed==count&&old.Deleted==count&&old.Skipped==0&&old.PlanSHA256==digest{return true}
  }
  return false
 }
@@ -163,11 +164,13 @@ func legacyErrorReceiptProof(records []errorCleanupRecord,rec errorCleanupRecord
 func(s *Server) filterErrorReceipts(ctx context.Context,rec errorCleanupRecord,identity errorReceiptIdentity,input io.ReadSeeker,count int64,writer *errorReceiptBuffer)(*os.File,int64,error){
  if _,e:=input.Seek(0,io.SeekStart);e!=nil{return nil,0,e}
  if rec.ForceRecheck||identity.Scope==""||count==0{return nil,0,nil}
+ _,statErr:=os.Lstat(writer.path)
+ if statErr!=nil&&!errors.Is(statErr,os.ErrNotExist){writer.failed=true;return nil,0,nil}
  h:=sha256.New()
  if n,e:=io.Copy(h,input);e!=nil||n!=count*16{return nil,0,errors.New("ERROR_CLEANUP_PLAN_INVALID")}
  if _,e:=input.Seek(0,io.SeekStart);e!=nil{return nil,0,e}
  s.errLogs.mu.Lock()
- legacy:=legacyErrorReceiptProof(s.errLogs.records,rec,count,hex.EncodeToString(h.Sum(nil)),identity.PGStarted)
+ legacy:=errors.Is(statErr,os.ErrNotExist)&&legacyErrorReceiptProof(s.errLogs.records,rec,count,hex.EncodeToString(h.Sum(nil)),identity.PGStarted)
  s.errLogs.mu.Unlock()
  if legacy{
   // Reconstruct exact receipts from the verified legacy plan. No PG log
@@ -180,7 +183,7 @@ func(s *Server) filterErrorReceipts(ctx context.Context,rec errorCleanupRecord,i
   if _,e:=input.Seek(0,io.SeekStart);e!=nil{return nil,0,e}
   return nil,count,nil
  }
- if _,e:=os.Lstat(writer.path);errors.Is(e,os.ErrNotExist){return nil,0,nil}else if e!=nil{writer.failed=true;return nil,0,nil}
+ if errors.Is(statErr,os.ErrNotExist){return nil,0,nil}
  f,e:=os.CreateTemp(s.errLogs.dir,".error-receipt-filtered-");if e!=nil{writer.failed=true;return nil,0,nil}
  keep:=false
  defer func(){if !keep{f.Close();_ = os.Remove(f.Name())}}()
