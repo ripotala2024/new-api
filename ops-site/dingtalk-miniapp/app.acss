@@ -135,3 +135,17 @@ page {
 .balance-value { font-size: 34rpx; font-weight: 600; margin-top: 12rpx; }
 .link { color: #2563eb; }
 .small { font-size: 21rpx; margin-top: 8rpx; }
+
+/* Shared auth entry: no business UI is mounted until server authorization succeeds. */
+.auth-entry { min-height: 85vh; box-sizing: border-box; padding: 48rpx 32rpx; display: flex; align-items: center; justify-content: center; }
+.auth-panel { box-sizing: border-box; width: 100%; max-width: 700rpx; border-radius: 28rpx; background: #fff; padding: 42rpx 32rpx; border: 1rpx solid #e2e8f0; box-shadow: 0 16rpx 48rpx rgba(15,23,42,.07); text-align: center; }
+.auth-logo { margin: 0 auto 24rpx; width: 88rpx; height: 88rpx; line-height: 88rpx; border-radius: 24rpx; background: #2563eb; color: #fff; font-size: 42rpx; font-weight: 700; }
+.auth-brand { color: #334155; font-size: 27rpx; font-weight: 600; margin-bottom: 30rpx; }
+.auth-indicator { display: inline-block; padding: 8rpx 22rpx; border-radius: 999rpx; background: #eff6ff; color: #2563eb; font-size: 23rpx; }
+.auth-indicator.pending { color: #92400e; background: #fffbeb; }
+.auth-indicator.error, .auth-indicator.blocked { color: #b91c1c; background: #fef2f2; }
+.auth-title { margin-top: 24rpx; font-size: 36rpx; font-weight: 700; }
+.auth-message { margin-top: 18rpx; color: #64748b; font-size: 27rpx; line-height: 1.65; }
+.auth-detail { margin-top: 24rpx; padding: 18rpx; border-radius: 14rpx; background: #f8fafc; color: #475569; text-align: left; word-break: break-all; font-size: 22rpx; line-height: 1.6; }
+.auth-panel .button { margin-top: 28rpx; }
+.auth-footnote { margin-top: 26rpx; color: #94a3b8; font-size: 22rpx; line-height: 1.6; }

@@ -50,6 +50,8 @@ type Server struct {
 	analyticsClient *http.Client
 	dingTalkLoginLimiter *rate.Limiter
 	dingTalkAdminMu sync.Mutex
+	dingTalkDiagMu sync.Mutex
+	dingTalkLastLogin *dingTalkLoginObservation
 }
 
 // navItem 是侧栏/首页导航的一项（暴露给 /api/nav 与 /api/features）。
@@ -727,10 +729,43 @@ func miniappError(w http.ResponseWriter, status int, code, message string) {
 }
 
 // handleDingTalkMiniAppLogin 使用一次性 authCode 换取本地 Bearer Session。
+type dingTalkLoginObservation struct {
+	TS int64 `json:"ts"`
+	dingtalk.LoginDiagnostic
+}
+
+func (s *Server) observeDingTalkLogin(d dingtalk.LoginDiagnostic) {
+	s.dingTalkDiagMu.Lock()
+	s.dingTalkLastLogin = &dingTalkLoginObservation{TS:time.Now().Unix(), LoginDiagnostic:d}
+	s.dingTalkDiagMu.Unlock()
+	// Do not log authorization codes, tokens, upstream URLs, identities or raw errors.
+	s.opts.Logger.Info("dingtalk miniapp login", "state",d.State,"stage",d.Stage,"code",d.Code,"platform_code",d.PlatformCode,"upstream_http_status",d.HTTPStatus)
+}
+
+func (s *Server) dingTalkLoginFailure(w http.ResponseWriter,r *http.Request,status int,err error) {
+	d := dingtalk.DescribeLoginFailure(err)
+	s.observeDingTalkLogin(d)
+	// DingTalk native httpRequest can hide every non-2xx response body behind error 19.
+	// Only the explicit v3 login protocol returns handled failures as JSON state=error;
+	// no session token is issued and all protected endpoints retain HTTP/RBAC semantics.
+	if r.Header.Get("X-Ops-Auth-Protocol") == "3" {
+		writeJSON(w,d)
+		return
+	}
+	legacyCode:=d.Code
+	switch {
+	case errors.Is(err,dingtalk.ErrUnmappedUser):
+		legacyCode="unmapped_user"
+	case !errors.Is(err,dingtalk.ErrNotConfigured):
+		legacyCode="login_failed"
+	}
+	miniappError(w,status,legacyCode,d.Message)
+}
+
 func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.opts.DingTalk == nil {
-		miniappError(w, http.StatusServiceUnavailable, "not_configured", "钉钉免登未配置")
+		s.dingTalkLoginFailure(w,r,http.StatusServiceUnavailable,dingtalk.ErrNotConfigured)
 		return
 	}
 	var req struct {
@@ -738,6 +773,7 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.AuthCode) == "" {
+		s.observeDingTalkLogin(dingtalk.LoginDiagnostic{State:"error",Stage:"server_login",Code:"invalid_auth_code",Message:"请求没有有效免登授权码"})
 		miniappError(w, http.StatusBadRequest, "invalid_auth_code", "授权码无效")
 		return
 	}
@@ -748,32 +784,32 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
 	switch {
 	case errors.Is(err, dingtalk.ErrPendingApproval):
-		// A successful identity exchange is not a login. Return a structured pending state even
-		// when the native SDK hides HTTP error bodies; no session token is issued.
-		writeJSON(w, map[string]string{"state": "pending", "message": "绑定申请已提交，请等待管理员审批"})
+		d := dingtalk.LoginDiagnostic{State:"pending",Stage:"binding",Code:"binding_pending",Message:"绑定申请已提交，请等待管理员审批"}
+		s.observeDingTalkLogin(d)
+		writeJSON(w, d)
 		return
-	case errors.Is(err, dingtalk.ErrBindingBlocked):
-		writeJSON(w, map[string]string{"state": "blocked", "message": "绑定申请被拒绝或已撤销，请联系管理员"})
-		return
-	case errors.Is(err, dingtalk.ErrAccountDisabled):
-		writeJSON(w, map[string]string{"state": "blocked", "message": "运管账号已停用或删除，请联系管理员"})
+	case errors.Is(err, dingtalk.ErrBindingBlocked),errors.Is(err,dingtalk.ErrAccountDisabled):
+		d:=dingtalk.LoginDiagnostic{State:"blocked",Stage:"binding",Code:"binding_blocked",Message:"绑定申请被拒绝或已撤销，或运管账号已停用，请联系管理员"}
+		s.observeDingTalkLogin(d)
+		writeJSON(w,d)
 		return
 	case errors.Is(err, dingtalk.ErrNotConfigured):
-		miniappError(w, http.StatusServiceUnavailable, "not_configured", "钉钉免登未启用或未配置")
+		s.dingTalkLoginFailure(w,r,http.StatusServiceUnavailable,err)
 		return
-	}
-	if errors.Is(err, dingtalk.ErrUnmappedUser) {
-		miniappError(w, http.StatusForbidden, "unmapped_user", "钉钉账号尚未绑定运管账号")
+	case errors.Is(err, dingtalk.ErrUnmappedUser):
+		s.dingTalkLoginFailure(w,r,http.StatusForbidden,err)
 		return
-	}
-	if err != nil {
-		miniappError(w, http.StatusUnauthorized, "login_failed", "钉钉免登失败，请重试")
+	case err!=nil:
+		s.dingTalkLoginFailure(w,r,http.StatusUnauthorized,err)
 		return
 	}
 	if _, _, ok := s.userPermMap(result.Username); !ok {
-		miniappError(w, http.StatusForbidden, "account_disabled", "运管账号不存在或已停用")
+		d:=dingtalk.LoginDiagnostic{State:"blocked",Stage:"binding",Code:"account_disabled",Message:"运管账号不存在或已停用"}
+		s.observeDingTalkLogin(d)
+		if r.Header.Get("X-Ops-Auth-Protocol")=="3" { writeJSON(w,d) } else { miniappError(w,http.StatusForbidden,d.Code,d.Message) }
 		return
 	}
+	s.observeDingTalkLogin(dingtalk.LoginDiagnostic{State:"ok",Stage:"binding",Code:"authenticated",Message:"身份验证及绑定检查通过"})
 	writeJSON(w, result)
 }
 

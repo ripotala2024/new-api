@@ -41,6 +41,7 @@ func (s *Server) mountAdmin() {
 	s.mux.HandleFunc("GET /admin/dingtalk", s.handleAdminPage)
 	s.mux.HandleFunc("GET /admin/api/dingtalk", s.handleDingTalkSettings)
 	s.mux.HandleFunc("POST /admin/api/dingtalk/config", s.handleDingTalkConfig)
+	s.mux.HandleFunc("POST /admin/api/dingtalk/check-connection", s.handleDingTalkCheckConnection)
 	s.mux.HandleFunc("POST /admin/api/dingtalk/binding", s.handleDingTalkBinding)
 	s.mux.HandleFunc("POST /admin/api/dingtalk/rotate", s.handleDingTalkRotate)
 }

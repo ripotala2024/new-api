@@ -18,7 +18,18 @@ func (s *Server) handleDingTalkSettings(w http.ResponseWriter,r *http.Request) {
 		miniappError(w,http.StatusServiceUnavailable,"unavailable","钉钉管理存储不可用")
 		return
 	}
-	writeJSON(w,view)
+	s.dingTalkDiagMu.Lock()
+	last := s.dingTalkLastLogin
+	s.dingTalkDiagMu.Unlock()
+	writeJSON(w,struct{
+		dingtalk.SettingsView
+		LastLogin *dingTalkLoginObservation `json:"last_login,omitempty"`
+	}{view,last})
+}
+
+func (s *Server) handleDingTalkCheckConnection(w http.ResponseWriter,r *http.Request) {
+	if !s.dingTalkAdminWrite(w,r) { return }
+	writeJSON(w,s.opts.DingTalk.CheckConnection(r.Context()))
 }
 
 // dingTalkAdminWrite additionally restricts management to ordinary browser superadmin sessions.

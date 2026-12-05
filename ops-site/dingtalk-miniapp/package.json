@@ -1,7 +1,7 @@
 {
   "name": "ops-site-dingtalk-miniapp",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "ops-site native DingTalk miniapp",
   "engines": {
     "node": ">=12.15.0"
@@ -12,6 +12,6 @@
     "ding:lint": "node scripts/run-ding.js lint",
     "preview": "node scripts/run-ding.js preview",
     "upload": "node scripts/run-ding.js upload",
-    "test": "node tests/api.test.js && node tests/release.test.js && node tests/release-sdk.test.js"
+    "test": "node tests/api.test.js && node tests/release.test.js && node tests/release-sdk.test.js && node tests/auth-gate.test.js"
   }
 }

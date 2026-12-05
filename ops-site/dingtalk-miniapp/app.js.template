@@ -7,6 +7,7 @@ App({
   },
 
   onLaunch() {
+    // 首页或任意 Tab 的 onShow 自动进入统一身份门禁。
     // 运行 npm run dev/preview/upload 时由 scripts/run-ding.js 注入 .env 配置。
   }
 });
