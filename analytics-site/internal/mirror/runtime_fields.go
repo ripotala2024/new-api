@@ -8,6 +8,8 @@ import (
  "path/filepath"
  "strconv"
  "strings"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/config"
 )
 
 // A single allowlist for persisted configuration and Portal metadata.
@@ -46,7 +48,7 @@ func runtimeFields()[]runtimeField{
   n("CATCHUP_BATCH_SIZE","sync","快速追平默认批次","5000","restart",1,10000),
   n("CATCHUP_IO_BYTES_PER_SEC","sync","快速追平默认字节/秒","4000000","restart",1000000,16000000),
   f("RESOURCE_STRATEGY","resources","资源运行策略","stable","restart","choice",false,0,0,[]string{"stable","balanced","performance"},"稳定优先：共享单计算槽、主动回收、普通 DuckDB ≤256 MB；均衡：动态预算；性能：在已有资源约束下允许双通道并行。保存后重启生效。"),
-  n("DUCKDB_MEMORY_MB","resources","管理端 DuckDB 内存 MB","400","hot",128,512),
+  f("DUCKDB_MEMORY_MB","resources","管理端 DuckDB 内存 MB","400","hot","integer",false,128,config.MaxDuckDBMemoryMB,nil,"配置上限取决于容器内存硬上限及对客通道预留。稳定模式普通任务仍按原低内存策略准入；实际预算可随压力降低。"),
   n("DUCKDB_THREADS","resources","管理端 DuckDB 线程","1","hot",1,4),
   n("DUCKDB_SPILL_MB","resources","管理端 DuckDB Spill MB","256","hot",256,65536),
   n("SELF_RANKING_MEMORY_MB","resources","对客 API DuckDB 内存 MB","128","restart",128,512),

@@ -52,7 +52,10 @@ func(c *runtimeConfig) hasPending()bool{return !equalRuntimeValues(c.active,c.ef
 func(c *runtimeConfig) view()map[string]any{
  values:=c.effective(c.state.Current.Values);active:=c.active
  fields:=[]runtimeFieldView{}
+ memory,threads:=ordinaryBudgetCeiling(resourceSample(),0)
  for _,f:=range runtimeFields(){
+  // UI bounds are observational; candidate validation remains authoritative.
+  switch f.Key{case "ANALYTICS_DUCKDB_MEMORY_MB":f.Max=min(f.Max,memory);case "ANALYTICS_DUCKDB_THREADS":f.Max=min(f.Max,threads)}
   key:=f.Key;if retiredEmbedKey(key){continue};v,a:=values[key],active[key];pending:=v!=a
   _,saved:=c.state.Current.Values[key]
   legacy:=sharedCustomerAPIKey(key)!=""

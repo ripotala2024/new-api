@@ -1125,8 +1125,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
  }
 	cfg=cfg.WithDefaults()
-	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
- if o.Mode=="mirror"{configureManagedGoMemory(resourceSample());configureResourceStrategy(o.ResourceStrategy)}
+	if e=validateOrdinaryBudget(configBudget(cfg),resourceSample());e!=nil{return e}
+ ConfigureProcessResources()
+ if o.Mode=="mirror"{configureResourceStrategy(o.ResourceStrategy)}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
