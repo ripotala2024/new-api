@@ -652,6 +652,11 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 		}
 	}
 
+	// Error cleanup is a production mutation, not a role-delegatable log query.
+	if full {
+		nav = append(nav, navItem{ID: permAnalyticsErrorGovernance, Title: "错误日志清理", Path: "/analytics/embed?page=error-governance", Level: authz.LevelWrite})
+	}
+
 	// 监测站入口：与数据源设置解耦，按 probe-intelligence / probe-availability 独立授权（兼容旧 datasource）。
 	if s.hasMountedFeature("datasource") {
 		if lvl := levelFor(permProbeIntelligence); lvl != "" {
@@ -681,7 +686,7 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 	// 未登记的内部入口排在最后；当前 shellNav 已过滤掉不应展示的旧页面。
 	order := map[string]int{
 		"analytics-overview": 10, "analytics-rank": 20, "channel": 30, "analytics-bills": 40,
-		"analytics-logs": 50, "error-monitor": 60, "balance-monitor": 70,
+		"analytics-logs": 50, "error-monitor": 60, "analytics-error-governance": 65, "balance-monitor": 70,
 		"probe-intelligence": 80, "probe-availability": 90, "modeltest": 100, "benchmark": 110,
 		"logsync": 120, "sqltpl": 130, "datasource": 140, "ops-sites": 145, "alert": 150, "admin": 160, "dingtalk-admin": 170,
 	}
