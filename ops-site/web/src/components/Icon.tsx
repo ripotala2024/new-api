@@ -139,6 +139,7 @@ const navIcons: Record<string, IconName> = {
   'analytics-rank': 'rank',
   'analytics-bills': 'receipt',
   'analytics-logs': 'logs',
+  'analytics-error-governance': 'alert',
   'error-monitor': 'alert',
   'balance-monitor': 'wallet',
   'probe-intelligence': 'activity',
