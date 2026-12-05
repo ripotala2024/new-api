@@ -154,6 +154,7 @@ try{
   await close()
  }
  await page.getByRole('button',{name:'经营总览',exact:true}).click()
+ await page.getByRole('tab',{name:'质量与性能',exact:true}).click()
  await page.getByRole('button',{name:/HTTP 429/}).click({timeout:45000})
  await dialog.getByRole('button',{name:'日志下钻',exact:true}).click()
  const errorList=dialog.getByTestId('log-table')
