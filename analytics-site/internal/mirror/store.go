@@ -58,6 +58,8 @@ type Store struct{
 	versions map[string]Manifest
 	verified map[string]bool
 	gate chan struct{}
+ exportGateOnce sync.Once
+ exportGate chan struct{}
 	waiting atomic.Int64
 	engineMu sync.Mutex
 	engine EngineMetrics
@@ -201,7 +203,9 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
   }else{b,err=strategyReadBudget(strategy,b,sample)}
   if err!=nil{return err}
  }
- start:=s.startEngineJob("read")
+ task:="read"
+ if _,ok:=ctx.Value(exportReadKey{}).(bool);ok{b.Threads=1;task="export"}
+ start:=s.startEngineJob(task)
  s.setActiveBudget(b)
  var cancelRead context.CancelCauseFunc
  if s.stableResources(){

@@ -1,7 +1,6 @@
 package mirror
 import(
  "context"
- "database/sql"
  "encoding/csv"
  "errors"
  "fmt"
@@ -24,16 +23,14 @@ func csvRow(r Record,c Currency)[]string{
  frt:="";if f:=number(d,"frt");f>0{frt=fmt.Sprintf("%.2f",f/1000)};stream:="否";if v,ok:=r["is_stream"].(bool);ok&&v{stream="是"}
  return []string{time.Unix(intValue(r["created_at"]),0).In(tz).Format("2006-01-02 15:04:05"),safeCell(channel),txt("username"),txt("token_name"),txt("group_name"),typ,txt("model_name"),safeCell(textValue(d["upstream_model_name"])),n("prompt_tokens"),n("completion_tokens"),n("cache_tokens"),n("cache_creation_tokens"),billing.RecordedDisplay,input,output,crs,cws,original,rt,txt("use_time"),frt,stream,txt("ip"),txt("request_id")}
 }
-// exportRows scans the pinned snapshot once, in a deterministic order.
+// exportRows retains the pinned snapshot and the original deterministic order.
 func(s *Store) exportRows(ctx context.Context,m Manifest,q Query,c Currency,emit func([]string)error)error{
  if q.Category!="common"||c.QuotaPerUnit<=0||c.Rate<=0{return errors.New("invalid CSV configuration")}
  p,e:=plan(q);if e!=nil{return e}
- return s.ReadContext(ctx,func(ctx context.Context,db *sql.DB)error{
-  base:=s.relation(m,"common",q.Start,q.End,false)
-  rows,e:=db.QueryContext(ctx,"SELECT "+listColumns+",detail FROM "+base+" WHERE "+p.Predicate+" ORDER BY id DESC,site,source_id",p.Args...);if e!=nil{return e};defer rows.Close()
-  cols,e:=rows.Columns();if e!=nil{return e}
-  for rows.Next(){if e=ctx.Err();e!=nil{return e};vals:=make([]any,len(cols));dest:=make([]any,len(cols));for i:=range vals{dest[i]=&vals[i]};if e=rows.Scan(dest...);e!=nil{return e};r:=Record{};for i,k:=range cols{r[k]=vals[i]};if e=emit(csvRow(r,c));e!=nil{return e}}
-  return rows.Err()
+ release:=s.beginGCScope(m.ID);defer release()
+ budget:=&analyticsBillBudget{limit:48<<30}
+ return s.exportOrderedRows(ctx,m,exportScanSpec{start:q.Start,end:q.End,predicate:p.Predicate,args:p.Args},s.workRoot(),budget,func(r Record)error{
+  return emit(csvRow(r,c))
  })
 }
 func(s *Store) Export(ctx context.Context,m Manifest,q Query,w io.Writer,c Currency)error{
