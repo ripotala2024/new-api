@@ -108,3 +108,5 @@ V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并
 - 测试确认后，手动选择 main、operation=upload 并勾选 confirm_upload；上传只是生成钉钉开放平台版本，员工正式可见仍由管理员在钉钉后台发布。
 - 发布工作流固定 CLI 1.0.10、Node 20，并只在 main 上读取 Secrets。构建使用独立临时目录，复制运行时文件，发布 Token 只通过 CLI 参数传递，不写入小程序源码或配置包；不上传原始 CLI 日志或整个工作目录。
 - 预览链接或上传版本号以 Actions Summary 的真实 CLI 成功结果为准；CLI 返回 0 但缺少成功结果时仍判定失败。实际 CLI 兼容性及首次真实发布需要验证。
+
+CI 的发布步骤使用官方 `dingtalk-miniapp-opensdk@1.0.8` 直接调用非交互式 previewBuild / miniUpload，避开旧 CLI 外壳的启动依赖；本地仍支持 `ding`。预览明确检查请求安全域名和 WebView 域名，不关闭安全校验。仅输出经过白名单约束的 SDK 错误类型、平台错误码和 HTTP 状态码，不回显原始响应或凭据。

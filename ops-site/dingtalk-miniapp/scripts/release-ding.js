@@ -54,12 +54,31 @@ function release(root, config, command, args, generatedApp) {
       version: config.DINGTALK_VERSION,
       corpId: config.DINGTALK_CORP_ID
     }, null, 2), { mode: 0o600 });
-    const childArgs = [command, ...args, '--miniAppId', config.DINGTALK_MINI_APP_ID, '--token', token];
+    const useSDK = config.DINGTALK_RELEASE_ENGINE === 'sdk';
+    const argument = name => {
+      const index = args.indexOf(name);
+      return index >= 0 ? args[index + 1] : '';
+    };
+    if (useSDK && args.some(arg => arg === '--debug' || arg === '--override')) {
+      throw new Error('Debug and override modes are not supported by headless release');
+    }
+    const childArgs = useSDK
+      ? [path.join(__dirname, 'release-sdk.js'), command, argument('--page') || 'pages/home/index', argument('--query') || '']
+      : [command, ...args, '--miniAppId', config.DINGTALK_MINI_APP_ID, '--token', token];
     const childEnv = Object.assign({}, process.env);
     delete childEnv.DINGTALK_API_TOKEN;
     delete childEnv.NODE_DEBUG;
     delete childEnv.DEBUG;
-    const child = spawn('ding', childArgs, {
+    if (useSDK) {
+      Object.assign(childEnv, {
+        DINGTALK_API_TOKEN: token,
+        DINGTALK_MINI_APP_ID: config.DINGTALK_MINI_APP_ID,
+        DINGTALK_CORP_ID: config.DINGTALK_CORP_ID,
+        DINGTALK_VERSION: config.DINGTALK_VERSION,
+        DINGTALK_SDK_MODULE: config.DINGTALK_SDK_MODULE
+      });
+    }
+    const child = spawn(useSDK ? process.execPath : 'ding', childArgs, {
       cwd: stage, env: childEnv, stdio: ['ignore', 'pipe', 'pipe']
     });
     // Old CLI versions can catch cloud errors and exit with status 0. Require positive result evidence.
@@ -102,6 +121,11 @@ function release(root, config, command, args, generatedApp) {
           /缺少必要参数|invalid.?token|access.?token|unauthorized|forbidden|401|403/i.test(clean) ? 'credential or permission error (possible)' :
           'no successful preview/upload result returned';
         process.stderr.write('DingTalk release failed: ' + category + ' (exit ' + String(code) + ')\n');
+        // Permit only the adapter's strict diagnostic grammar, never arbitrary CLI output.
+        const diagnostic = clean.match(/(?:^|\n)SDK diagnostic: ((?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|compiler_download_error|build_error)(?: (?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|compiler_download_error|build_error))*)\s*(?:\n|$)/);
+        if (useSDK && diagnostic && !diagnostic[1].includes(token)) {
+          process.stderr.write('DingTalk SDK diagnostic: ' + diagnostic[1] + '\n');
+        }
         process.exitCode = 1;
       }
       cleanup();

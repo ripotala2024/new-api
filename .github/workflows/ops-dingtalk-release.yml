@@ -46,14 +46,16 @@ jobs:
           npm test
       - name: Install pinned official CLI
         run: |
-          npm install --global dingtalk-design-cli@1.0.10 --no-audit --no-fund
+          npm install --global dingtalk-design-cli@1.0.10 dingtalk-miniapp-opensdk@1.0.8 --no-audit --no-fund
           ding -v
+          echo "DINGTALK_SDK_MODULE=$(npm root -g)/dingtalk-miniapp-opensdk" >> "$GITHUB_ENV"
       - name: Compile and preview or upload
         env:
           DINGTALK_API_BASE_URL: ${{ secrets.DINGTALK_API_BASE_URL }}
           DINGTALK_CORP_ID: ${{ secrets.DINGTALK_CORP_ID }}
           DINGTALK_MINI_APP_ID: ${{ secrets.DINGTALK_MINI_APP_ID }}
           DINGTALK_API_TOKEN: ${{ secrets.DINGTALK_API_TOKEN }}
+          DINGTALK_RELEASE_ENGINE: sdk
           RELEASE_OPERATION: ${{ inputs.operation || 'preview' }}
           CONFIRM_UPLOAD: ${{ inputs.confirm_upload || false }}
         run: |

@@ -60,6 +60,8 @@ function invoke(command, fail) {
     DING_TEST_FAIL: fail ? '1' : '0'
   });
   delete env.GITHUB_STEP_SUMMARY;
+  delete env.DINGTALK_RELEASE_ENGINE;
+  delete env.DINGTALK_SDK_MODULE;
   const result = spawnSync(process.execPath, [entry, command], { env, encoding: 'utf8', timeout: 15000 });
   const output = (result.stdout || '') + (result.stderr || '');
   assert.ok(!output.includes(token), 'publishing token must not be in wrapper output');
