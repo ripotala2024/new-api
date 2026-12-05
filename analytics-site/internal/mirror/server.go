@@ -177,6 +177,7 @@ type Server struct {
  customerMetrics [2]customerAPIMetrics
  selfStore *Store
  billService *AnalyticsBillService
+ logExports *LogExportService
  selfJobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
@@ -212,6 +213,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, err
 	}
 	s.billService = billService
+ logExports,err:=NewLogExportService(store);if err!=nil{return nil,err};s.logExports=logExports
  if o.SelfRanking.Enabled{
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
@@ -377,6 +379,12 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports",s.auth(s.startLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports",s.auth(s.listLogExports))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}",s.auth(s.getLogExport))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports/{id}/cancel",s.auth(s.cancelLogExport))
+ m.HandleFunc("DELETE "+apiPrefix+"/log-exports/{id}",s.auth(s.deleteLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}/download",s.auth(s.downloadLogExport))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))
  m.HandleFunc("POST "+apiPrefix+"/bills",s.auth(s.createBill))
@@ -1171,6 +1179,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
+ logPruneDone:=make(chan struct{})
+ go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
+ defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
 	go s.runWarm(ctx)
  gcDone:=make(chan struct{})
  go func(){defer close(gcDone);s.runSnapshotGC(ctx)}()
@@ -1187,6 +1198,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
+  if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e

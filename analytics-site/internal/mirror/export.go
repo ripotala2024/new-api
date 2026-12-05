@@ -25,11 +25,14 @@ func csvRow(r Record,c Currency)[]string{
 }
 // exportRows retains the pinned snapshot and the original deterministic order.
 func(s *Store) exportRows(ctx context.Context,m Manifest,q Query,c Currency,emit func([]string)error)error{
+ budget:=&analyticsBillBudget{limit:48<<30}
+ return s.exportRowsWithBudget(ctx,m,q,c,s.workRoot(),budget,emit)
+}
+func(s *Store) exportRowsWithBudget(ctx context.Context,m Manifest,q Query,c Currency,dir string,budget *analyticsBillBudget,emit func([]string)error)error{
  if q.Category!="common"||c.QuotaPerUnit<=0||c.Rate<=0{return errors.New("invalid CSV configuration")}
  p,e:=plan(q);if e!=nil{return e}
  release:=s.beginGCScope(m.ID);defer release()
- budget:=&analyticsBillBudget{limit:48<<30}
- return s.exportOrderedRows(ctx,m,exportScanSpec{start:q.Start,end:q.End,predicate:p.Predicate,args:p.Args},s.workRoot(),budget,func(r Record)error{
+ return s.exportOrderedRows(ctx,m,exportScanSpec{start:q.Start,end:q.End,predicate:p.Predicate,args:p.Args},dir,budget,func(r Record)error{
   return emit(csvRow(r,c))
  })
 }
