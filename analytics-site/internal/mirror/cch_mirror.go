@@ -56,6 +56,7 @@ type CCHMirrorStatus struct {
 }
 
 const cchMirrorStateVersion = 1
+const cchMirrorManifestVersion = 1
 
 // CCH corrections can arrive with the same PostgreSQL second and row ID as
 // the persisted cursor. Re-read a bounded window each cycle and rely on
