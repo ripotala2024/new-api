@@ -72,6 +72,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  const fingerprintSection=section==='fingerprints'
  const cleanupSection=section==='cleanup'
  const [view,setView]=useState<Obj|null>(null)
+ const [audit,setAudit]=useState<Obj|null>(null),[auditOffset,setAuditOffset]=useState(0),[auditError,setAuditError]=useState('')
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
  const [start,setStart]=useState('')
@@ -110,6 +111,12 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  }
  useEffect(()=>{if(selectedWindow?.start&&selectedWindow?.end){initialized.current=true;setStart(asInput(selectedWindow.start));setEnd(asInput(selectedWindow.end))}},[selectedWindow])
  useEffect(()=>{if(!active){setConfirm('');setForceRecheck(false);setRuleDraft(old=>old?{...old,confirm:''}:null);return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
+ useEffect(()=>{
+  if(!active||!cleanupSection)return
+  let disposed=false,timer:ReturnType<typeof setTimeout>|undefined
+  async function loadAudit(){try{const next=await api(root+'/audit?offset='+auditOffset+'&limit=50');if(!disposed){setAudit(next);setAuditError('');if(auditOffset>0&&auditOffset>=next.total)setAuditOffset(Math.max(0,Math.floor(Math.max(0,next.total-1)/50)*50))}}catch(e){if(!disposed)setAuditError(message(e))}finally{if(!disposed)timer=setTimeout(loadAudit,5000)}}
+  void loadAudit();return()=>{disposed=true;if(timer)clearTimeout(timer)}
+ },[active,cleanupSection,auditOffset,refreshToken,view?.audit_total])
  async function act(path:string,body:Obj){
   if(!active||busy)return false
   setBusy(true);setError('')
@@ -249,7 +256,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
      </>}
     </div>
    </Panel>
-   <Panel title="清理审计"><div className="overflow-x-auto"><table><thead><tr><th>开始</th><th>触发方式</th><th>错误类型</th><th>预检匹配</th><th>已删除</th><th>跳过</th><th>状态</th></tr></thead><tbody>{(view.records||[]).map((x:Obj)=><tr key={x.id}><td className="whitespace-nowrap">{shanghai(x.created_at)}</td><td>{x.trigger==='scheduled'?'定时':'手动'}</td><td className="max-w-[500px] break-all">{x.fingerprint}</td><td className="num">{pretty(x.count)}</td><td className="num">{pretty(x.deleted)}</td><td className="num">{pretty(x.skipped)}</td><td>{states[x.state]||x.state}</td></tr>)}</tbody></table>{!view.records?.length&&<p className="p-4 text-sm text-muted">暂无记录</p>}</div></Panel>
+   <Panel title="清理审计（最近7天）" extra={<span className="text-xs text-muted">{pretty(audit?.total??0)} 条记录</span>}><p className="px-4 pt-3 text-xs text-muted">仅保留实际删除记录；正常零删除、无匹配和仅预检不入审计。提交结果不确定不视为零删除。按完成时间保留最近7天，清理回执独立保存。</p>{auditError&&<p role="alert" className="p-3 text-sm text-rose-700">{auditError}</p>}<div className="overflow-x-auto"><table><thead><tr><th>完成时间</th><th>触发方式</th><th>错误类型</th><th>预检匹配</th><th>已删除</th><th>跳过</th><th>状态</th></tr></thead><tbody>{(audit?.items||[]).map((x:Obj)=><tr key={x.id}><td className="whitespace-nowrap">{shanghai(x.finished_at||x.created_at)}</td><td>{x.trigger==='scheduled'?'定时':'手动'}</td><td className="max-w-[500px] break-all">{x.fingerprint}</td><td className="num">{pretty(x.count)}</td><td className="num">{x.in_flight?'至少 '+pretty(x.deleted)+'（提交未知）':pretty(x.deleted)}</td><td className="num">{pretty(x.skipped)}</td><td>{states[x.state]||x.state}</td></tr>)}</tbody></table>{audit&&!audit.items?.length&&<p className="p-4 text-sm text-muted">最近7天暂无清理审计记录</p>}{!audit&&!auditError&&<p className="p-4 text-sm text-muted">读取审计记录…</p>}</div><div className="flex flex-wrap items-center justify-end gap-2 border-t border-line p-3 text-xs text-muted"><span>{audit?.total?Math.min(auditOffset+1,audit.total)+'–'+Math.min(auditOffset+50,audit.total)+' / '+audit.total:'0 / 0'}</span><Btn disabled={auditOffset===0} onClick={()=>setAuditOffset(n=>Math.max(0,n-50))}>上一页</Btn><Btn disabled={!audit||auditOffset+50>=audit.total} onClick={()=>setAuditOffset(n=>n+50)}>下一页</Btn></div></Panel>
    </>}
   </>}
  </div>
