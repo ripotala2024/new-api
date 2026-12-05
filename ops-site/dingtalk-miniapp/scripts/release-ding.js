@@ -110,6 +110,12 @@ function release(root, config, command, args, generatedApp) {
             displayed.add(value);
             console.log('DingTalk SDK trace: ' + value);
           }
+          const diagnostic = safeDiagnostic(line);
+          if (diagnostic && diagnostic.startsWith('preview_status=') &&
+              !diagnostic.includes(token) && !displayed.has(diagnostic)) {
+            displayed.add(diagnostic);
+            console.log('DingTalk SDK diagnostic: ' + diagnostic);
+          }
         }
       }
       // Do not emit unfiltered third-party diagnostics: CLI debug logs can contain credentials.
@@ -133,7 +139,7 @@ function release(root, config, command, args, generatedApp) {
           if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### DingTalk upload\n\nPlatform version: ' + uploaded[1] + '\n');
         }
       } else {
-        const category = /构建失败|build failed/i.test(clean) ? 'cloud build failed' :
+        const category = /cloud_preview_failed|构建失败|build failed/i.test(clean) ? 'cloud build failed' :
           /超时|timeout|overtime/i.test(clean) ? 'build or network timeout' :
           /缺少必要参数|invalid.?token|access.?token|unauthorized|forbidden|401|403/i.test(clean) ? 'credential or permission error (possible)' :
           'no successful preview/upload result returned';
@@ -141,7 +147,7 @@ function release(root, config, command, args, generatedApp) {
         if (useSDK) {
           for (const line of clean.split(/\r?\n/)) {
             const diagnostic = safeDiagnostic(line);
-            if (diagnostic && !diagnostic.includes(token)) process.stderr.write('DingTalk SDK diagnostic: ' + diagnostic + '\n');
+            if (diagnostic && !diagnostic.startsWith('preview_status=') && !diagnostic.includes(token)) process.stderr.write('DingTalk SDK diagnostic: ' + diagnostic + '\n');
           }
         }
         process.exitCode = 1;
