@@ -217,16 +217,15 @@ func validAnalyticsTicket(v string) bool {
 	return true
 }
 
-func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, parent, page string, st station.Station) (analyticsEmbedTicket, error) {
+func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, parent, page string, st station.Station, billWrite bool) (analyticsEmbedTicket, error) {
 	var ticket analyticsEmbedTicket
 	canonical, ok := station.NormalizeAnalyticsOrigin(target)
 	if !ok || canonical.String() != target || strings.TrimSpace(st.SK) == "" || st.UID <= 0 {
 		return ticket, &analyticsTicketError{Code: "LOCAL_CREDENTIAL_INVALID", Detail: "运营站点管理员 SK / UID 或分析站 HTTPS 地址无效"}
 	}
-	raw, _ := json.Marshal(map[string]string{
-		"page":          page,
-		"parent_origin": parent,
-	})
+	body := map[string]any{"page": page, "parent_origin": parent}
+	if page == "bills" && billWrite { body["bill_write"] = true }
+	raw, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target+"/api/analytics/v1/embed/ticket", bytes.NewReader(raw))
 	if err != nil {
 		return ticket, &analyticsTicketError{Code: "REQUEST_BUILD_FAILED", Detail: "构造换票请求失败"}
@@ -370,8 +369,8 @@ var analyticsFrameRevisionKey = func() [32]byte {
  if _,err:=rand.Read(key[:]);err!=nil{panic("analytics frame revision entropy unavailable")}
  return key
 }()
-func analyticsFrameRevision(target,parent,user string,st station.Station) string {
- raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL})
+func analyticsFrameRevision(target,parent,user string,st station.Station,billWrite ...bool) string {
+ raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL,len(billWrite)>0&&billWrite[0]})
  mac:=hmac.New(sha256.New,analyticsFrameRevisionKey[:])
  _,_=mac.Write(raw)
  return hex.EncodeToString(mac.Sum(nil))
@@ -412,7 +411,8 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 
  // A local permission/configuration check on every activation; no upstream
  // request, no PG validation or Redis nonce allocation on this path.
- revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st)
+ billWrite:=page=="bills"&&s.requestHasPerm(r,permAnalyticsBills,"write")
+ revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st,billWrite)
  if r.URL.Query().Get("describe")=="1"{
   w.Header().Set("Content-Type","application/json")
   _=json.NewEncoder(w).Encode(map[string]string{"origin":target.String(),"revision":revision,"station_id":st.ID})
@@ -424,7 +424,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
   if r.URL.Query().Get("revision")!=revision{http.Error(w,"analytics configuration changed; retry",http.StatusConflict);return}
  }
 
-	ticket, err := requestAnalyticsTicket(r.Context(), s.analyticsHTTPClient(), target.String(), parent, page, st)
+	ticket, err := requestAnalyticsTicket(r.Context(), s.analyticsHTTPClient(), target.String(), parent, page, st, billWrite)
 	if err != nil {
 		title, code, msg, hint := explainAnalyticsTicketError(err, page)
 		writeAnalyticsEmbedError(w, http.StatusBadGateway, title, code, msg, hint, st.Name, target.String(), parent, !requestIsHTTPS(r))
