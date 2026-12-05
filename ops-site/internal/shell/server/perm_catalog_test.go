@@ -208,10 +208,11 @@ func TestFineGrainedMenuAnalyticsAndSubRouteIsolation(t *testing.T) {
 	for _, suffix := range []string{"", "&describe=1"} {
 		assert.Equal(t, http.StatusForbidden, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance"+suffix, "duty").Code)
 	}
-	rootRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance", "root")
+	assert.Equal(t, http.StatusBadRequest, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance", "root").Code)
+	rootRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&station=s1", "root")
 	require.Equal(t, http.StatusSeeOther, rootRec.Code)
 	assert.Contains(t, rootRec.Header().Get("Location"), "page=error-governance")
-	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&describe=1", "root").Code)
+	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&station=s1&describe=1", "root").Code)
 	meRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/api/me", "duty")
 	assert.NotContains(t, meRec.Body.String(), permAnalyticsErrorGovernance)
 
