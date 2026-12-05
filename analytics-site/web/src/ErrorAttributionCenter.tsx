@@ -84,12 +84,14 @@ function Trend({view,selected,onSelect,Panel,Btn}:any){
 function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerprints}:any){
  const [status,setStatus]=useState<Obj|null>(null),[start,setStart]=useState(''),[end,setEnd]=useState('')
  const [selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
+ const [preset,setPreset]=useState<number|null>(1440),[waitingDefault,setWaitingDefault]=useState(false)
+ const [requested,setRequested]=useState<{start:number,end:number}|null>(null)
  const initialized=useRef(false),inFlight=useRef(false),live=useRef(active);live.current=active
  const view=status?.view as Overview|undefined
  function range(data:Obj,minutes=1440){const to=Math.floor((data.data_as_of||0)/60)*60;return {from:Math.max(to-minutes*60,Math.ceil((data.coverage_start||0)/60)*60),to}}
  async function submit(from:number,to:number){
   if(!live.current||inFlight.current||from<=0||to<=from)return
-  inFlight.current=true;setBusy(true);setError('');setSelected('')
+  inFlight.current=true;initialized.current=true;setRequested({start:from,end:to});setWaitingDefault(false);setBusy(true);setError('');setSelected('')
   try{const next=await post(root+'/overview',{start:from,end:to});if(live.current)setStatus(old=>({...old,view:next}))}catch(e){if(live.current)setError(message(e))}
   finally{inFlight.current=false;setBusy(false)}
  }
@@ -101,8 +103,17 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
     const data=await api(root+'/overview');if(disposed)return
     setStatus(data)
     if(!initialized.current&&data.available&&data.data_as_of>0){
-     const v=data.view,def=range(data),from=v?.start||def.from,to=v?.end||def.to
-     if(from>0&&to>from){initialized.current=true;setStart(asInput(from));setEnd(asInput(to));if(v?.state==='idle')void submit(from,to)}
+     const v=data.view,def=range(data),from=def.from,to=def.to
+     if(from>0&&to>from){
+      setStart(asInput(from));setEnd(asInput(to));setRequested({start:from,end:to});setPreset(1440)
+      const same=v?.start===from&&v?.end===to
+      // The last server job is shared across sessions. It is not this
+      // visitor's preferred time range. Never cancel another active job.
+      if(v?.state==='running'&&!same){setWaitingDefault(true)}else{
+       initialized.current=true;setWaitingDefault(false)
+       if(!(same&&(v.state==='running'||v.state==='ready'&&v.snapshot_id===data.snapshot_id)))void submit(from,to)
+      }
+     }
     }
    }catch(e){if(!disposed)setError(message(e))}
    finally{if(!disposed)timer=setTimeout(load,2500)}
@@ -111,16 +122,17 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
  },[active,refreshToken])
  const valid=!!status?.available&&!!start&&!!end&&fromInput(start)>=(status?.coverage_start||0)&&fromInput(end)<=(status?.data_as_of||0)&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400
  const running=view?.state==='running'
- const choose=(minutes:number)=>{if(!status)return;const {from,to}=range(status,minutes);if(from>0&&to>from){setStart(asInput(from));setEnd(asInput(to));void submit(from,to)}}
- const actual=view?.state==='ready'
+ const choose=(minutes:number)=>{if(!status)return;const {from,to}=range(status,minutes);if(from>0&&to>from){setPreset(minutes);setStart(asInput(from));setEnd(asInput(to));void submit(from,to)}}
+ const actual=view?.state==='ready'&&!!requested&&view.start===requested.start&&view.end===requested.end
  return <div className="min-w-0 space-y-4">
   {error&&<Notice>{error} <button className="ml-2 underline" onClick={()=>setError('')}>关闭</button></Notice>}
   <Panel title="统计时间范围">
    <div className="space-y-3 p-4">
-    <div className="flex flex-wrap gap-2">{[[60,'最近1小时'],[360,'最近6小时'],[1440,'最近24小时'],[10080,'最近7天'],[43200,'最近30天']].map(([m,t])=><Btn key={m} disabled={busy||running||!status?.available} onClick={()=>choose(Number(m))}>{t}</Btn>)}</div>
-    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>setStart(e.target.value)}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
+    <div className="flex flex-wrap gap-2">{[[60,'最近1小时'],[360,'最近6小时'],[1440,'最近24小时'],[10080,'最近7天'],[43200,'最近30天']].map(([m,t])=><Btn key={m} primary={preset===m} disabled={busy||running||!status?.available} onClick={()=>choose(Number(m))}>{t}</Btn>)}</div>
+    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>{setPreset(null);setStart(e.target.value)}}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>{setPreset(null);setEnd(e.target.value)}}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
     <p className="text-xs text-muted">可用范围：{date(status?.coverage_start)} — {date(status?.data_as_of)}。按本地已同步快照统计，不扫描生产 PG。</p>
     {status&&!status.available&&<p className="text-sm text-muted">当前分析站未提供错误归因统计。</p>}
+    {waitingDefault&&<p role="status" className="text-xs text-muted">已有统计任务正在运行，结束后将自动查询最新同步水位之前的最近24小时。</p>}
     {running&&<div className="space-y-1"><span className="text-xs text-muted">本地统计分片 {number(view.slices_done)} / {number(view.slices_total)}</span><progress aria-label="错误概览统计进度" className="h-3 w-full accent-teal-600" value={view.slices_done||0} max={view.slices_total||1}/></div>}
     {view?.state==='failed'&&<Notice>{errors[view.error||'']||'统计失败，请缩小范围后重试'}</Notice>}
    </div>
