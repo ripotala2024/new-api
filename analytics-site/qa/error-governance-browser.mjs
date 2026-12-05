@@ -22,7 +22,8 @@ async function assertFingerprintWrapped(cell){
  })
  assert.equal(result.whiteSpace,'pre-wrap');assert.equal(result.tableLayout,'fixed');assert.ok(result.within,'fingerprint text must stay inside its own column');assert.ok(result.lines>1,'long unbroken IDs must wrap')
 }
-let cluster={state:'idle'},records=[],rules=[],embeddedMode=false
+let cluster={state:'idle'},records=[],audits=[],rules=[],embeddedMode=false
+let drillBody=null,drillReleases=0
 let overviewView={id:'overview-old',state:'ready',snapshot_id:'local-snapshot',start:latestMinute-3600,end:latestMinute,bucket_seconds:300,total:700,unknown:0,missing_fingerprint:0,distribution:[{code:'503',count:700}],buckets:[{stamp:latestMinute-300,code:'503',count:700}],slices_done:1,slices_total:1}
 page.on('pageerror',e=>errors.push(e.message))
 try{
@@ -30,7 +31,7 @@ try{
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
  await page.route(base,route=>{
   if(embeddedMode){const h=route.request().headers();assert.equal(h['x-analytics-embed-session'],'fixture-session');assert.equal(h['x-analytics-embed-frame'],'fixture-frame');assert.equal(h['x-analytics-embed'],'1')}
-  return route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records,rules}})
+  return route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records,audit_total:audits.length,rules}})
  })
  await page.route('**/api/analytics/v1/embed/session',route=>{
   assert.deepEqual(route.request().postDataJSON(),{skey:'fixture-ticket',frame:'fixture-frame',page:'error-governance'})
@@ -60,9 +61,17 @@ try{
  await page.route(base+'/preview',route=>{
   const body=route.request().postDataJSON()
   requests.push(['preview',body])
-  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,receipt_skipped:10,scanned:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
+  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,receipt_skipped:10,scanned:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now}]
+  audits=[{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now,finished_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
+ await page.route(base+'/audit?*',route=>route.fulfill({json:{items:audits,total:audits.length,offset:0,limit:50,retention_days:7}}))
+ await page.route(base+'/drilldown',route=>{
+  drillBody=route.request().postDataJSON()
+  return route.fulfill({status:202,json:{id:'drill-job',waiter_id:'drill-waiter',state:'running',done:0,total:1}})
+ })
+ await page.route(base+'/drilldown/drill-job?*',route=>route.fulfill({json:{id:'drill-job',state:'success',result:{...drillBody,total:700,users:{items:[{site:'local',id:'1',name:'alice',count:700}],groups:1,other:0},tokens:{items:[{site:'local',id:'10',name:'work-token',count:700}],groups:1,other:0},channels:{items:[{site:'local',id:'20',name:'provider-a',count:700}],groups:1,other:0}}}}))
+ await page.route(base+'/drilldown/drill-job/release',route=>{drillReleases++;return route.fulfill({json:{released:true}})})
  await page.route(base+'/overview',route=>{
   if(route.request().method()==='POST'){
    const body=route.request().postDataJSON();overviewRequests.push(body)
@@ -79,6 +88,19 @@ try{
  await page.getByRole('img',{name:'按时间分桶的错误日志数量趋势图'}).waitFor()
  assert.deepEqual(overviewRequests,[{start:latestMinute-86400,end:latestMinute}],'opening ignores a previous one-hour server result')
  assert.ok(await page.getByRole('button',{name:'最近24小时',exact:true}).evaluate(el=>el.classList.contains('bg-accent')))
+ const trendLegend=page.locator('[aria-label="趋势图例"]')
+ await trendLegend.getByRole('button',{name:'HTTP 503',exact:true}).click()
+ assert.equal(await trendLegend.getByRole('button',{name:'HTTP 503',exact:true}).getAttribute('aria-pressed'),'true')
+ await page.getByRole('button',{name:'查看当前范围来源',exact:true}).click()
+ await page.getByTestId('error-drilldown').getByText('alice',{exact:true}).waitFor()
+ assert.deepEqual(drillBody,{overview_id:overviewView.id,snapshot_id:'local-snapshot',code:'503',start:latestMinute-86400,end:latestMinute})
+ await page.getByTestId('error-drilldown').getByText('work-token',{exact:true}).waitFor()
+ await page.getByTestId('error-drilldown').getByText('provider-a',{exact:true}).waitFor()
+ await page.getByRole('button',{name:'关闭下钻',exact:true}).click()
+ await page.locator('svg[aria-label="按时间分桶的错误日志数量趋势图"] rect[role="button"]').first().click()
+ await page.getByTestId('error-drilldown').getByText('alice',{exact:true}).waitFor()
+ assert.equal(drillBody.code,'503');assert.ok(drillBody.end-drillBody.start<=300)
+ await page.getByRole('button',{name:'关闭下钻',exact:true}).click()
  await Promise.all([page.waitForResponse(resp=>resp.url().endsWith('/admin/error-governance/overview')&&resp.request().method()==='POST'),page.getByRole('button',{name:'最近6小时',exact:true}).click()])
  await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
  assert.deepEqual(overviewRequests.at(-1),{start:latestMinute-21600,end:latestMinute})
@@ -128,6 +150,8 @@ try{
  await page.getByText('历史候选 710 条 · 回执跳过 10 条 · 本次 PG 核验 700 条',{exact:true}).waitFor()
  const auditLong=page.locator('.error-governance table:not(.eg-clusters) tbody tr').filter({hasText:longFingerprint}).getByText(longFingerprint,{exact:true})
  await auditLong.waitFor();await assertFingerprintWrapped(auditLong)
+ const auditPanel=page.locator('section',{has:page.getByRole('heading',{name:'清理审计（最近7天）',exact:true})})
+ assert.equal(await auditPanel.locator('tbody tr').count(),1,'current preview must not enter history')
  assert.deepEqual(requests[3],['preview',{cluster_id:'job-1',fingerprint:fp,start:cluster.start,end:cluster.end}])
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  await page.getByRole('tab',{name:'指纹分析',exact:true}).click()
@@ -161,5 +185,6 @@ try{
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.equal(new URL(page.url()).hash,'','one-time ticket must be removed from URL')
  assert.deepEqual(errors,[])
- console.log('PASS local and embedded DuckDB error governance; scan progress, pause/resume, explicit backfill, preview and manual confirmation gate')
+ assert.ok(drillReleases>=1,'drilldown must release its waiter')
+ console.log('PASS error attribution drilldown, compact actions, default 24h, separate seven-day audit and existing cleanup controls')
 }finally{await browser.close()}
