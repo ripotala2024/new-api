@@ -158,7 +158,7 @@ test('嵌入模式账单中心支持在线预览与下载并隐藏写操作',asy
  await page.getByRole('button',{name:'在线预览',exact:true}).click()
  await page.getByRole('tab',{name:/按分组/}).waitFor()
  assert.equal(await page.getByRole('button',{name:'确认并生成账单',exact:true}).count(),0)
- await page.getByText(/嵌入模式仅支持在线预览与结果核对/).waitFor()
+ await page.getByText(/当前账号仅有账单查看权限/).waitFor()
  await page.getByRole('button',{name:'查看 / 下载',exact:true}).click()
  const modal=page.getByRole('dialog',{name:'账单详情'})
  assert.equal(await modal.getByRole('button',{name:'作废账单',exact:true}).count(),0)
