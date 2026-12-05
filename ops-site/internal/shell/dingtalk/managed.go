@@ -392,7 +392,7 @@ func (m *managedStore) login(ctx context.Context, code string) (LoginResult,erro
 	if m.state.ConfigRevision != configRevision || m.identityClient != client { return LoginResult{},ErrNotConfigured }
 	binding,found := m.state.Bindings[identity.UserID]
 	if !found {
-		if len(m.state.Bindings)>=5000 { return LoginResult{},ErrUnavailable }
+		if len(m.state.Bindings)>=5000 { return LoginResult{}, &LoginFailure{Stage:"approval_store", Code:"binding_capacity"} }
 		next := cloneState(m.state)
 		next.NextRevision++
 		binding = Binding{
@@ -401,7 +401,7 @@ func (m *managedStore) login(ctx context.Context, code string) (LoginResult,erro
 			SuggestedUsername:firstNonEmpty(next.LegacyHints[identity.UserID],next.LegacyHints[identity.UnionID]),
 		}
 		next.Bindings[binding.UserID]=binding
-		if err=m.save(next,"system","request",binding.UserID); err!=nil { return LoginResult{},ErrUnavailable }
+		if err=m.save(next,"system","request",binding.UserID); err!=nil { return LoginResult{}, &LoginFailure{Stage:"approval_store", Code:"binding_store_failed"} }
 		return LoginResult{},ErrPendingApproval
 	}
 	if binding.UnionID!="" && identity.UnionID!="" && binding.UnionID!=identity.UnionID { return LoginResult{},ErrBindingBlocked }

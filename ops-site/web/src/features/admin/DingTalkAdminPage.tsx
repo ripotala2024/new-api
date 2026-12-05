@@ -12,10 +12,12 @@ type Binding = {
   user_id: string; union_id: string; name: string; state: Status; username: string; account_id: number
   revision: number; suggested_username: string; requested_at: number; updated_at: number; approved_by: string
 }
+type LoginDiagnostic = { state: string; stage: string; code: string; message: string; platform_code?: number; upstream_http_status?: number; ts?: number }
 type Settings = {
   app_key: string; has_app_secret: boolean; enabled: boolean; session_hours: number
   key_version: number; key_fingerprint: string; previous_valid_until: number; bindings: Binding[]
   audit: { ts: number; actor: string; action: string; detail: string }[]
+  last_login?: LoginDiagnostic
 }
 type ConfigDraft = { app_key: string; app_secret: string; enabled: boolean; session_hours: string }
 type Filter = 'all' | Status
@@ -35,6 +37,8 @@ export function DingTalkAdminPage() {
   const [approve,setApprove] = useState<Binding | null>(null)
   const [username,setUsername] = useState('')
   const [formError,setFormError] = useState('')
+  const [connection,setConnection] = useState<LoginDiagnostic | null>(null)
+  const connectionSubmit = useSubmitting()
   const data = remote.data
   const bindings = data?.bindings ?? []
   const eligible = (users.data?.users ?? []).filter(u => u.Status === 1 && !bindings.some(b => b.state === 'approved' && b.account_id === u.ID))
@@ -54,6 +58,17 @@ export function DingTalkAdminPage() {
         const message = describeError(error)
         if (message) { setFormError(message); toast(message, { type: 'err' }) }
         await remote.reload()
+      }
+    })
+  }
+  async function checkConnection() {
+    await connectionSubmit.run(async () => {
+      setConnection(null)
+      try {
+        setConnection(await sendJSON<LoginDiagnostic>('POST', API + '/check-connection', {}))
+      } catch (error) {
+        const message = describeError(error)
+        if (message) toast(message, { type: 'err' })
       }
     })
   }
@@ -103,13 +118,18 @@ export function DingTalkAdminPage() {
       <div className="grid gap-3 md:grid-cols-3">
         {[['应用免登', data.enabled ? '已启用' : '未启用'], ['待审批', String(pending)], ['已绑定', String(approved)]].map(([label,value]) => <Panel key={label} bodyClassName="p-5"><div className="text-sm text-muted">{label}</div><div className="mt-2 text-2xl font-semibold">{value}</div></Panel>)}
       </div>
-      <Panel title="应用配置" extra={<Btn variant="primary" disabled={submitting.busy} onClick={openConfig}>编辑配置</Btn>} bodyClassName="space-y-3 p-5">
+      <Panel title="应用配置" extra={<><Btn disabled={connectionSubmit.busy || submitting.busy || !data.app_key || !data.has_app_secret} onClick={() => { void checkConnection() }}>{connectionSubmit.busy ? '检测中…' : '测试钉钉连接'}</Btn><Btn variant="primary" disabled={submitting.busy} onClick={openConfig}>编辑配置</Btn></>} bodyClassName="space-y-3 p-5">
         <div className="grid gap-3 md:grid-cols-2">
           <div><div className="text-xs text-muted">AppKey / Client ID</div><div className="mt-1 break-all font-mono text-sm">{data.app_key || '未配置'}</div></div>
           <div><div className="text-xs text-muted">AppSecret</div><div className="mt-1">{data.has_app_secret ? '已加密保存 · 不可查看' : '未配置'}</div></div>
           <div><div className="text-xs text-muted">会话有效期</div><div className="mt-1">{data.session_hours} 小时</div></div>
         </div>
         <p className="text-sm text-muted">保存后在线生效，无须重启运管站；凭据和密钥由服务端加密保存。</p>
+        {connection && <div className="rounded-lg border border-line p-3 text-sm"><div className={connection.state === 'ok' ? 'font-medium text-emerald-700' : 'font-medium text-rose-700'}>{connection.message}</div>{connection.upstream_http_status ? <div className="mt-1 text-xs text-muted">上游 HTTP {connection.upstream_http_status}</div> : null}</div>}
+      </Panel>
+      <Panel title="最近一次小程序免登诊断" bodyClassName="space-y-2 p-5">
+        {data.last_login ? <><div className="text-sm font-medium">{data.last_login.message}</div><div className="text-xs text-muted">时间：{time(data.last_login.ts || 0)} · 阶段：{data.last_login.stage} · 状态：{data.last_login.code}{data.last_login.platform_code ? ' · 钉钉错误码 '+ data.last_login.platform_code : ''}{data.last_login.upstream_http_status ? ' · 上游 HTTP ' + data.last_login.upstream_http_status : ''}</div></> : <div className="text-sm text-muted">本次运管站进程尚未收到小程序免登请求。请在手机钉钉重新打开小程序，然后点击页面顶部刷新。如始终无记录，请检查小程序获取授权码、企业选择和 HTTP 可信域名。</div>}
+        <p className="text-xs text-muted">仅展示最近一次服务端收到的免登结果，重启服务后清空；不记录授权码、Token 或密钥。</p>
       </Panel>
       <Panel title="员工绑定审批" bodyClassName="space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2"><Segmented<Filter> ariaLabel="绑定状态" value={filter} options={FILTER} onChange={setFilter} /><span className="text-xs text-muted">共 {selected.length} 条</span></div>

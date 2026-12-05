@@ -163,10 +163,10 @@ func (a *Authenticator) applicationAccessToken(ctx context.Context) (string, err
 	if err := a.requestJSON(ctx, http.MethodPost, a.apiBaseURL+"/v1.0/oauth2/accessToken", map[string]string{
 		"appKey": a.clientID, "appSecret": a.clientSecret,
 	}, "", &result); err != nil {
-		return "", errors.New("dingtalk application token exchange failed")
+		return "", newLoginFailure("app_token", "app_token_failed", err)
 	}
 	if result.AccessToken == "" || result.ExpireIn <= 0 {
-		return "", errors.New("invalid dingtalk application token response")
+		return "", &LoginFailure{Stage: "app_token", Code: "app_token_invalid_response"}
 	}
 	a.appToken = result.AccessToken
 	a.appTokenExpiresAt = time.Now().Add(time.Duration(result.ExpireIn) * time.Second)
@@ -200,7 +200,7 @@ func (a *Authenticator) exchangeIdentity(ctx context.Context, authCode string) (
 	query := url.Values{"access_token": {token}}
 	if err := a.requestJSON(ctx, http.MethodPost, a.userInfoBaseURL+"/topapi/v2/user/getuserinfo?"+query.Encode(),
 		map[string]string{"code": authCode}, "", &info); err != nil {
-		return Identity{}, errors.New("dingtalk corporate user exchange failed")
+		return Identity{}, newLoginFailure("user_identity", "identity_failed", err)
 	}
 	if info.ErrCode == nil || *info.ErrCode != 0 {
 		if info.ErrCode != nil && (*info.ErrCode == 40014 || *info.ErrCode == 42001) {
@@ -210,7 +210,9 @@ func (a *Authenticator) exchangeIdentity(ctx context.Context, authCode string) (
 			}
 			a.appTokenMu.Unlock()
 		}
-		return Identity{}, errors.New("dingtalk rejected the corporate auth code")
+		failure := &LoginFailure{Stage: "user_identity", Code: "identity_rejected"}
+		if info.ErrCode != nil { failure.PlatformCode = *info.ErrCode }
+		return Identity{}, failure
 	}
 	return Identity{UserID: strings.TrimSpace(info.Result.UserID), UnionID: strings.TrimSpace(info.Result.UnionID), Name: strings.TrimSpace(info.Result.Name)}, nil
 }
@@ -407,10 +409,10 @@ func (a *Authenticator) requestJSON(ctx context.Context, method, url string, bod
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("dingtalk API status %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+		// Never retain a DingTalk response body or a URL containing access_token.
+		return &upstreamStatusError{Status: resp.StatusCode}
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
 func parseUserMap(raw string) (map[string]string, error) {
