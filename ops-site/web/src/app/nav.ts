@@ -22,6 +22,7 @@ export type MeInfo = {
   real_name: string
   role_name: string
   is_super_admin: boolean
+  is_dingtalk_webview?: boolean
   perms: Record<string, string>
   has_linked_sites: boolean
   has_ops_sites: boolean

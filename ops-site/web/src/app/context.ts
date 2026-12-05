@@ -12,6 +12,8 @@ export type AppContextValue = {
   me: MeInfo | null
   // 顶栏「刷新」每点一次加一，原生页面据此重新拉取数据。
   refreshToken: number
+  // Presentation only: determined by the server-verified DingTalk WebView session.
+  miniapp?: boolean
 }
 
 export const AppContext = createContext<AppContextValue | null>(null)
