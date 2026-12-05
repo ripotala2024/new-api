@@ -28,7 +28,7 @@ const eventually=async(fn,timeout=10000)=>{
 test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound LRU',async()=>{
  let server,browser,page,tmp
  const children=[]
- let parentOrigin='',issued=[]
+ let parentOrigin='',issued=[],dingTalkMode=false
  const revisions={a:'a'.repeat(64),b:'b'.repeat(64)}
  try{
   tmp=await mkdtemp(path.join(os.tmpdir(),'ops-embed-cache-'))
@@ -39,7 +39,8 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
     const u=new URL(req.url,originFor(id))
     const channel=u.searchParams.get('bridge')
     res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'})
-    res.end('<!doctype html><input aria-label="draft"><script>'+
+    res.end('<!doctype html><input aria-label="draft">'+
+     (dingTalkMode?'<div style="height:1800px">Scrollable analytics fixture</div><p id="bottom">End of analytics</p>':'')+'<script>'+
      'window.active=false;window.refresh=0;window.boot=Math.random();const ch='+JSON.stringify(channel)+';const origin='+JSON.stringify(parentOrigin)+';'+
      'window.addEventListener("message",e=>{if(e.source===parent&&e.origin===origin&&e.data?.channel===ch&&e.data.type==="analytics-embed-control"){window.active=e.data.active;window.refresh=e.data.refresh}});'+
      'window.expire=()=>parent.postMessage({type:"analytics-embed-event",version:1,channel:ch,event:"expired"},origin);'+
@@ -51,7 +52,7 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
    const url=new URL(req.url,parentOrigin||'http://localhost')
    function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
    if(url.pathname==='/api/nav')return json(nav)
-   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,'read'])),has_linked_sites:false,has_ops_sites:false})
+   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,'read'])),has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
    if(url.pathname==='/api/stations')return json({stations})
    if(url.pathname==='/api/session/keepalive')return json({ok:true})
    if(url.pathname==='/analytics/embed'){
@@ -146,6 +147,73 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.equal(issued.length,7,'repeated auth failure must not spin')
   assert.deepEqual(errors,[])
   await context.close()
+
+  // Actual built DingTalk shell: all four embedded pages must fill the area
+  // between their toolbar and the six-item navigation, not the iframe default
+  // 150px height. Keep the embedded document scrollable and its cache intact.
+  dingTalkMode=true
+  const mobile=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,ignoreHTTPSErrors:true})
+  page=await mobile.newPage()
+  const mobileErrors=[]
+  page.on('pageerror',e=>mobileErrors.push(e.message))
+  const mobileFrame=page.locator(selector)
+  const tabbar=page.getByTestId('ding-miniapp-tabbar')
+  const checkLayout=async()=>{
+   await mobileFrame.waitFor()
+   await tabbar.waitFor()
+   await eventually(async()=>{
+    const bounds=await page.evaluate(()=>{
+     const frame=document.querySelector('iframe[data-testid="analytics-cached-frame"][aria-hidden="false"][data-frame-state="ready"]')
+     const toolbar=document.querySelector('.ding-miniapp-analytics-toolbar')
+     const nav=document.querySelector('[data-testid="ding-miniapp-tabbar"]')
+     if(!frame||!toolbar||!nav)return null
+     const f=frame.getBoundingClientRect(),t=toolbar.getBoundingClientRect(),n=nav.getBoundingClientRect()
+     return {top:f.top,bottom:f.bottom,height:f.height,width:f.width,toolbarBottom:t.bottom,navTop:n.top,navBottom:n.bottom,viewportHeight:window.innerHeight,viewportWidth:window.innerWidth}
+    })
+    if(!bounds)return false
+    const available=bounds.navTop-bounds.toolbarBottom
+    return available>0 && bounds.height>=available-24 &&
+     bounds.top>=bounds.toolbarBottom-1 && bounds.top<=bounds.toolbarBottom+16 &&
+     bounds.bottom<=bounds.navTop+1 && bounds.bottom>=bounds.navTop-16 &&
+     bounds.width>=bounds.viewportWidth-24 && Math.abs(bounds.navBottom-bounds.viewportHeight)<=2
+   })
+   assert.equal(await tabbar.getByRole('button').count(),6)
+   assert.equal(await page.getByRole('navigation',{name:'常用入口'}).count(),0)
+  }
+  const openMobile=async p=>{
+   await page.evaluate(p=>{window.location.hash=encodeURIComponent('/analytics/embed?page='+p)},p)
+   await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page='+p))
+   await checkLayout()
+   const handle=await mobileFrame.elementHandle()
+   const frame=await handle.contentFrame()
+   await frame.waitForFunction(()=>window.active===true)
+   return frame
+  }
+  await page.goto(parentOrigin+'/app/?client=dingtalk#'+encodeURIComponent('/analytics/embed?page=overview'))
+  let mobileOverview=await openMobile('overview')
+  const mobileBoot=await mobileOverview.evaluate(()=>window.boot)
+  assert.ok(await mobileOverview.evaluate(()=>document.documentElement.scrollHeight>window.innerHeight),'embedded analytics must scroll inside the full-height frame')
+  await mobileOverview.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight))
+  await mobileOverview.waitForFunction(()=>window.scrollY>0)
+  for(const p of ['logs','rank','bills'])await openMobile(p)
+  mobileOverview=await openMobile('overview')
+  assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot,'layout changes must not reload cached iframe')
+  const beforeResize=issued.length
+  for(const viewport of [{width:360,height:640},{width:844,height:390},{width:390,height:844}]){
+   await page.setViewportSize(viewport)
+   await checkLayout()
+   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot,'resize must retain iframe document')
+  }
+  assert.equal(issued.length,beforeResize,'viewport resize must not reissue analytics credentials')
+  await tabbar.getByRole('button',{name:'更多',exact:true}).click()
+  await page.getByTestId('ding-miniapp-more').waitFor()
+  assert.equal(await mobileFrame.isVisible(),false)
+  await tabbar.getByRole('button',{name:'经营总览',exact:true}).click()
+  mobileOverview=await openMobile('overview')
+  assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot)
+  assert.equal(issued.length,beforeResize)
+  assert.deepEqual(mobileErrors,[])
+  await mobile.close()
  }catch(error){
   console.error('Issued fixture scopes:',JSON.stringify(issued.map(({id,p})=>({id,p}))))
   if(page){console.error('Parent text:',(await page.locator('body').innerText().catch(()=>'' )).slice(0,1800));console.error('Frame states:',await page.getByTestId('analytics-cached-frame').evaluateAll(els=>els.map(el=>({state:el.dataset.frameState,hidden:el.getAttribute('aria-hidden')}))).catch(()=>[]));console.error('Frame origins:',page.frames().map(f=>{try{return new URL(f.url()).origin}catch{return 'unavailable'}}))}

@@ -4,6 +4,7 @@ on:
     paths:
       - 'ops-site/web/src/features/analytics/**'
       - 'ops-site/web/src/app/App.tsx'
+      - 'ops-site/web/src/styles/app.css'
       - 'ops-site/internal/shell/server/analytics_embed*.go'
       - 'ops-site/qa/analytics-ui/embed-cache-browser.mjs'
       - '.github/workflows/analytics-embed-cache.yml'
@@ -38,7 +39,7 @@ jobs:
           cp -r web/dist/assets internal/shell/server/static/app/
           cp web/dist/tailwind.css internal/shell/server/static/tailwind.css
           go test ./internal/shell/server -run 'TestAnalyticsEmbed_' -count=1 -v
-      - name: Verify actual iframe retention and LRU in Chromium
+      - name: Verify iframe retention, LRU and DingTalk viewport in Chromium
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
           test -x "$CHROME_BIN"
