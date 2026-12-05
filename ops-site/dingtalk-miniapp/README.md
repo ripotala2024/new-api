@@ -55,8 +55,8 @@ cp .env.example .env
 
 - `OPS_DINGTALK_CLIENT_ID`
 - `OPS_DINGTALK_CLIENT_SECRET`
-- `OPS_DINGTALK_USER_MAP`
-- `OPS_DINGTALK_SESSION_KEY`
+- `OPS_DINGTALK_USER_MAP`（仅首次初始化的历史映射建议，不自动授权）
+- `OPS_DINGTALK_SESSION_KEY`（新版托管模式不再使用，服务端在线生成独立密钥）
 
 服务端配置示例见 `ops-site/.env.example`。
 
@@ -88,4 +88,12 @@ cp .env.example .env
 
 ### 企业内部应用免登
 
-V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并缓存企业应用 accessToken，再调用 `/topapi/v2/user/getuserinfo` 换取企业成员 userid/unionid。`OPS_DINGTALK_USER_MAP` 使用真实 userid 或 unionid 绑定运管账号；两者同时配置时必须指向同一账号。默认 API 地址分别为 `https://api.dingtalk.com` 和 `https://oapi.dingtalk.com`。不将企业应用密钥或 accessToken 下发小程序。真实应用权限、企业授权与设备 SDK 行为必须在预览中验证。
+V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并缓存企业应用 accessToken，再调用 `/topapi/v2/user/getuserinfo` 换取企业成员 userid/unionid。首次免登由服务端验证企业身份后自动生成待审批申请；超级管理员在 Web 运管站「系统与运维 → 钉钉应用管理」选择已启用的运管账号并审批。历史映射仅作为建议，不自动授权。默认 API 地址分别为 `https://api.dingtalk.com` 和 `https://oapi.dingtalk.com`。不将企业应用密钥或 accessToken 下发小程序。真实应用权限、企业授权与设备 SDK 行为必须在预览中验证。
+
+### 在线审批及会话安全
+
+- 管理员在 Web 运管站「系统与运维 → 钉钉应用管理」配置 AppKey / AppSecret、免登开关和 1–24 小时会话有效期。首次启动从旧环境变量导入应用凭据；此后以本地 `data/dingtalk.db` 为准，历史映射只作为审批建议。请备份数据库与现有 `OPS_SECRET_KEY`。独立密钥由服务端安全随机生成，配置及密钥使用由 `OPS_SECRET_KEY` 域隔离派生的 AES-GCM 密钥加密，不返回明文。
+- 首次真实钉钉免登验证后创建唯一待审批申请。未审批、拒绝、撤销的用户没有业务 session；管理员可重新开放申请，需再次审批。绑定仅允许有效的普通运管账号，不允许绑定环境变量超级管理员。同一运管账号只允许一个生效绑定。
+- 解绑/撤销、账号停用/删除会作废旧绑定世代，原生 Bearer、未消费 handoff 与由其建立的运管站 WebView Cookie 均无法继续访问；恢复账号不会自动恢复钉钉授权。已加载的外部系统独立会话仍遵循各系统自身的会话管理，需要另外撤销。
+- 密钥可在线平滑轮换（最多保留一个旧密钥，过渡期不超过 120 分钟）或强制轮换（立即作废旧会话）；不影响普通 Web 账号 Cookie。修改应用配置也会强制换钥，换 AppKey 清空原绑定以重新审批。运管站 WebView 会话受原生会话最大有效期约束，不会通过 keepalive 转成永久普通 Cookie。
+- 管理操作及申请事件写入本地事务审计；管理页展示最近 50 条，关键动作同时写入现有运管审计。当前生产部署为单实例；多副本共享状态、企业通讯录离职事件订阅与跨站会话注销另行评估。首次发布前必须完成真实钉钉预览和离职撤权测试。

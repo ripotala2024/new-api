@@ -3,6 +3,13 @@
     <view class="hero-title">Token 运管平台</view>
     <view class="hero-subtitle">{{username || '正在确认身份'}} · 运营站点 {{stationCount}}</view>
   </view>
+  <view class="card" a:if="{{bindingState}}">
+    <view class="card-title">{{bindingState === 'pending' ? '等待管理员审批' : '账号访问已停用'}}</view>
+    <view class="card-meta">{{error}}</view>
+    <view class="card-meta" a:if="{{bindingState === 'pending'}}">管理员在运管站「系统与运维 → 钉钉应用管理」完成绑定后，点击下方按钮重新免登。</view>
+    <view class="button" onTap="reload">刷新审批状态</view>
+  </view>
+  <view a:if="{{!bindingState}}">
   <view class="section-title">待处理事项</view>
   <view class="card" a:if="{{loading}}"><view class="muted">正在同步工作台…</view></view>
   <view class="grid">
@@ -21,4 +28,5 @@
   </view>
   <view class="button secondary" onTap="more">全部功能</view>
   <view class="card" a:if="{{error}}"><view class="error">{{error}}</view><view class="button" onTap="reload">重新加载</view></view>
+  </view>
 </view>

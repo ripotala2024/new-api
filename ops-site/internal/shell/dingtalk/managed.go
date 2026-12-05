@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"sort"
@@ -80,7 +81,15 @@ type managedState struct {
 	LegacyHints map[string]string
 }
 
+type ManagementAudit struct {
+	TS int64 `json:"ts"`
+	Actor string `json:"actor"`
+	Action string `json:"action"`
+	Detail string `json:"detail"`
+}
+
 type SettingsView struct {
+	Audit []ManagementAudit `json:"audit"`
 	AppKey string `json:"app_key"`
 	HasAppSecret bool `json:"has_app_secret"`
 	Enabled bool `json:"enabled"`
@@ -215,6 +224,10 @@ func (m *managedStore) refreshIdentityClient() {
 	}
 }
 
+func (a *Authenticator) IsManaged() bool {
+	return a != nil && a.managed != nil
+}
+
 func (a *Authenticator) Settings() (SettingsView, error) {
 	if a == nil || a.managed == nil { return SettingsView{}, ErrUnavailable }
 	m := a.managed
@@ -235,7 +248,16 @@ func (a *Authenticator) Settings() (SettingsView, error) {
 		if view.Bindings[i].UpdatedAt == view.Bindings[j].UpdatedAt { return view.Bindings[i].UserID < view.Bindings[j].UserID }
 		return view.Bindings[i].UpdatedAt > view.Bindings[j].UpdatedAt
 	})
-	return view,nil
+	view.Audit = []ManagementAudit{}
+	rows, err := m.db.Query("SELECT ts,actor,action,detail FROM dt_audit ORDER BY id DESC LIMIT 50")
+	if err != nil { return SettingsView{},err }
+	defer rows.Close()
+	for rows.Next() {
+		var entry ManagementAudit
+		if err := rows.Scan(&entry.TS,&entry.Actor,&entry.Action,&entry.Detail); err != nil { return SettingsView{},err }
+		view.Audit=append(view.Audit,entry)
+	}
+	return view,rows.Err()
 }
 
 // UpdateSettings replaces credentials only when explicitly supplied. Changing AppKey requires
@@ -268,7 +290,7 @@ func (a *Authenticator) UpdateSettings(actor string, input SettingsUpdate) error
 	key, err := randomKey(next.Current.Version+1)
 	if err != nil { return err }
 	next.Current, next.Previous = key,nil
-	if err = m.save(next, actor, "settings", "settings updated; sessions invalidated"); err != nil { return err }
+	if err = m.save(next, actor, "settings", fmt.Sprintf("settings updated; key v%d; existing sessions invalidated",next.Current.Version)); err != nil { return err }
 	m.refreshIdentityClient()
 	return nil
 }
@@ -293,8 +315,7 @@ func (a *Authenticator) RotateKey(actor string, graceMinutes int) error {
 		next.Previous = &previous
 	}
 	next.Current = key
-	detail := "forced rotation"
-	if graceMinutes>0 { detail = "rotation with bounded overlap" }
+	detail := fmt.Sprintf("key v%d -> v%d; grace %d minutes",m.state.Current.Version,next.Current.Version,graceMinutes)
 	return m.save(next,actor,"rotate",detail)
 }
 
@@ -353,7 +374,7 @@ func (a *Authenticator) RevokeAccount(actor string, accountID int64) error {
 		}
 	}
 	if !changed { return nil }
-	return m.save(next,actor,"account_revoked","bound ops account disabled or deleted")
+	return m.save(next,actor,"account_revoked",fmt.Sprintf("ops account %d disabled or deleted",accountID))
 }
 
 func (m *managedStore) login(ctx context.Context, code string) (LoginResult,error) {

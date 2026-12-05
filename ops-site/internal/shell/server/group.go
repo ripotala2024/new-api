@@ -42,6 +42,7 @@ var featureGroup = map[string]string{
 	"probe-availability": groupTest,
 	"ops-sites":          groupOps,
 	"admin":              groupOps,
+	"dingtalk-admin": groupOps,
 }
 
 // navExcludedIDs 登记挂载了路由但不进导航列表的 feature。

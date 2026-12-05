@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'ops-site/dingtalk-miniapp/**'
+      - 'ops-site/web/**'
+      - 'ops-site/cmd/ops-site/**'
       - 'ops-site/internal/shell/dingtalk/**'
       - 'ops-site/internal/shell/server/**'
       - 'ops-site/internal/feature/userbalance/**'
@@ -36,4 +38,19 @@ jobs:
         with:
           go-version-file: ops-site/go.mod
           cache-dependency-path: ops-site/go.sum
-      - run: go test ./internal/shell/dingtalk ./internal/shell/server ./internal/feature/userbalance -count=1
+      - run: go test ./internal/shell/dingtalk ./internal/shell/server ./internal/feature/userbalance ./cmd/ops-site -count=1
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ops-site/web
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ops-site/web/package-lock.json
+      - run: npm ci
+      - run: npm run build

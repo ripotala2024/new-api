@@ -116,6 +116,11 @@ function login() {
         request('/api/dingtalk/miniapp/login', {
           method: 'POST', data: { auth_code: result.authCode }
         }).then(data => {
+          if (data && (data.state === 'pending' || data.state === 'blocked')) {
+            clearToken();
+            throw { code: 403, reason: data.state === 'pending' ? 'binding_pending' : 'binding_blocked',
+              message: data.message || (data.state === 'pending' ? '绑定申请已提交，请等待审批' : '绑定已被撤销或拒绝') };
+          }
           const token = saveSession(data);
           config().user = { username: data.username, dingtalkUserId: data.dingtalk_user_id };
           resolve(token);

@@ -21,7 +21,7 @@ function money(value) {
 
 function begin(page, patch) {
   page._seq = (page._seq || 0) + 1;
-  page.setData(Object.assign({ loading: true, error: '' }, patch || {}));
+  page.setData(Object.assign({ loading: true, error: '', bindingState: '' }, patch || {}));
   return page._seq;
 }
 
@@ -32,13 +32,17 @@ function apply(page, seq, patch) {
 }
 
 function fail(page, seq, error) {
-  const patch = { loading: false, error: error && error.message || '加载失败，请重试' };
+  const patch = { loading: false, error: error && error.message || '加载失败，请重试', bindingState: error && error.reason === 'binding_pending' ? 'pending' : error && error.reason === 'binding_blocked' ? 'blocked' : '' };
   if (error && (error.code === 401 || error.code === 403)) {
     patch.denied = true;
     if (Array.isArray(page.data.items)) patch.items = [];
     if (Array.isArray(page.data.stations)) patch.stations = [];
     if (Array.isArray(page.data.features)) patch.features = [];
     if (Array.isArray(page.data.metrics)) patch.metrics = [];
+    if (Array.isArray(page.data.groups)) patch.groups = [];
+    if (typeof page.data.username === 'string') patch.username = '';
+    if (Array.isArray(page.data.tabs)) patch.tabs = [];
+    if (Array.isArray(page.data.stationNames)) patch.stationNames = [];
   }
   apply(page, seq, patch);
 }

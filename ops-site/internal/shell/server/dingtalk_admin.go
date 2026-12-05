@@ -24,7 +24,7 @@ func (s *Server) handleDingTalkSettings(w http.ResponseWriter,r *http.Request) {
 // dingTalkAdminWrite additionally restricts management to ordinary browser superadmin sessions.
 func (s *Server) dingTalkAdminWrite(w http.ResponseWriter,r *http.Request) bool {
 	if !s.guardAdmin(w,r) { return false }
-	if s.dingTalkUser(r)!="" || !strings.HasPrefix(r.Header.Get("Content-Type"),"application/json") {
+	if VerifiedDingTalkUser(r)!="" || s.dingTalkUser(r)!="" || !strings.HasPrefix(r.Header.Get("Content-Type"),"application/json") {
 		miniappError(w,http.StatusForbidden,"forbidden","请使用网页版超级管理员登录操作")
 		return false
 	}
@@ -68,6 +68,8 @@ func (s *Server) handleDingTalkBinding(w http.ResponseWriter,r *http.Request) {
 	if !s.dingTalkAdminWrite(w,r) { return }
 	var input dingtalk.BindingChange
 	if !decodeAdminJSON(w,r,&input) { return }
+	s.dingTalkAdminMu.Lock()
+	defer s.dingTalkAdminMu.Unlock()
 	s.dingTalkAdminResult(w,r,"binding:"+input.Action,s.opts.DingTalk.ChangeBinding(s.currentUser(r),input))
 }
 

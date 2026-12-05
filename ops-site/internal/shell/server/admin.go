@@ -38,6 +38,7 @@ func (s *Server) mountAdmin() {
 
 	// 审计 API
 	s.mux.HandleFunc("GET /admin/api/audit", s.handleAdminListAudit)
+	s.mux.HandleFunc("GET /admin/dingtalk", s.handleAdminPage)
 	s.mux.HandleFunc("GET /admin/api/dingtalk", s.handleDingTalkSettings)
 	s.mux.HandleFunc("POST /admin/api/dingtalk/config", s.handleDingTalkConfig)
 	s.mux.HandleFunc("POST /admin/api/dingtalk/binding", s.handleDingTalkBinding)
@@ -169,6 +170,12 @@ func (s *Server) handleAdminSetUserStatus(w http.ResponseWriter, r *http.Request
 	if !decodeAdminJSON(w, r, &body) {
 		return
 	}
+	if body.Status != 0 && body.Status != 1 {
+		http.Error(w, "invalid user status", http.StatusBadRequest)
+		return
+	}
+	s.dingTalkAdminMu.Lock()
+	defer s.dingTalkAdminMu.Unlock()
 	if body.Status == 0 {
 		if err := s.opts.DingTalk.RevokeAccount(s.currentUser(r), body.ID); err != nil {
 			http.Error(w, "撤销钉钉绑定失败，未停用账号", http.StatusInternalServerError)
@@ -214,6 +221,8 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if !decodeAdminJSON(w, r, &body) {
 		return
 	}
+	s.dingTalkAdminMu.Lock()
+	defer s.dingTalkAdminMu.Unlock()
 	if err := s.opts.DingTalk.RevokeAccount(s.currentUser(r), body.ID); err != nil {
 		http.Error(w, "撤销钉钉绑定失败，未删除账号", http.StatusInternalServerError)
 		return

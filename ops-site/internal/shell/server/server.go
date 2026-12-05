@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -47,6 +49,7 @@ type Server struct {
 	nav             []navItem // 已挂载 feature 的导航项（按挂载顺序）
 	analyticsClient *http.Client
 	dingTalkLoginLimiter *rate.Limiter
+	dingTalkAdminMu sync.Mutex
 }
 
 // navItem 是侧栏/首页导航的一项（暴露给 /api/nav 与 /api/features）。
@@ -159,7 +162,7 @@ func (s *Server) gate() http.Handler {
 				miniappError(w, http.StatusForbidden, "account_disabled", "运管账号不存在或已停用")
 				return
 			}
-			s.authzGate(w, r)
+			s.authzGate(w, withVerifiedDingTalkUser(r, user))
 			return
 		}
 		// 小程序请求不允许降级为浏览器 Cookie 或 HTML 登录页。
@@ -171,7 +174,7 @@ func (s *Server) gate() http.Handler {
 		if ck, err := r.Cookie(auth.CookieName); err == nil && strings.HasPrefix(ck.Value, "dt.") {
 			if user, ok := s.opts.DingTalk.VerifyWebCookie(ck.Value); ok {
 				if _, _, enabled := s.userPermMap(user); enabled {
-					s.authzGate(w, r)
+					s.authzGate(w, withVerifiedDingTalkUser(r, user))
 					return
 				}
 			}
@@ -331,10 +334,28 @@ func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, user, fe
 	s.mux.ServeHTTP(rec, r)
 }
 
+type verifiedDingTalkUserKey struct{}
+
+func withVerifiedDingTalkUser(r *http.Request, user string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), verifiedDingTalkUserKey{}, user))
+}
+
+// VerifiedDingTalkUser returns the identity already authenticated for this request.
+func VerifiedDingTalkUser(r *http.Request) string {
+	user, _ := r.Context().Value(verifiedDingTalkUserKey{}).(string)
+	return user
+}
+
 // currentUser 优先使用已验证的小程序身份，避免 WebView Cookie 覆盖 Bearer 用户。
 func (s *Server) currentUser(r *http.Request) string {
+	if user := VerifiedDingTalkUser(r); user != "" {
+		return user
+	}
 	if user := s.dingTalkUser(r); user != "" {
 		return user
+	}
+	if r.Header.Get("X-Ops-Miniapp") == "1" {
+		return ""
 	}
 	if ck, err := r.Cookie(auth.CookieName); err == nil {
 		if strings.HasPrefix(ck.Value, "dt.") {
@@ -638,6 +659,9 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 
 	if s.opts.Authz != nil && s.isSuperAdmin(user) {
 		nav = append(nav, navItem{ID: "admin", Title: "用户与角色", Path: "/admin/", Level: authz.LevelWrite})
+		if s.opts.DingTalk.IsManaged() {
+			nav = append(nav, navItem{ID: "dingtalk-admin", Title: "钉钉应用管理", Path: "/admin/dingtalk", Level: authz.LevelWrite})
+		}
 	}
 	// 菜单顺序是产品信息架构的一部分，不能由 feature 挂载顺序间接决定。
 	// 未登记的内部入口排在最后；当前 shellNav 已过滤掉不应展示的旧页面。
@@ -645,7 +669,7 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 		"analytics-overview": 10, "analytics-rank": 20, "channel": 30, "analytics-bills": 40,
 		"analytics-logs": 50, "error-monitor": 60, "balance-monitor": 70,
 		"probe-intelligence": 80, "probe-availability": 90, "modeltest": 100, "benchmark": 110,
-		"logsync": 120, "sqltpl": 130, "datasource": 140, "ops-sites": 145, "alert": 150, "admin": 160,
+		"logsync": 120, "sqltpl": 130, "datasource": 140, "ops-sites": 145, "alert": 150, "admin": 160, "dingtalk-admin": 170,
 	}
 	sort.SliceStable(nav, func(i, j int) bool {
 		left, ok := order[nav[i].ID]

@@ -239,6 +239,9 @@ func runServe(cfg *config.Config) error {
 		return fmt.Errorf("init managed dingtalk auth: %w", err)
 	}
 	actor := func(r *http.Request) string {
+		if user := server.VerifiedDingTalkUser(r); user != "" {
+			return user
+		}
 		if user, ok := dingTalkAuth.VerifyRequest(r); ok {
 			return user
 		}
