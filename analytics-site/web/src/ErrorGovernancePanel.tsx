@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
+import './error-governance.css'
 
 const root='/admin/error-governance'
 type Obj=Record<string,any>
@@ -105,7 +106,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  const validPace=Number.isInteger(batch)&&batch>=100&&batch<=1000&&Number.isInteger(delay)&&delay>=1000&&delay<=60000
  const action=(a:string)=>void act('/control',{id:rec.id,action:a,batch_size:batch,interval_ms:delay})
  const windowValid=!!start&&!!end&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400&&!!view?.snapshot_id&&fromInput(start)>=(view?.coverage_start||0)&&fromInput(end)<=(view?.data_as_of||0)
- return <div className="space-y-4">
+ return <div className="error-governance space-y-4">
   <div className="rounded-lg border border-line bg-white p-4 text-sm leading-6 text-muted">
    错误指纹随现有日志同步提取，聚类与索引保存在分析站本地 DuckDB，不要求开启正文归档。常规统计不连接 PG；仅手动补采旧指纹、清理预检和人工确认的删除才限速访问现有 PG 日志。不会新增 PG 表、字段或索引，也不会删除 DuckDB / Parquet 历史。
   </div>
@@ -144,7 +145,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
       <div className="flex flex-wrap gap-5 text-sm"><span>本地归档错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>未分类 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
       <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（本地快照统计完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。历史次数不会因 PG 清理而改变，PG 实际剩余可清理数量以每次预检为准。</p>
       {cluster.legacy_missing>0&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">还有 {pretty(cluster.legacy_missing)} 条历史错误尚未提取指纹。可勾选上面的「补采历史缺失指纹」重新统计，仅读取这些候选 ID。</div>}
-      <div className="overflow-x-auto"><table><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>本地历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
+      <div className="overflow-x-auto"><table className="eg-clusters"><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>本地历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
       {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={()=>void act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end})}>PG 清理预检</Btn>{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
       </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段暂无可展示的错误指纹。</p>}</div>
      </>}
