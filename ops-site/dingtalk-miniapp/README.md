@@ -110,3 +110,7 @@ V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并
 - 预览链接或上传版本号以 Actions Summary 的真实 CLI 成功结果为准；CLI 返回 0 但缺少成功结果时仍判定失败。实际 CLI 兼容性及首次真实发布需要验证。
 
 CI 的发布步骤使用官方 `dingtalk-miniapp-opensdk@1.0.8` 直接调用非交互式 previewBuild / miniUpload，避开旧 CLI 外壳的启动依赖；本地仍支持 `ding`。预览明确检查请求安全域名和 WebView 域名，不关闭安全校验。仅输出经过白名单约束的 SDK 错误类型、平台错误码和 HTTP 状态码，不回显原始响应或凭据。
+
+### 构建失败定位
+
+PR CI 的 `compiler-smoke` 使用固定版本 OpenSDK 下载真实原生编译器并打包隔离后的源码，完全不使用发布 Secrets，也不会创建钉钉版本或上传。另探测官方 SDK 依赖的公开调试服务（仅报告 HTTP 状态与 curl 退出码）。main 发布日志输出白名单阶段：SDK 初始化、官方编译器下载/打包/编译、钉钉 API 获取上传凭证、OSS 上传、预览任务创建及状态；网络事件只显示服务类别和 HTTP 状态。原始 SDK 异常、HTTP 请求内容与发布凭据不回显。源包烟测不等同于真机预览编译。

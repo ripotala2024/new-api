@@ -54,3 +54,27 @@ jobs:
           cache-dependency-path: ops-site/web/package-lock.json
       - run: npm ci
       - run: npm run build
+  compiler-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install pinned official SDK
+        run: |
+          npm install --global dingtalk-miniapp-opensdk@1.0.8 --no-audit --no-fund
+          echo "DINGTALK_SDK_MODULE=$(npm root -g)/dingtalk-miniapp-opensdk" >> "$GITHUB_ENV"
+      - name: Probe public preview dependency (no credentials)
+        run: |
+          set +e
+          curl --silent --show-error --output /dev/null --connect-timeout 10 --max-time 25 --write-out 'Debug endpoint HTTP %{http_code}\n' https://hpmweb.alipay.com/tyro/uuid
+          echo "Debug endpoint curl exit: $?"
+      - name: Test real native compiler without publishing credentials
+        working-directory: ops-site/dingtalk-miniapp
+        run: node scripts/compiler-smoke.js

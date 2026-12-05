@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { safeTrace, safeDiagnostic } = require('./sdk-trace');
 
 function copyRuntime(source, destination) {
   fs.mkdirSync(destination, { recursive: true });
@@ -27,6 +28,16 @@ function removeTree(dir) {
   fs.rmdirSync(dir);
 }
 
+function stageRuntime(root, stage, generatedApp) {
+  for (const file of ['app.json', 'app.acss', 'mini.project.json']) {
+    fs.copyFileSync(path.join(root, file), path.join(stage, file));
+  }
+  fs.writeFileSync(path.join(stage, 'app.js'), generatedApp);
+  for (const directory of ['pages', 'services']) {
+    copyRuntime(path.join(root, directory), path.join(stage, directory));
+  }
+}
+
 function release(root, config, command, args, generatedApp) {
   if (args.some(arg => /^--(?:token|miniAppId|override|host)(?:=|$)/.test(arg))) {
     throw new Error('Release credential and host overrides are not permitted');
@@ -41,13 +52,7 @@ function release(root, config, command, args, generatedApp) {
   };
   process.on('exit', cleanup);
   try {
-    for (const file of ['app.json', 'app.acss', 'mini.project.json']) {
-      fs.copyFileSync(path.join(root, file), path.join(stage, file));
-    }
-    fs.writeFileSync(path.join(stage, 'app.js'), generatedApp);
-    for (const directory of ['pages', 'services']) {
-      copyRuntime(path.join(root, directory), path.join(stage, directory));
-    }
+    stageRuntime(root, stage, generatedApp);
     // The CLI reads the project metadata, but the publishing token is never written to disk.
     fs.writeFileSync(path.join(stage, 'ding.config.json'), JSON.stringify({
       type: 'mp',
@@ -95,6 +100,18 @@ function release(root, config, command, args, generatedApp) {
     child.on('close', (code, signal) => {
       const combined = stdout + '\n' + stderr;
       const clean = combined.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+      // Only fixed phase names, HTTP status numbers and allowlisted diagnostic codes.
+      // Even if a third-party SDK prints a full secret-bearing response it stays private.
+      if (useSDK) {
+        const displayed = new Set();
+        for (const line of clean.split(/\r?\n/)) {
+          const value = safeTrace(line);
+          if (value && !value.includes(token) && !displayed.has(value)) {
+            displayed.add(value);
+            console.log('DingTalk SDK trace: ' + value);
+          }
+        }
+      }
       // Do not emit unfiltered third-party diagnostics: CLI debug logs can contain credentials.
       const scheme = clean.match(/(?:^|\n)\s*scheme:\s*(dingtalk:\/\/[^\s]+|https:\/\/[^\s]+)\s*(?:\n|$)/i);
       const uploaded = clean.match(/本次上传版本号\s*[:：]?\s*(\d+\.\d+\.\d+(?:[-.][A-Za-z0-9.-]+)?)/);
@@ -121,10 +138,11 @@ function release(root, config, command, args, generatedApp) {
           /缺少必要参数|invalid.?token|access.?token|unauthorized|forbidden|401|403/i.test(clean) ? 'credential or permission error (possible)' :
           'no successful preview/upload result returned';
         process.stderr.write('DingTalk release failed: ' + category + ' (exit ' + String(code) + ')\n');
-        // Permit only the adapter's strict diagnostic grammar, never arbitrary CLI output.
-        const diagnostic = clean.match(/(?:^|\n)SDK diagnostic: ((?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|compiler_download_error|build_error)(?: (?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|compiler_download_error|build_error))*)\s*(?:\n|$)/);
-        if (useSDK && diagnostic && !diagnostic[1].includes(token)) {
-          process.stderr.write('DingTalk SDK diagnostic: ' + diagnostic[1] + '\n');
+        if (useSDK) {
+          for (const line of clean.split(/\r?\n/)) {
+            const diagnostic = safeDiagnostic(line);
+            if (diagnostic && !diagnostic.includes(token)) process.stderr.write('DingTalk SDK diagnostic: ' + diagnostic + '\n');
+          }
         }
         process.exitCode = 1;
       }
@@ -136,4 +154,4 @@ function release(root, config, command, args, generatedApp) {
   }
 }
 
-module.exports = { release };
+module.exports = { release, stageRuntime };
