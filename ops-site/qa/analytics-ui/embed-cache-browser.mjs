@@ -13,9 +13,9 @@ import {test} from 'node:test'
 const require=createRequire(path.join(process.env.OPS_BROWSER_MODULE_DIR,'package.json'))
 const {chromium}=require('playwright-core')
 const dist=path.resolve('ops-site/web/dist')
-const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心'}
+const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心','error-governance':'错误日志清理'}
 const stations=[{id:'a',name:'站点 A',is_default:true,analytics_configured:true},{id:'b',name:'站点 B',analytics_configured:true}]
-const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
+const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:page==='error-governance'?'write':'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
 const origins={}
 const originFor=id=>origins[id]
 const listen=server=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve(server.address().port))})
@@ -52,7 +52,7 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
    const url=new URL(req.url,parentOrigin||'http://localhost')
    function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
    if(url.pathname==='/api/nav')return json(nav)
-   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,'read'])),has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
+   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,x.level])),has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
    if(url.pathname==='/api/stations')return json({stations})
    if(url.pathname==='/api/session/keepalive')return json({ok:true})
    if(url.pathname==='/analytics/embed'){
@@ -146,6 +146,10 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await page.locator('iframe[data-frame-state="failed"]').waitFor()
   assert.equal(issued.length,7,'repeated auth failure must not spin')
   assert.deepEqual(errors,[])
+  await navigate('/analytics/embed?page=error-governance')
+  await activeDocument()
+  assert.equal(issued.at(-1).p,'error-governance')
+  assert.ok(await page.getByTestId('analytics-cached-frame').count()<=4)
   await context.close()
 
   // Actual built DingTalk shell: all four embedded pages must fill the area
@@ -220,6 +224,10 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   mobileOverview=await openMobile('overview')
   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot)
   assert.equal(issued.length,beforeResize)
+  await tabbar.getByRole('button',{name:'更多',exact:true}).click()
+  await page.getByTestId('ding-miniapp-more').getByRole('button',{name:'错误日志清理',exact:true}).click()
+  await openMobile('error-governance')
+  assert.equal(issued.at(-1).p,'error-governance')
   assert.deepEqual(mobileErrors,[])
   await mobile.close()
  }catch(error){
