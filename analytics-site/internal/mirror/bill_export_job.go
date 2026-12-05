@@ -70,6 +70,7 @@ type AnalyticsBillJob struct {
 	Quota        int64                 `json:"quota"`
 	CurrentDate  string                `json:"current_date,omitempty"`
 	Error        string                `json:"error,omitempty"`
+	ExcelWarning string                `json:"excel_warning,omitempty"`
 	Artifacts    []AnalyticsBillArtifact `json:"artifacts,omitempty"`
 	CreatedAt    int64                 `json:"created_at"`
 	UpdatedAt    int64                 `json:"updated_at"`
@@ -279,11 +280,16 @@ func (s *AnalyticsBillJobStore) Delete(id string) error {
 }
 
 func (s *AnalyticsBillJobStore) Finish(id, state, phase, message string, artifacts []AnalyticsBillArtifact) error {
+	return s.finishWithExcelWarning(id,state,phase,message,artifacts,"")
+}
+
+func (s *AnalyticsBillJobStore) finishWithExcelWarning(id, state, phase, message string, artifacts []AnalyticsBillArtifact, excelWarning string) error {
 	if state != analyticsBillStateSucceeded && state != analyticsBillStateFailed && state != analyticsBillStateCanceled {
 		return ErrAnalyticsBillInvalid
 	}
 	return s.Update(id, func(job *AnalyticsBillJob) error {
 		job.State, job.Phase, job.Error = state, phase, message
+		job.ExcelWarning = excelWarning
 		job.Artifacts = append([]AnalyticsBillArtifact(nil), artifacts...)
 		return nil
 	})

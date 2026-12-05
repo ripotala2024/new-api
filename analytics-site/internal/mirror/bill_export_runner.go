@@ -10,6 +10,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,13 +18,16 @@ import (
 	"time"
 )
 
-const analyticsBillDetailLimit = 500000
+const analyticsBillDetailPartLimit = 500000
 
 type AnalyticsBillRunner struct {
 	store     *Store
 	jobs      *AnalyticsBillJobStore
 	retention time.Duration
 	maxBytes  int64
+	// Zero uses production defaults. Tests may lower the per-file/volume limits.
+	detailPartRows int64
+	excelVolumeRows int64
 	mu        sync.Mutex
 }
 
@@ -199,17 +203,15 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
 		if err := ctx.Err(); err != nil {return r.fail(job.ID,err)}
 		dayEnd := day.AddDate(0, 0, 1)
-		name := day.Format("2006-01-02") + ".csv"
-		path := filepath.Join(stagingDir, name)
-		rows, consume, refund, artifact, err := r.writeBillDay(ctx, job.ID, manifest, job.Scope, day, dayEnd, path, budget, breakdown, totals)
-		if errors.Is(err, errAnalyticsBillEmptyDay) {continue}
+		current, parts, err := r.writeBillDay(ctx, job.ID, manifest, job.Scope, day, dayEnd, stagingDir, budget, breakdown, totals)
 		if err != nil {return r.fail(job.ID,err)}
-		artifact.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, name))
-		artifact.ExpiresAt = time.Now().Add(r.retention).Unix()
-		artifacts = append(artifacts, artifact)
-		totals.Rows += rows
-		totals.ConsumeQuota += consume
-		totals.RefundQuota += refund
+		if len(parts)==0 {continue}
+		for _, artifact := range parts {
+			artifact.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, artifact.Name))
+			artifact.ExpiresAt = time.Now().Add(r.retention).Unix()
+			artifacts = append(artifacts, artifact)
+		}
+		totals = current
 		if err := r.jobs.SetProgress(job.ID, "generating", totals.Rows, totals.ConsumeQuota-totals.RefundQuota, day.Format("2006-01-02")); err != nil {
 			return r.fail(job.ID,err)
 		}
@@ -231,15 +233,9 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
   artifact.ExpiresAt=summary.ExpiresAt
   artifacts=append(artifacts,artifact)
  }
- if err:=r.jobs.SetProgress(job.ID,"excel",totals.Rows,totals.NetQuota,"");err!=nil{return r.fail(job.ID,err)}
- excel,err:=r.writeBillExcel(ctx,stagingDir,artifacts,budget)
- if err!=nil{return r.fail(job.ID,err)}
- excel.Path=filepath.ToSlash(filepath.Join("exports","bills",job.ID,excel.Name))
- excel.ExpiresAt=time.Now().Add(r.retention).Unix()
- // Keep the CSV archive compatible; Excel is a separate downloadable
- // artifact generated from those exact files, never another DB scan.
+ // CSV and the archive manifest are the primary, exact accounting output.
+ // Excel is derived from the same CSV files, and is not part of the ZIP index.
  csvArtifacts:=append([]AnalyticsBillArtifact(nil),artifacts...)
- artifacts=append(artifacts,excel)
 
 	manifestData := analyticsBillManifest{
 		Version: 1, JobID: job.ID, SnapshotID: manifest.ID,
@@ -266,6 +262,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		Bytes: int64(len(data)), SHA256: digestBytes(data), ExpiresAt: time.Now().Add(r.retention).Unix(),
 	}
 	artifacts = append(artifacts, manifestArtifact)
+	if err:=r.jobs.SetProgress(job.ID,"archive",totals.Rows,totals.NetQuota,"");err!=nil{return r.fail(job.ID,err)}
 	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, append(csvArtifacts,manifestArtifact), budget)
 	if err != nil {
 		return r.fail(job.ID, err)
@@ -273,6 +270,22 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	archiveArtifact.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, archiveArtifact.Name))
 	archiveArtifact.ExpiresAt = time.Now().Add(r.retention).Unix()
 	artifacts = append(artifacts, archiveArtifact)
+	// An Excel-only failure must not discard the already complete CSV/ZIP.
+	// Cancellation of the bill itself still cancels publication.
+	if err:=r.jobs.SetProgress(job.ID,"excel",totals.Rows,totals.NetQuota,"");err!=nil{return r.fail(job.ID,err)}
+	excelWarning:=""
+	excels,excelErr:=r.writeBillExcelVolumes(ctx,stagingDir,csvArtifacts,budget)
+	if excelErr!=nil {
+		if ctx.Err()!=nil{return r.fail(job.ID,ctx.Err())}
+		log.Printf("analytics bill %s Excel generation failed: %v",job.ID,excelErr)
+		excelWarning="BILL_EXCEL_GENERATION_FAILED"
+	}else{
+		for _,excel:=range excels{
+			excel.Path=filepath.ToSlash(filepath.Join("exports","bills",job.ID,excel.Name))
+			excel.ExpiresAt=archiveArtifact.ExpiresAt
+			artifacts=append(artifacts,excel)
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return r.fail(job.ID, err)
 	}
@@ -288,7 +301,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	if err := syncBillDir(filepath.Dir(finalDir)); err != nil {
 		return r.fail(job.ID, err)
 	}
-	if err := r.jobs.Finish(job.ID, analyticsBillStateSucceeded, "published", "", artifacts); err != nil {
+	if err := r.jobs.finishWithExcelWarning(job.ID, analyticsBillStateSucceeded, "published", "", artifacts,excelWarning); err != nil {
 		return err
 	}
 	return nil
@@ -318,7 +331,7 @@ func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir s
 		}
 		entry, err := archive.Create(file.Name)
 		if err == nil {
-			_, err = io.Copy(entry, source)
+			_, err = io.Copy(entry, billArchiveReader{ctx:ctx,root:stagingDir,reader:source})
 		}
 		closeErr := source.Close()
 		if err == nil {
@@ -342,9 +355,20 @@ func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir s
 	}, nil
 }
 
-var errAnalyticsBillEmptyDay = errors.New("empty bill day")
+// Check cancellation and free disk between bounded archive reads, not only
+// between files (a single detail part can be large).
+type billArchiveReader struct{
+ ctx context.Context
+ root string
+ reader io.Reader
+}
+func (r billArchiveReader) Read(p []byte)(int,error){
+ if e:=r.ctx.Err();e!=nil{return 0,e}
+ if e:=checkFree(r.root);e!=nil{return 0,e}
+ return r.reader.Read(p)
+}
 
-func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string, budget *analyticsBillBudget, breakdown billBreakdown, prior analyticsBillTotals) (int64, int64, int64, AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, dir string, budget *analyticsBillBudget, breakdown billBreakdown, prior analyticsBillTotals) (analyticsBillTotals, []AnalyticsBillArtifact, error) {
 	where := "created_at >= ? AND created_at < ? AND type IN (2, 6)"
 	args := []any{day.Unix(), end.Unix()}
 	if scope.UserID != 0 {
@@ -363,69 +387,32 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, jobID string, ma
 		where += " AND group_name = ?"
 		args = append(args, scope.Group)
 	}
-	writer, err := newAnalyticsBillBudgetWriter(path, r.maxBytes, budget)
-	if err != nil {
-		return 0, 0, 0, AnalyticsBillArtifact{}, err
-	}
-	keep := true
-	discard := func() {
-		if keep {
-			writer.discard()
-			_ = os.Remove(path)
-		}
-	}
-	defer discard()
-	csvWriter := csv.NewWriter(writer)
-	if _, err := writer.Write([]byte{0xef, 0xbb, 0xbf}); err != nil {
-		return 0, 0, 0, AnalyticsBillArtifact{}, err
-	}
-	header := append(append([]string(nil), exportHeader...), "原始 quota")
-	if err := csvWriter.Write(header); err != nil {
-		return 0, 0, 0, AnalyticsBillArtifact{}, err
-	}
-	var count, consume, refund int64
-	err = r.store.exportOrderedRows(ctx,manifest,exportScanSpec{start:day.Unix(),end:end.Unix(),predicate:where,args:args,bill:true},filepath.Dir(path),budget,func(record Record)error{
-		if quota := intValue(record["quota"]); quota < 0 {
-			return errors.New("negative log quota")
-		} else if intValue(record["type"]) == 2 {
-			consume += quota
-		} else {
-			refund += quota
-		}
-  if err:=breakdown.add(record);err!=nil{return err}
-		line := csvRow(record, scope.Currency)
-		line = append(line, strconv.FormatInt(intValue(record["quota"]), 10))
-		if err := csvWriter.Write(line); err != nil {
-			return err
-		}
-		count++
-		if count%1000 == 0 {
-			if err := r.jobs.SetProgress(jobID, "generating", prior.Rows+count, prior.ConsumeQuota-prior.RefundQuota+consume-refund, day.Format("2006-01-02")); err != nil && !errors.Is(err, ErrAnalyticsBillNotFound) {
-				return err
+	partRows:=r.detailPartRows
+	if partRows<=0||partRows>analyticsBillDetailPartLimit{partRows=analyticsBillDetailPartLimit}
+	current:=prior
+	parts,err:=writeBillDetailParts(ctx,dir,day.Format(time.DateOnly),partRows,r.maxBytes,budget,func(emit func([]string)error)error{
+		return r.store.exportOrderedRows(ctx,manifest,exportScanSpec{start:day.Unix(),end:end.Unix(),predicate:where,args:args,bill:true},dir,budget,func(record Record)error{
+			quota:=intValue(record["quota"])
+			var total *int64
+			switch intValue(record["type"]){
+			case 2:total=&current.ConsumeQuota
+			case 6:total=&current.RefundQuota
+			default:return errors.New("invalid bill log type")
 			}
-		}
-		if count > analyticsBillDetailLimit {
-			return errors.New("bill day exceeds row limit")
-		}
-		return nil
+			if e:=addBillPreviewInt(total,quota);e!=nil{return e}
+			if e:=addBillPreviewInt(&current.Rows,1);e!=nil{return e}
+			current.NetQuota=current.ConsumeQuota-current.RefundQuota
+			if e:=breakdown.add(record);e!=nil{return e}
+			line:=append(csvRow(record,scope.Currency),strconv.FormatInt(quota,10))
+			if e:=emit(line);e!=nil{return e}
+			if (current.Rows-prior.Rows)%1000==0{
+				if e:=r.jobs.SetProgress(jobID,"generating",current.Rows,current.NetQuota,day.Format(time.DateOnly));e!=nil{return e}
+			}
+			return nil
+		})
 	})
-	if err != nil {return 0,0,0,AnalyticsBillArtifact{},err}
-	csvWriter.Flush()
-	if err := csvWriter.Error(); err != nil {
-		return 0, 0, 0, AnalyticsBillArtifact{}, err
-	}
-	if count == 0 {
-		return 0, 0, 0, AnalyticsBillArtifact{}, errAnalyticsBillEmptyDay
-	}
-	bytes, sum, err := writer.finish()
-	keep = false
-	if err != nil {
-		return 0, 0, 0, AnalyticsBillArtifact{}, err
-	}
-	return count, consume, refund, AnalyticsBillArtifact{
-		ID: "detail-" + day.Format("2006-01-02"), Kind: "detail",
-		Name: filepath.Base(path), Rows: count, Bytes: bytes, SHA256: sum,
-	}, nil
+	if err!=nil{return prior,nil,err}
+	return current,parts,nil
 }
 
 func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {

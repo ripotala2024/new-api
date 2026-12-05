@@ -287,10 +287,11 @@ export default function BillExportPanel({api,post,embedded=false,active=true,ref
     </section>
     <dl className='grid gap-2 rounded-lg border border-line p-4 text-xs sm:grid-cols-2'><div className='min-w-0'><dt className='text-muted'>任务 ID</dt><dd className='mt-1 break-all font-mono'>{visibleJob.id}</dd></div><div className='min-w-0'><dt className='text-muted'>账单快照</dt><dd className='mt-1 break-all font-mono'>{visibleJob.scope?.snapshot_id||'—'}</dd></div></dl>
     {visibleJob.error&&<p role='alert' className='rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800'>{visibleJob.error}</p>}
+    {visibleJob.state==='succeeded'&&visibleJob.excel_warning&&<p role='status' className='rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800'>Excel 生成未完成，完整 CSV ZIP 已生成，可正常下载对账。未发布部分 Excel 文件。</p>}
     {billDownloadable(visibleJob)&&<section className='space-y-3' aria-label='账单下载'>
      <h4 className='text-sm font-semibold'>账单成品</h4>
      <div className='grid gap-3 sm:grid-cols-2'>{visibleJob.artifacts.filter(billMainFile).map((artifact:Obj)=><div key={artifact.id} className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-slate-50 px-4 py-3'>
-      <div><div className='text-sm font-semibold'>{artifact.kind==='excel'?'Excel 工作簿':'ZIP 完整归档'}</div><p className='mt-1 text-xs text-muted'>{formatBytes(artifact.bytes)}</p></div>
+      <div className='min-w-0'><div className='text-sm font-semibold'>{artifact.kind==='excel'?'Excel 工作簿':'ZIP 完整归档'}</div><p className='mt-1 break-all text-xs text-muted'>{artifact.name||artifact.id} · {formatBytes(artifact.bytes)}</p></div>
       {embedded?<button type='button' disabled={!!downloadingID} aria-label={'下载 '+(artifact.name||artifact.id)} onClick={()=>void downloadArtifact(visibleJob,artifact)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline disabled:opacity-50'>{downloadingID===artifact.id?'下载中…':artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</button>:<a href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline'>{artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</a>}
      </div>)}</div>
      {visibleJob.artifacts.some((artifact:Obj)=>!billMainFile(artifact))&&<details className='rounded-lg border border-line text-sm'><summary className='cursor-pointer px-4 py-3 font-medium text-muted'>过程数据（CSV、清单等）</summary><ul className='divide-y divide-line border-t border-line'>

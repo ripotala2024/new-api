@@ -1073,6 +1073,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Only after the exclusive data-root lock is acquired; this directory
  // contains query-generated disposable files, never manifest state.
  if e=cleanupRankScratch(root);e!=nil{return e}
+ if e=cleanupExportScratch(root);e!=nil{return e}
  if e = checkBootstrapFiles(root); e != nil { return e }
 	modePath := filepath.Join(root, "MODE")
 	if b, e := os.ReadFile(modePath); e == nil {

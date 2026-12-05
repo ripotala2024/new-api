@@ -3,7 +3,6 @@ package mirror
 import (
 	"context"
 	"errors"
-	"os"
 	"sync"
 )
 
@@ -48,14 +47,17 @@ func NewAnalyticsBillService(store *Store) (*AnalyticsBillService, error) {
 // requires a new preview and confirmation.
 func recoverAnalyticsBillJobs(jobs *AnalyticsBillJobStore) error {
 	for _, job := range jobs.List() {
-		if job.State != analyticsBillStatePending && job.State != analyticsBillStateRunning {
-			continue
+		if job.State == analyticsBillStatePending || job.State == analyticsBillStateRunning {
+			if err := jobs.Finish(job.ID, analyticsBillStateCanceled, analyticsBillStateCanceled, "bill export was interrupted by a service restart", nil); err != nil {
+				return err
+			}
+			job.State=analyticsBillStateCanceled
 		}
-		if err := jobs.Finish(job.ID, analyticsBillStateCanceled, analyticsBillStateCanceled, "bill export was interrupted by a service restart", nil); err != nil {
-			return err
+		// Clean only a known terminal job's private staging directory. Keep
+		// published files (including uncertain post-rename output) untouched.
+		if job.State==analyticsBillStateCanceled||job.State==analyticsBillStateFailed{
+			if err:=removeBillStaging(jobs.root,job.ID);err!=nil{return err}
 		}
-		// A resumed run used to clear this; a canceled bill must not leave it behind.
-		_ = os.RemoveAll(analyticsBillStagingDir(jobs.root, job.ID))
 	}
 	return nil
 }
