@@ -13,7 +13,18 @@ const reasons:Obj={
  ERROR_CLEANUP_COMMIT_UNCERTAIN:'最后一批事务提交结果未知，请重新预检，不要直接重试',
  ERROR_CLEANUP_AUDIT_FAILED:'审计记录写入失败，已停止，请检查配置卷',
  ERROR_CLEANUP_PLAN_LIMIT:'本次匹配超过 500 万条，请缩短时间范围',
- ERROR_CLEANUP_SCHEMA_OR_PRIVILEGE:'PG 权限不足、缺少必要索引或存在不支持的表结构；未执行删除',
+ ERROR_CLEANUP_SCHEMA_OR_PRIVILEGE:'旧版 PG 安全检查失败；请重新统计',
+ ERROR_CLEANUP_READ_SCHEMA:'PG 只读核验不可用：现有 logs 表、读取权限或数据源状态不符合要求。无需新增表',
+ ERROR_CLEANUP_POINT_INDEX_MISSING:'现有 logs 表没有可安全按 ID 或时间+ID 定位的索引，已停止 PG 操作；本地聚类不受影响',
+ ERROR_CLEANUP_UNIQUE_KEY_REQUIRED:'现有 PG 日志键无法保证唯一，已拒绝删除；本地聚类不受影响',
+ ERROR_CLEANUP_WRITE_UNSAFE:'PG 删除权限、主库状态或 DELETE 触发器/外键等安全检查未通过；未执行本批删除',
+ ERROR_CLUSTER_NOT_COVERED:'时间范围超出本地快照覆盖，请选择已同步范围',
+ ERROR_CLUSTER_BACKFILL_FAILED:'历史指纹补采失败，已保存成功补采的批次，可重试；未删除任何日志',
+ ERROR_CATALOG_DISK_LIMIT:'本地错误索引磁盘预算不足，请缩短范围或清理空间',
+ ERROR_CATALOG_ROW_LIMIT:'单次本地统计超过 1000 万条错误日志，请缩短范围',
+ ERROR_CATALOG_OPEN_FAILED:'分析站本地 DuckDB 错误索引打开失败',
+ ERROR_CATALOG_UNSAFE_FILE:'本地错误索引文件权限或类型不安全',
+ ERROR_LOCAL_CLUSTER_FAILED:'本地 DuckDB 分片统计或索引操作失败，请缩短时间范围后重试',
  ERROR_CLEANUP_SOURCE_CHANGED:'数据源身份发生变化，已拒绝操作',
  ERROR_CLEANUP_REPREVIEW:'预检已过期或清单发生变化，请取消后重新预检',
  ERROR_CLEANUP_BATCH_FAILED:'当前批次失败，已停止，请检查 PG 负载后重新预检',
@@ -23,9 +34,9 @@ const reasons:Obj={
  ERROR_CLEANUP_CANCELED:'管理员取消；已提交的批次不会回滚',
  ERROR_CLEANUP_CANCEL_REQUESTED:'正在取消',
  ERROR_CLUSTER_TOO_MANY_GROUPS:'错误指纹超过 3000 种，请缩短统计范围',
- ERROR_CLUSTER_QUERY_FAILED:'PG 分批扫描失败，请检查源库负载或缩短时间范围',
+ ERROR_CLUSTER_QUERY_FAILED:'统计任务初始化失败，请稍后重试',
  ERROR_CLUSTER_TIMEOUT:'扫描达到任务时限，请缩短时间范围后重试',
- ERROR_CLUSTER_RESCAN_REQUIRED:'统计结果已过期，请重新统计 PG 错误',
+ ERROR_CLUSTER_RESCAN_REQUIRED:'本地统计结果已过期，请重新统计',
  ERROR_CLUSTER_JOB_CHANGED:'统计任务已变化，请刷新',
  ERROR_CLUSTER_CANCEL_REQUESTED:'正在取消统计',
  ERROR_CLEANUP_BUSY:'已有任务或待确认清单，请先处理',
@@ -47,6 +58,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
  const [busy,setBusy]=useState(false)
  const [start,setStart]=useState('')
  const [end,setEnd]=useState('')
+ const [backfill,setBackfill]=useState(false)
  const [clusterBatch,setClusterBatch]=useState(1000)
  const [clusterDelay,setClusterDelay]=useState(1000)
  const lastCluster=useRef('')
@@ -62,15 +74,15 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
   try{
    const data=await api(root)
    setView(data)
-   if(!initialized.current&&data.now>0){
+   if(!initialized.current&&data.data_as_of>0&&data.coverage_start>0){
     initialized.current=true
-    const to=Math.floor(data.now/60)*60
-    const from=to-86400
+    const to=Math.floor(data.data_as_of/60)*60
+    const from=Math.max(to-86400,Math.ceil(data.coverage_start/60)*60)
     const job=data.cluster
     setStart(asInput(job?.start||from));setEnd(asInput(job?.end||to))
    }
    const job=data.cluster
-   if(job?.id&&lastCluster.current!==job.id){lastCluster.current=job.id;setClusterBatch(job.batch_size||1000);setClusterDelay(job.interval_ms||1000)}
+   if(job?.id&&lastCluster.current!==job.id){lastCluster.current=job.id;setBackfill(!!job.backfill);setClusterBatch(job.batch_size||1000);setClusterDelay(job.interval_ms||1000)}
    const rec=data.records?.[0]
    if(rec&&lastTask.current!==rec.id){lastTask.current=rec.id;setConfirm('');setBatch(rec.batch_size||1000);setDelay(rec.interval_ms||1000)}
   }catch(e){setError(message(e))}
@@ -92,10 +104,10 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
  const clusterAction=(action:string)=>void act('/clusters/control',{id:cluster.id,action,batch_size:clusterBatch,interval_ms:clusterDelay})
  const validPace=Number.isInteger(batch)&&batch>=100&&batch<=1000&&Number.isInteger(delay)&&delay>=1000&&delay<=60000
  const action=(a:string)=>void act('/control',{id:rec.id,action:a,batch_size:batch,interval_ms:delay})
- const windowValid=!!start&&!!end&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400&&fromInput(end)<=Math.floor(Date.now()/1000)
+ const windowValid=!!start&&!!end&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400&&!!view?.snapshot_id&&fromInput(start)>=(view?.coverage_start||0)&&fromInput(end)<=(view?.data_as_of||0)
  return <div className="space-y-4">
   <div className="rounded-lg border border-line bg-white p-4 text-sm leading-6 text-muted">
-   直接对 New API PG 现存错误日志分批统计，不依赖日志正文归档或 DuckDB 快照。统计、预检、清理共用单连接与负载保护，不并行执行。仅清理人工确认的 type=5 错误记录，不删除消费日志及 DuckDB / Parquet 历史。
+   错误指纹随现有日志同步提取，聚类与索引保存在分析站本地 DuckDB，不要求开启正文归档。常规统计不连接 PG；仅手动补采旧指纹、清理预检和人工确认的删除才限速访问现有 PG 日志。不会新增 PG 表、字段或索引，也不会删除 DuckDB / Parquet 历史。
   </div>
   {error&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}<button className="ml-3 underline" onClick={()=>setError('')}>关闭</button></div>}
   {!view&&<Panel title="错误日志治理"><p className="p-5 text-sm text-muted">读取状态…</p></Panel>}
@@ -103,49 +115,53 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
   {view?.available&&<>
    {!view.write_enabled&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">当前允许只读统计与预检。实际删除须部署时设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启，且数据源账号需具备 logs 的 DELETE 权限及 PG 健康统计可见性。</div>}
    {view.audit_failed&&<div role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-800">审计写入失败，已禁止继续操作。</div>}
-   <Panel title="PG 现存错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
+   <Panel title="本地 DuckDB 错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
     <div className="space-y-4 p-4">
      <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-xs text-muted">开始时间（北京时间）<input type="datetime-local" className={fieldClass} value={start} onChange={e=>setStart(e.target.value)}/></label>
       <label className="grid gap-1 text-xs text-muted">结束时间（不含）<input type="datetime-local" className={fieldClass} value={end} onChange={e=>setEnd(e.target.value)}/></label>
-      <Btn primary disabled={busy||!!locked||!windowValid||clusterActive||!validClusterPace} onClick={()=>void act('/clusters',{start:fromInput(start),end:fromInput(end),batch_size:clusterBatch,interval_ms:clusterDelay})}>统计 PG 错误</Btn>
+      <Btn primary disabled={busy||!!locked||!windowValid||clusterActive||!validClusterPace} onClick={()=>void act('/clusters',{start:fromInput(start),end:fromInput(end),batch_size:clusterBatch,interval_ms:clusterDelay,backfill})}>{backfill?'补采并统计':'本地统计错误'}</Btn>
      </div>
-     <div className="flex flex-wrap items-end gap-3">
-      <label className="grid gap-1 text-xs text-muted">统计每批最多扫描行数（100–1000）<input className={fieldClass} type="number" min={100} max={1000} step={100} value={clusterBatch} onChange={e=>setClusterBatch(Number(e.target.value))}/></label>
-      <label className="grid gap-1 text-xs text-muted">统计批次间隔（ms，1000–60000）<input className={fieldClass} type="number" min={1000} max={60000} step={1000} value={clusterDelay} onChange={e=>setClusterDelay(Number(e.target.value))}/></label>
-      {clusterActive&&<Btn disabled={busy||!validClusterPace} onClick={()=>clusterAction('pace')}>应用统计限速</Btn>}
-     </div>
+     <p className="text-xs text-muted">本地覆盖：{shanghai(view.coverage_start)} — {shanghai(view.data_as_of)}（结束时间不含）</p>
+     {!view.snapshot_id&&<p className="text-sm text-amber-800">请等待分析站首次同步。</p>}
+     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={backfill} disabled={clusterActive||!!locked} onChange={e=>setBackfill(e.target.checked)}/>补采历史缺失指纹（按本地候选 ID 低速只读 PG，成功后本地缓存，下次无需补采）</label>
+     {(backfill||clusterActive&&cluster.backfill)&&<div className="flex flex-wrap items-end gap-3">
+      <label className="grid gap-1 text-xs text-muted">补采每批最多核验行数（100–1000）<input className={fieldClass} type="number" min={100} max={1000} step={100} value={clusterBatch} onChange={e=>setClusterBatch(Number(e.target.value))}/></label>
+      <label className="grid gap-1 text-xs text-muted">补采批次间隔（ms，1000–60000）<input className={fieldClass} type="number" min={1000} max={60000} step={1000} value={clusterDelay} onChange={e=>setClusterDelay(Number(e.target.value))}/></label>
+      {clusterActive&&<Btn disabled={busy||!validClusterPace} onClick={()=>clusterAction('pace')}>应用补采限速</Btn>}
+     </div>}
      {clusterActive&&<div className="space-y-3 rounded-lg border border-line p-3">
       <strong>{states[cluster.state]||cluster.state}</strong>
-      <Progress value={Math.max(0,cluster.scan_stamp-cluster.start)} total={cluster.end-cluster.start} label="PG 扫描时间范围进度（估算）"/>
-      <div className="flex flex-wrap gap-4 text-sm"><span>已扫描 {pretty(cluster.scanned)} 行</span><span>已发现错误 {pretty(cluster.total)} 条</span><span>指纹 {pretty(cluster.groups)} 种</span><span>已完成 {pretty(cluster.batches)} 批</span><span>扫描速度 {pretty(cluster.rate)} 行/秒</span><span>最近批次 {pretty(cluster.last_ms)} ms</span></div>
+      <Progress value={cluster.slices_done||0} total={cluster.slices_total||1} label="本地 DuckDB 分片进度"/>
+      <div className="flex flex-wrap gap-4 text-sm"><span>已统计 {pretty(cluster.total)} 条</span><span>指纹 {pretty(cluster.groups)} 种</span><span>分片 {pretty(cluster.slices_done)} / {pretty(cluster.slices_total)}</span>{cluster.backfill&&<><span>已补采核验 {pretty(cluster.backfilled)} 条</span><span>补采速度 {pretty(cluster.rate)} 行/秒</span><span>最近批次 {pretty(cluster.last_ms)} ms</span></>}</div>
       {cluster.reason&&<p role="status" className="text-sm text-amber-800">{reasons[cluster.reason]||cluster.reason}</p>}
       <div className="flex flex-wrap gap-2">{cluster.state!=='paused'&&<Btn disabled={busy||cluster.reason==='ERROR_CLUSTER_CANCEL_REQUESTED'} onClick={()=>clusterAction('pause')}>暂停统计（本批结束后）</Btn>}{cluster.state==='paused'&&<Btn disabled={busy} onClick={()=>clusterAction('resume')}>继续统计</Btn>}<Btn disabled={busy||cluster.reason==='ERROR_CLUSTER_CANCEL_REQUESTED'} onClick={()=>clusterAction('cancel')}>取消统计</Btn></div>
-      <p className="text-xs text-muted">进度按时间游标估算，并非已处理条数百分比；密集时间段可能暂时不增长。只读扫描不会执行 DELETE，负载过高时自动暂停。</p>
+      <p className="text-xs text-muted">本地统计按完成的分片计进度，使用现有 DuckDB 资源预算。仅勾选补采时才访问 PG，补采批次低速执行，负载异常时暂停。</p>
      </div>}
      {cluster?.state==='canceled'&&<p className="text-sm text-muted">统计已取消，没有执行删除。</p>}
-     {cluster?.state==='stale'&&<p className="text-sm text-amber-800">已启动过清理，下面统计为清理前结果。请重新统计以获取当前 PG 存量。</p>}
      {cluster?.state==='failed'&&<p role="alert" className="text-sm text-rose-700">{reasons[cluster.error]||cluster.error}</p>}
-     {['ready','stale'].includes(cluster?.state)&&<>
-      <div className="flex flex-wrap gap-5 text-sm"><span>扫描时发现错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>空正文 / 超长未分类 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
-      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（PG 扫描完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。分批读取期间 PG 可继续写入或删除，统计不是同一时刻的事务快照，最终删除数量以重新预检为准。</p>
-      <div className="overflow-x-auto"><table><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>PG 扫描次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
+     {cluster?.state==='ready'&&<>
+      <div className="flex flex-wrap gap-5 text-sm"><span>本地归档错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>未分类 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
+      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（本地快照统计完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。历史次数不会因 PG 清理而改变，PG 实际剩余可清理数量以每次预检为准。</p>
+      {cluster.legacy_missing>0&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">还有 {pretty(cluster.legacy_missing)} 条历史错误尚未提取指纹。可勾选上面的「补采历史缺失指纹」重新统计，仅读取这些候选 ID。</div>}
+      <div className="overflow-x-auto"><table><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>本地历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
       {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={()=>void act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end})}>PG 清理预检</Btn>{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
-      </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段没有可展示的错误正文。</p>}</div>
+      </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段暂无可展示的错误指纹。</p>}</div>
      </>}
     </div>
    </Panel>
    <Panel title="PG 清理任务">
     <div className="space-y-4 p-4">
-     {!rec&&<p className="text-sm text-muted">请先从 PG 错误聚类选择需要清理的类型，独立预检生成确认清单。预检不会删除任何日志。</p>}
+     {!rec&&<p className="text-sm text-muted">请先从本地错误聚类选择需要清理的类型，按本地候选 ID 到 PG 核验，预检不会删除任何日志。</p>}
      {rec&&<>
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{states[rec.state]||rec.state}</strong><span className="text-xs text-muted">任务 ID：{rec.id}</span></div>
       <p className="break-all rounded-lg bg-slate-50 p-3 text-sm">{rec.fingerprint}</p>
       <p className="text-xs text-muted">目标 PG：{rec.database||'待检查'} · {shanghai(rec.start)} — {shanghai(rec.end)}（结束时间不含）</p>
-      {rec.phase==='scan'&&<><Progress value={Math.max(0,rec.scan_stamp-rec.start)} total={rec.end-rec.start} label="PG 预检时间范围扫描进度"/><p className="text-sm">已扫描 {pretty(rec.scanned)} 条；已匹配 {pretty(rec.count)} 条。预检完成前数量尚未确定。</p></>}
+      {rec.phase==='local'&&<p role="status" className="text-sm text-muted">正在从本地 DuckDB 提取、去重候选 ID，尚未访问 PG。</p>}
+      {rec.phase==='scan'&&<><Progress value={rec.scanned||0} total={rec.candidate_count||1} label="PG 候选记录核验进度"/><p className="text-sm">本地候选 {pretty(rec.candidate_count)} 条；已核验 {pretty(rec.scanned)} 条；当前匹配 {pretty(rec.count)} 条。</p></>}
       {ready&&<div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
        <strong>PG 预检完成：{pretty(rec.count)} 条</strong>
-       <p className="text-sm">清单只包含本次预检匹配的记录 ID。删除时再次复核；新写入日志不会自动加入任务。清单有效期为 30 分钟。</p>
+       <p className="text-sm">本地候选 {pretty(rec.candidate_count)} 条。清单只包含 PG 当前仍存在且匹配的记录 ID。删除时再次复核；新写入日志不会自动加入任务。清单有效期为 30 分钟。</p>
        {rec.count>0&&<label className="grid gap-1 text-sm">确认删除不可撤销，请输入 DELETE ERROR LOGS<input className={fieldClass} value={confirm} onChange={e=>setConfirm(e.target.value)} autoComplete="off"/></label>}
       </div>}
       {(rec.started_at>0||rec.phase==='delete'||rec.phase==='done')&&<>
@@ -166,7 +182,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
        </div>
        <div className="flex flex-wrap gap-2">
         {ready&&<Btn danger disabled={busy||!view.write_enabled||!validPace||rec.count<=0||confirm!=='DELETE ERROR LOGS'||view.audit_failed} onClick={()=>void act('/start',{id:rec.id,count:rec.count,confirm,batch_size:batch,interval_ms:delay})}>确认开始删除</Btn>}
-        {processing&&rec.phase==='delete'&&rec.state!=='paused'&&<Btn disabled={busy} onClick={()=>action('pause')}>暂停（本批结束后）</Btn>}
+        {processing&&['delete','scan'].includes(rec.phase)&&rec.state!=='paused'&&<Btn disabled={busy} onClick={()=>action('pause')}>暂停（本批结束后）</Btn>}
         {rec.state==='paused'&&<Btn primary disabled={busy} onClick={()=>action('resume')}>继续（先检查 PG）</Btn>}
         <Btn disabled={busy} onClick={()=>action('cancel')}>{ready?'放弃预检':'取消任务'}</Btn>
        </div>
