@@ -57,3 +57,30 @@ func TestErrorAttributionAlertCooldownAndRecovery(t *testing.T){
  require.False(t,restored.broken)
  require.False(t,validErrorAlertTarget("status","503 OR 1=1"))
 }
+
+func TestErrorDrilldownSameSnapshotAndExactBuckets(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),60*time.Second);defer cancel()
+ end:=time.Now().Unix()/60*60-60;start:=end-1200
+ store,e:=NewStore(t.TempDir(),400,start);require.NoError(t,e)
+ const fp="status_code=503, No available providers"
+ rows:=[]Row{
+  {ID:1,CreatedAt:end-120,Type:5,Content:fp,UserID:1,Username:"alice",TokenID:10,TokenName:"old name",ChannelID:20,ChannelName:"upstream"},
+  {ID:2,CreatedAt:end-119,Type:5,Content:fp,UserID:1,Username:"alice",TokenID:10,TokenName:"new name",ChannelID:20,ChannelName:"upstream"},
+  {ID:3,CreatedAt:end-118,Type:5,Content:"status_code=429, limit",UserID:2,Username:"bob",TokenID:11,ChannelID:21},
+  {ID:4,CreatedAt:end-117,Type:2,Content:fp,UserID:2,Username:"bob"},
+  {ID:5,CreatedAt:end-116,Type:5,Content:fp},
+  {ID:6,CreatedAt:end-600,Type:5,Content:fp,UserID:2,Username:"bob",TokenID:11,ChannelID:21},
+ }
+ for i:=range rows{require.NoError(t,rows[i].Normalize("common","local",false))}
+ m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,end,nil);require.NoError(t,e)
+ v,e:=store.errorAttributionOverview(ctx,m,start,end,nil);require.NoError(t,e);v.ID=strings.Repeat("1",32)
+ request:=errorDrillRequest{OverviewID:v.ID,SnapshotID:m.ID,Code:"503",Start:end-120,End:end-60}
+ count,ok:=validateErrorDrill(v,request);require.True(t,ok);require.EqualValues(t,3,count)
+ result,e:=store.errorAttributionDrill(ctx,m,request);require.NoError(t,e);require.EqualValues(t,count,result.Total)
+ for _,d:=range []errorDrillDimension{result.Users,result.Tokens,result.Channels}{require.Equal(t,2,d.Groups);require.EqualValues(t,2,d.Items[0].Count);require.Equal(t,"0",d.Items[1].ID);require.EqualValues(t,1,d.Items[1].Count);require.Zero(t,d.Other)}
+ request.Code="";request.Start=start;request.End=end
+ count,ok=validateErrorDrill(v,request);require.True(t,ok);require.EqualValues(t,5,count)
+ result,e=store.errorAttributionDrill(ctx,m,request);require.NoError(t,e);require.EqualValues(t,count,result.Total)
+ request.End=end-1;_,ok=validateErrorDrill(v,request);require.False(t,ok)
+ request.End=end;request.Code="503 OR 1=1";_,ok=validateErrorDrill(v,request);require.False(t,ok)
+}
