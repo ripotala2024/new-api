@@ -3,6 +3,7 @@ package mirror
 import (
  "context"
  "crypto/rand"
+ "crypto/sha256"
  "encoding/binary"
  "encoding/hex"
  "encoding/json"
@@ -28,6 +29,8 @@ type errorCleanupRecord struct {
  Source string `json:"source_identity"`
  Database string `json:"database,omitempty"`
  Relation uint32 `json:"relation,omitempty"`
+ PlanSHA256 string `json:"plan_sha256,omitempty"`
+ Operator string `json:"operator"`
  State string `json:"state"`
  Phase string `json:"phase"`
  Reason string `json:"reason,omitempty"`
@@ -134,7 +137,7 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
  var nonce [16]byte
  if _,e=rand.Read(nonce[:]);e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
- rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"scan",BatchSize:1000,IntervalMS:1000}
+ rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,Operator:"standalone_admin",Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"scan",BatchSize:1000,IntervalMS:1000}
  g.records=append([]errorCleanupRecord{rec},g.records...)
  if len(g.records)>30{g.records=g.records[:30]}
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
@@ -261,8 +264,8 @@ func (s *Server) finishErrorCleanup(ctx context.Context,err error,preview bool){
  g.mu.Lock()
  rec:=&g.records[0]
  switch{
- case err==nil&&preview:rec.State="ready";rec.Phase="confirm";rec.Ready=time.Now().Unix();rec.Reason=""
- case err==nil:if rec.Skipped>0{rec.State="partial"}else{rec.State="success"};rec.Phase="done";rec.Finished=time.Now().Unix();rec.Reason=""
+ case err==nil&&preview&&ctx.Err()==nil:rec.State="ready";rec.Phase="confirm";rec.Ready=time.Now().Unix();rec.Reason=""
+ case err==nil&&!preview:if rec.Skipped>0{rec.State="partial"}else{rec.State="success"};rec.Phase="done";rec.Finished=time.Now().Unix();rec.Reason=""
  case rec.InFlight:rec.State="interrupted";rec.Reason="ERROR_CLEANUP_COMMIT_UNCERTAIN";rec.Finished=time.Now().Unix()
  case ctx.Err()!=nil:rec.State="canceled";rec.Reason="ERROR_CLEANUP_CANCELED";rec.Finished=time.Now().Unix()
  default:rec.State="failed";rec.Reason=err.Error();rec.Finished=time.Now().Unix()
@@ -289,6 +292,7 @@ func (s *Server) executeErrorPreview(ctx context.Context,rec errorCleanupRecord)
  f,e:=os.OpenFile(errorPlanPath(g.dir,rec.ID),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")};defer f.Close()
  cursorStamp,cursorID:=rec.Start,int64(0)
  var matched,scanned int64
+ digest:=sha256.New()
  for {
   if e=g.awaitErrorHealth(ctx,conn,"scan");e!=nil{return e}
   pace:=g.current();started:=time.Now()
@@ -309,7 +313,7 @@ func (s *Server) executeErrorPreview(ctx context.Context,rec errorCleanupRecord)
   }
   rows.Close();if e==nil{e=rows.Err()};cancel()
   if e!=nil{if e.Error()=="ERROR_CLEANUP_PLAN_LIMIT"{return e};return errors.New("ERROR_CLEANUP_SCAN_FAILED")}
-  if len(buf)>0{if _,e=f.Write(buf);e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")}}
+  if len(buf)>0{if _,e=f.Write(buf);e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")};_,_=digest.Write(buf)}
   scanned+=int64(n)
   if e=g.update(func(r *errorCleanupRecord){r.Count=matched;r.Scanned=scanned;r.ScanStamp=cursorStamp;r.LastMS=time.Since(started).Milliseconds()});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
   if n<pace.BatchSize{break}
@@ -319,15 +323,18 @@ func (s *Server) executeErrorPreview(ctx context.Context,rec errorCleanupRecord)
  }
  if e=f.Sync();e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")}
  if e=f.Close();e!=nil{return errors.New("ERROR_CLEANUP_PLAN_WRITE_FAILED")}
- return g.update(func(r *errorCleanupRecord){r.ScanStamp=r.End})
+ return g.update(func(r *errorCleanupRecord){r.ScanStamp=r.End;r.PlanSHA256=hex.EncodeToString(digest.Sum(nil))})
 }
 func (s *Server) runErrorDelete(ctx context.Context,rec errorCleanupRecord){
  err:=s.executeErrorDelete(ctx,rec);s.finishErrorCleanup(ctx,err,false)
 }
 func (s *Server) executeErrorDelete(ctx context.Context,rec errorCleanupRecord)error{
  g:=s.errLogs
- f,e:=os.Open(errorPlanPath(g.dir,rec.ID));if e!=nil{return errors.New("ERROR_CLEANUP_REPREVIEW")};defer f.Close()
- st,e:=f.Stat();if e!=nil||!st.Mode().IsRegular()||st.Mode().Perm()&0077!=0||st.Size()!=rec.Count*16{return errors.New("ERROR_CLEANUP_REPREVIEW")}
+ path:=errorPlanPath(g.dir,rec.ID)
+ st,e:=os.Lstat(path);if e!=nil||!st.Mode().IsRegular()||st.Mode().Perm()&0077!=0||st.Size()!=rec.Count*16{return errors.New("ERROR_CLEANUP_REPREVIEW")}
+ f,e:=os.Open(path);if e!=nil{return errors.New("ERROR_CLEANUP_REPREVIEW")};defer f.Close()
+ digest:=sha256.New();if _,e=io.Copy(digest,f);e!=nil||hex.EncodeToString(digest.Sum(nil))!=rec.PlanSHA256{return errors.New("ERROR_CLEANUP_REPREVIEW")}
+ if _,e=f.Seek(0,io.SeekStart);e!=nil{return errors.New("ERROR_CLEANUP_REPREVIEW")}
  conn,db,rel,e:=errorCleanupConnect(ctx,s.opt.Source,true);if e!=nil{return e};defer conn.Close(context.Background())
  if db!=rec.Database||rel!=rec.Relation{return errors.New("ERROR_CLEANUP_SOURCE_CHANGED")}
  for {
@@ -372,7 +379,13 @@ func deleteErrorBatch(ctx context.Context,conn *pgx.Conn,rec errorCleanupRecord,
  for _,sql:=range []string{"SET LOCAL statement_timeout='5s'","SET LOCAL lock_timeout='500ms'","SET LOCAL idle_in_transaction_session_timeout='5s'"}{
   if _,e=tx.Exec(ctx,sql);e!=nil{return 0,false,errors.New("ERROR_CLEANUP_TX_FAILED")}
  }
- // Verify relation identity under the table lock acquired by SELECT.
+ // RowExclusive is compatible with ordinary reads/writes. Hold it for
+ // this small transaction before rechecking schema safety, so concurrent
+ // DDL cannot introduce destructive triggers or FK cascades mid-batch.
+ if _,e=tx.Exec(ctx,"LOCK TABLE public.logs IN ROW EXCLUSIVE MODE");e!=nil{return 0,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
+ var safe bool
+ e=tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=to_regclass('public.logs') AND c.oid=$1 AND c.relkind='r' AND NOT c.relrowsecurity AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=c.oid AND tgenabled<>'D') AND NOT EXISTS(SELECT 1 FROM pg_rewrite WHERE ev_class=c.oid) AND NOT EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid=c.oid AND contype='f'))`,rec.Relation).Scan(&safe)
+ if e!=nil||!safe{return 0,false,errors.New("ERROR_CLEANUP_SOURCE_CHANGED")}
  rows,e:=tx.Query(ctx,`SELECT id,created_at,CASE WHEN octet_length(content)<=16000 THEN content ELSE NULL END,tableoid FROM public.logs WHERE id=ANY($1::bigint[]) AND type=5 FOR UPDATE SKIP LOCKED`,ids)
  if e!=nil{return 0,false,errors.New("ERROR_CLEANUP_BATCH_FAILED")}
  eligible:=make([]int64,0,len(ids))
