@@ -90,6 +90,15 @@ class InstalledTest(unittest.TestCase):
         p=self.call("query.py","--list")
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(len(json.loads(p.stdout)["browser"]),11)
+        request = self.base / "request.json"
+        result = self.base / "result.json"
+        request.write_text(json.dumps(dict(version="1", target_id="fixture",
+            account_ref="fixture-account", site_type="rpa", expected_currency="CNY", fields=["balance"])))
+        result.write_bytes((ROOT / "tests/fixtures/success-zero.json").read_bytes())
+        p = self.call("route_result.py", str(request), str(result))
+        self.assertEqual(p.returncode, 0, p.stderr+p.stdout)
+        self.assertEqual(json.loads(p.stdout)["action"], "review")
+        self.assertIs(json.loads(p.stdout)["write_authorized"], False)
         with (self.install/"scripts/browser/deepseek.js").open("a") as f:
             f.write("// tampered")
         self.assertNotEqual(self.call("doctor.py","--require-package").returncode,0)

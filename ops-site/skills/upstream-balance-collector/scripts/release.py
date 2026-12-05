@@ -17,7 +17,7 @@ def release(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     env.pop("BALANCE_SKILL_TOKEN", None)
-    for name in ("check_contract.py", "test_script_runner.py", "test_installed_skill.py"):
+    for name in ("check_contract.py", "test_script_runner.py", "test_agent_contract.py", "test_installed_skill.py"):
         subprocess.run([sys.executable, "-B", str(ROOT/"tests"/name)],
                        env=env, check=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

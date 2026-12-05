@@ -11,3 +11,7 @@
 
 ## 固定脚本执行
 scripts/browser_query.py 由可信调度器调用 Octop CLI `eval-js --profile ... --json`，读取 `scripts/browser/manifest.json` 中批准的固定 JS。要求已预先打开准确余额页；刷新前后验证 origin/path/fragment 且拒绝非空查询参数；运行前还会核对固定脚本中的跨域后端 origin（如 Cloubic、Krill、BigModel）。运营须显式加入允许列表并落实出口控制；同一 profile 必须串行调度。只返回数值与受限错误码，不返回 raw 数据。这里的固定 eval 属于受信任执行器，不向模型开放任意 eval。候选观察值不自动确认；显式 0 可保留为候选收据，但不能充当确认余额。提供私有 evidence-dir 时保留脱敏候选数值及脚本 SHA256；Octop 实例的 JSON 返回形状与 Promise 执行需实测。
+
+## 可替换执行后端（0.3.0）
+
+`BrowserBackend` 是可信 Python 宿主的内部接口：`evaluate(profile, expression, deadline)` 返回已解析的对象，`reload(profile, deadline)` 完成刷新。`deadline` 使用 monotonic 时钟且同一任务共享；实现必须等待 Promise、绑定指定独立 profile/页面、落实出口限制、执行预算及串行化，失败只抛受限 `CollectError`。默认 `OctopBackend` 保留既有 CLI。其他宿主只能由管理员在可信代码中显式注入，不能通过任务 JSON 选择命令、CDP URL 或插件。统一 guard、固定 JS、数值筛选、候选证据语义均保留。接口并不意味着其他浏览器已适配或通过实机验证。

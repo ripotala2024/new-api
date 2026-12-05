@@ -9,12 +9,12 @@ import zipfile
 from export_adapters import export
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 
 def package(output, source):
     export(source, ROOT/"scripts/browser", check=True)
     allowed = {"SKILL.md","README.md","scripts/query.py","scripts/protocols.py",
-               "scripts/browser_query.py","scripts/validate_result.py","scripts/doctor.py",
+               "scripts/browser_query.py","scripts/validate_result.py","scripts/route_result.py","scripts/doctor.py",
                "scripts/browser/manifest.json"}
     for sub, suffix in (("references",".md"),("schemas",".json"),("scripts/browser",".js")):
         allowed.update(p.relative_to(ROOT).as_posix() for p in (ROOT/sub).glob("*"+suffix) if p.is_file())

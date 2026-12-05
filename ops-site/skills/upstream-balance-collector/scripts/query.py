@@ -62,7 +62,7 @@ def receipt(directory, evidence):
             os.unlink(name)
     return "sha256:"+ref
 
-def run(c, token="", evidence_dir=None):
+def run(c, token="", evidence_dir=None, *, browser_backend=None):
     result = dict(version="1",status="candidate",target_id=c["target_id"],account_ref=c["account_ref"],
                   site_type=c["site_type"],account_verified=False,source="none",balance=None,
                   currency=None,balance_kind="unknown",today=None,week=None,month=None,total=None,
@@ -73,7 +73,7 @@ def run(c, token="", evidence_dir=None):
         if c["site_type"] == "rpa":
             if token:
                 raise CollectError("forbidden")
-            value, observations = browser_query(c, timeout)
+            value, observations = browser_query(c, timeout, backend=browser_backend)
             # Retain the observed zero as a receipt, not a confirmed balance.
             result.update(source="legacy_rpa",balance=value if value != 0 else None)
             result["evidence"].append(dict(kind="receipt",artifact_ref=None,field="balance",amount=value,

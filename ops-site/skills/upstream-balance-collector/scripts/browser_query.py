@@ -1,10 +1,11 @@
-"""Run only checked-in RPA JavaScript through the existing Octop Browser CLI."""
+"""Run checked-in RPA scripts through an operator-owned browser backend."""
 import json
 import os
 import pathlib
 import re
 import subprocess
 import time
+from typing import Protocol
 from urllib.parse import urlsplit
 from protocols import CollectError, number, origin
 
@@ -41,7 +42,28 @@ def cli(profile, args, deadline):
     except (ValueError, AttributeError, TypeError):
         raise CollectError("adapter_failed") from None
 
-def extract(config, timeout):
+class BrowserBackend(Protocol):
+    """Trusted host interface, never a model-selected executable or endpoint.
+
+    Implementations must enforce profile/account isolation and egress policy,
+    await the expression on the bound page and respect the monotonic deadline.
+    Return the parsed result object; raise CollectError for bounded failures.
+    No raw page, credentials or session storage may cross this interface.
+    """
+    def evaluate(self, profile: str, expression: str, deadline: float) -> object: ...
+    def reload(self, profile: str, deadline: float) -> None: ...
+
+
+class OctopBackend:
+    def evaluate(self, profile, expression, deadline):
+        return cli(profile, ["eval-js", expression], deadline)
+
+    def reload(self, profile, deadline):
+        cli(profile, ["reload"], deadline)
+
+
+def extract(config, timeout, *, backend: BrowserBackend | None = None):
+    backend = OctopBackend() if backend is None else backend
     adapter = config.get("adapter")
     profile = config.get("profile", "")
     manifest = json.loads((DIR / "manifest.json").read_text(encoding="utf-8"))
@@ -82,9 +104,9 @@ def extract(config, timeout):
             raise CollectError(error if error in {"auth_expired","captcha","forbidden","data_missing","adapter_failed"} else "adapter_failed")
         return value
     if entry["reload_before_extract"]:
-        checked(cli(profile, ["eval-js", "(async()=>{" + guard + "return JSON.stringify({ok:true});})()"], deadline))
+        checked(backend.evaluate(profile, "(async()=>{" + guard + "return JSON.stringify({ok:true});})()", deadline))
         # A failed reload is not silently accepted as a fresh reading.
-        cli(profile, ["reload"], deadline)
+        backend.reload(profile, deadline)
     expression = (
         "(async()=>{" + guard + "try{let r=await (" + code + ");"
         "if(typeof r==='string')r=JSON.parse(r);"
@@ -98,7 +120,7 @@ def extract(config, timeout):
     last = None
     for attempt in range(3 if entry["reload_before_extract"] else 1):
         try:
-            result = checked(cli(profile, ["eval-js", expression], deadline))
+            result = checked(backend.evaluate(profile, expression, deadline))
             value = number(result.get("value"))
             # Legacy scripts sometimes synthesize zero, so preserve uncertainty.
             observations = {}

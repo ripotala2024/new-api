@@ -1,6 +1,6 @@
 # 上游余额采集专家 / upstream-balance-collector
 
-版本：0.2.1（脚本优先、独立验证版）。来源：ops-site 当前 6 种协议及 11 个 RPA 适配器。
+版本：0.3.0（独立运行、宿主无关候选版）。来源：ops-site 当前 6 种协议及 11 个 RPA 适配器。
 
 ## 运行方式
 
@@ -40,6 +40,10 @@ new-api 另需 user_id；kiro 的币种是 CREDIT；kimi 使用固定官方 API 
 
 退出码：0=success（协议字段明确、可信运营侧已核验绑定且成功保存脱敏证据）；3=candidate（待核验，不能自动入库）；4=failed/human_required（JSON 内区分错误）；2=配置/执行错误。不要用退出码代替业务字段检查。HTTP 超时与浏览器执行预算已设，调用方还必须设置总任务硬超时。HTTP 禁止重定向；浏览器跨域网络访问仍需宿主出口规则。旧 RPA 脚本仅返回候选金额，若指定私有 evidence-dir，会保存带脚本 SHA256 的候选收据（包括未确认的零值观察）。其他消费观察值以 receipt 证据保留，未核实的窗口不写入消费字段。当前并非所有 RPA 都可无 AI 确认；后续需对每站补齐原始证据及账户绑定后逐站启用自动通过。
 
+## Claude Code / Codex / Octop 等宿主接入
+
+同一个 Skill ZIP 可作为通用 Agent Skills 目录安装；不另起 Agent 或 MCP 服务。安装路径、可信工具边界、结果路由及浏览器替换接口见 [references/agent-hosts.md](references/agent-hosts.md)。`scripts/route_result.py` 对脱敏请求和结果做离线预检与调度建议，永远不授权写库。可信 Python 宿主可向 `query.run(..., browser_backend=...)` 注入受控 BrowserBackend；命令行默认仍使用 Octop。
+
 ## Octop 专家安装
 
 在专用 Octop 用户/专家的技能管理界面导入本 ZIP（实际安装入口以部署版本为准），启用官方 octop-browser 工具。专家接收 schema 定义的业务请求及可信执行器脱敏输出；已知站点的正常轮询由调度方直接调用脚本，无需先启动专家。AI 不接触 operator config、Token、受信任脚本修改权或通用任意 JS。登录过期等转人工。实际 Octop 实例的工具权限、profile 访问及专家网关调用需要现场验证。
@@ -54,9 +58,10 @@ python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa
 python3 "$S/scripts/export_adapters.py" --source internal/feature/datasource/rpa_adapter.go --check
 python3 "$S/tests/check_contract.py"
 python3 "$S/tests/test_script_runner.py"
+python3 "$S/tests/test_agent_contract.py"
 python3 "$S/tests/test_installed_skill.py"
 # 或直接执行全量离线测试 + 可复现 ZIP + 解包自检：
-python3 "$S/scripts/release.py" --output /tmp/upstream-balance-collector-0.2.1.zip
+python3 "$S/scripts/release.py" --output /tmp/upstream-balance-collector-0.3.0.zip
 ```
 
 ZIP 包含 SKILL.md、references、schemas、Python 执行器、doctor.py、PACKAGE.json 文件哈希清单及全部 JS，不包含账号、配置、日志、缓存、编译产物或测试数据。协议 Python 分支目前与生产 Go 实现并存（部署独立性优先），必须保持协议回归测试及口径同步；后续评估统一共享实现。真实登录态、余额证据、口径与 Octop 兼容性未验收前，禁止切换生产采集。

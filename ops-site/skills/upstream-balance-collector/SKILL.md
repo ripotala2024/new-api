@@ -8,6 +8,10 @@ description: 上游余额采集专家。查询、诊断、学习和复核 Token 
 ## 脚本优先
 正常任务由可信调度器直接执行 scripts/query.py（6 个协议、11 个固定 JS），无需调用模型。专家仅收到失败、异常或待核验的脱敏结果；不得重复生成成熟查询代码。脚本通过 Octop 官方 CLI 复用独立 profile。禁止模型直接接触执行进程凭据、operator config 或任意 eval。浏览器旧结果仅作 candidate，不能直接写库；如有可信确定性证据校验器，优先复核而非直接调用 AI，无法复核时才启动专家。
 
+## 宿主接入
+
+本技能适用于 Claude Code、Codex、Octop 或其他兼容 Agent Skills 的宿主。正常查询由可信工具执行；先使用宿主已批准的只读余额采集能力（输入仅业务账户引用，不得由模型创建 operator config）。若没有该工具或受限浏览器，返回 tool_unavailable，不运行带凭据的 query.py，不自行挑选 profile/URL。路由及接入见 references/agent-hosts.md；route_result.py 仅对脱敏结果做预检，不是授权工具。
+
 ## 执行契约
 - 先读取 schemas/request.schema.json 与 schemas/result.schema.json；仅接受受信任调度方提供的站点 ID、账户引用、目标类型、允许的 origin、独立 browser profile 和任务预算。账号引用不是凭据；禁止索取、查看或输出密码、Cookie、令牌、授权头、完整浏览器存储。
 - 根据 references/providers.md 选择已知协议或站点规则。若宿主有已批准的确定性采集工具，优先使用；不得为调用接口而将密钥交给模型。浏览器能力由宿主提供；Octop 适配见 references/browser.md。
