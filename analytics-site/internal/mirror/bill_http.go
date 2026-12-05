@@ -105,6 +105,7 @@ func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *Analyt
 }
 
 func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 	var body analyticsBillHTTPRequest
 	if decode(w, r, &body) != nil {
 		fail(w, http.StatusBadRequest, "INVALID_BILL")
@@ -152,7 +153,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	}
  if manifest.Bulk!=nil{writeAnalyticsBillError(w,ErrAnalyticsBillUnavailable,nil);return}
 	scope.UserName, scope.TokenName = preflight.UserName, preflight.TokenName
-	job, reused, err := s.billService.CreateOrReuse(scope)
+	job, reused, err := s.billService.CreateOrReusePinned(scope,manifest)
 	if err != nil {
 		writeAnalyticsBillError(w, err, nil)
 		return

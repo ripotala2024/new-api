@@ -21,22 +21,24 @@ var errLogExportSnapshot=errors.New("LOG_EXPORT_SNAPSHOT_UNAVAILABLE")
 // accepted under a live GC scope. Never substitute CURRENT or admit this
 // older manifest to general queries. Verify the common facts this job uses.
 func (s *Store) loadPinnedLogManifest(ctx context.Context,job LogExportJob)(Manifest,error){
+ return s.loadPinnedExportManifest(ctx,job.Query.SnapshotID,job.Query.Start,job.Query.End,job.SnapshotHash)
+}
+func (s *Store) loadPinnedExportManifest(ctx context.Context,id string,start,end int64,snapshotHash string)(Manifest,error){
  var m Manifest
- id:=job.Query.SnapshotID
  seq,ok:=snapshotgc.Sequence(id)
  current:=s.Current()
- if !ok||seq<=0||seq>current.Sequence||seq<current.RestoreFloorSequence||!validExportDigest(job.SnapshotHash){return m,errLogExportSnapshot}
+ if !ok||seq<=0||seq>current.Sequence||seq<current.RestoreFloorSequence||!validExportDigest(snapshotHash){return m,errLogExportSnapshot}
  path:=filepath.Join(s.Root,"manifests",id+".json")
  real,e:=filepath.EvalSymlinks(path);if e!=nil||real!=path{return m,errLogExportSnapshot}
  if e=readExportJSON(path,16<<20,&m);e!=nil{return m,errLogExportSnapshot}
  if m.ID!=id||m.Sequence!=seq||m.RuleVersion!=RuleVersion||m.SchemaVersion!=1||m.Timezone!="Asia/Shanghai"||len(m.Files)==0||m.Progress==nil{return m,errLogExportSnapshot}
  digest,e:=exportFingerprint(m)
- if e!=nil||digest!=job.SnapshotHash{return m,errLogExportSnapshot}
+ if e!=nil||digest!=snapshotHash{return m,errLogExportSnapshot}
  buf:=make([]byte,64<<10)
  for _,file:=range m.Files{
   if e=ctx.Err();e!=nil{return m,e}
   kind,date,ok:=pathKindDay(file.Path)
-  if !ok||kind!="common"||date<day(job.Query.Start)||date>day(job.Query.End-1){continue}
+  if !ok||kind!="common"||date<day(start)||date>day(end-1){continue}
   if filepath.Clean(file.Path)!=file.Path||filepath.IsAbs(file.Path)||!strings.HasPrefix(file.Path,"immutable"+string(filepath.Separator)){return m,errLogExportSnapshot}
   full:=filepath.Join(s.Root,file.Path)
   real,e:=filepath.EvalSymlinks(full);if e!=nil||real!=full{return m,errLogExportSnapshot}

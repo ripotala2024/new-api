@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -76,6 +77,10 @@ type AnalyticsBillJob struct {
 	UpdatedAt    int64                 `json:"updated_at"`
 	FinishedAt   int64                 `json:"finished_at,omitempty"`
 	PreviewConfirmed bool              `json:"preview_confirmed"`
+ ResumeVersion int `json:"resume_version,omitempty"`
+ SnapshotHash string `json:"snapshot_sha256,omitempty"`
+ Restarts int `json:"restarts,omitempty"`
+ CancelRequested bool `json:"cancel_requested,omitempty"`
 }
 
 type analyticsBillJournal struct {
@@ -142,6 +147,17 @@ func NewAnalyticsBillJobStore(root string) (*AnalyticsBillJobStore, error) {
 }
 
 func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (AnalyticsBillJob, bool, error) {
+ return s.createOrReuse(scope,"")
+}
+
+// Only a confirmed HTTP admission with the actual pinned manifest enables
+// restart recovery. Existing low-level/legacy callers retain their contract.
+func (s *AnalyticsBillJobStore) CreateOrReusePinned(scope AnalyticsBillScope,m Manifest)(AnalyticsBillJob,bool,error){
+ if !scope.PreviewConfirmed||m.ID!=scope.SnapshotID||m.ID==""||m.Bulk!=nil{return AnalyticsBillJob{},false,ErrAnalyticsBillInvalid}
+ hash,e:=exportFingerprint(m);if e!=nil{return AnalyticsBillJob{},false,e}
+ return s.createOrReuse(scope,hash)
+}
+func (s *AnalyticsBillJobStore) createOrReuse(scope AnalyticsBillScope,snapshotHash string)(AnalyticsBillJob,bool,error){
 	if err := validateAnalyticsBillScope(scope); err != nil {
 		return AnalyticsBillJob{}, false, err
 	}
@@ -178,6 +194,7 @@ func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (Analyti
 		UpdatedAt: now,
 		PreviewConfirmed: scope.PreviewConfirmed,
 	}
+ if snapshotHash!=""{job.ResumeVersion=billResumeVersion;job.SnapshotHash=snapshotHash}
 	s.jobs[job.ID] = job
 	if err := s.persistLocked(); err != nil {
 		delete(s.jobs, job.ID)
@@ -240,6 +257,7 @@ func (s *AnalyticsBillJobStore) Update(id string, fn func(*AnalyticsBillJob) err
 
 func (s *AnalyticsBillJobStore) SetProgress(id, phase string, rows, quota int64, currentDate string) error {
 	return s.Update(id, func(job *AnalyticsBillJob) error {
+		if job.CancelRequested||job.State==analyticsBillStateCanceled{return context.Canceled}
 		if isAnalyticsBillTerminal(job.State) {
 			return nil
 		}

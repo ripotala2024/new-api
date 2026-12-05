@@ -1176,6 +1176,10 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Bind before starting any background worker. The guard additionally
  // delays cache warming during startup; /healthz never acquires its lock.
  listener,e:=net.Listen("tcp",o.Listen);if e!=nil{return e}
+ // Resume only after the data root, resource stores and listener are ready.
+ // Both workers pin their snapshots before GC or HTTP can run.
+ defer func(){stop();shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.billService.Close(shutdown);e!=nil{log.Printf("analytics bill export shutdown: %v",e)}}()
+ if e=s.billService.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
  if e=s.logExports.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()

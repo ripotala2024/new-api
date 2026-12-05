@@ -54,6 +54,7 @@ function billSubject(scope?:Obj){
 }
 
 const billStates:Record<string,string>={pending:'排队中',running:'生成中',succeeded:'已完成',failed:'失败',canceled:'已取消',voided:'已作废'}
+const billPhases:Record<string,string>={recovering:'恢复已完成日期',starting:'准备计算',generating:'生成明细',archive:'生成完整 ZIP',excel:'生成 Excel',publishing:'提交账单',canceling:'取消中',published:'已发布',queued:'排队中'}
 const billTone=(state:string)=>state==='succeeded'?'good':state==='failed'?'bad':state==='voided'||state==='canceled'?'warn':'neutral'
 const billDownloadable=(job:Obj)=>job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0
 const billMainFile=(artifact:Obj)=>artifact.kind==='archive'||artifact.kind==='excel'
@@ -264,8 +265,8 @@ export default function BillExportPanel({api,post,embedded=false,active=true,ref
   </Panel>}
   {job&&<Panel title='当前账单任务' extra={<Badge tone={billTone(job.state)}>{billStates[job.state]||job.state}</Badge>}>
    <div className='flex flex-wrap items-center justify-between gap-3 p-5'>
-    <div><div className='text-sm font-semibold'>{billSubject(job.scope)}</div><p className='mt-1 text-xs text-muted'>任务 <code>{job.id}</code> · {job.phase||'—'} · {displayQuota(job.rows)} 行</p></div>
-    {billActive(job)?(embedded?<Badge tone='neutral'>后台生成中（只读）</Badge>:<Btn danger onClick={cancel} disabled={busy}>取消任务</Btn>):<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
+    <div><div className='text-sm font-semibold'>{billSubject(job.scope)}</div><p className='mt-1 text-xs text-muted'>任务 <code>{job.id}</code> · {billPhases[job.phase]||job.phase||'—'} · {displayQuota(job.rows)} 行{job.current_date?' · '+job.current_date:''}{job.restarts>0?' · 已恢复 '+job.restarts+' 次':''}</p></div>
+    {billActive(job)?(embedded?<Badge tone='neutral'>后台生成中（只读）</Badge>:<Btn danger onClick={cancel} disabled={busy||job.phase==='publishing'||job.phase==='canceling'}>取消任务</Btn>):<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
    </div>
    {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</p>}
   </Panel>}
