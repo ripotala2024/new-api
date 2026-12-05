@@ -144,10 +144,20 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
 .ding-miniapp-tab:disabled { opacity:0.55; cursor:not-allowed; gap:1px; }
 .ding-miniapp-unavailable { font-size:9px; }
 .ding-miniapp-analytics { height:100vh; height:100dvh; overflow:hidden; min-height:0; }
-.ding-miniapp-analytics .ding-miniapp-main { min-height:0; height:100%; padding-bottom:var(--ding-tab-height); }
-.ding-miniapp-analytics-content:not([hidden]) { display:flex; flex-direction:column; min-height:0; flex:1; gap:8px; padding:8px; min-width:0; }
+/* Use a definite viewport-bounded containing block. In native WebViews an
+   iframe with height:100% inside several intrinsic-height flex items may fall
+   back to its default 150px height. The toolbar takes its actual wrapped height;
+   the pool occupies the remaining space above the fixed bottom navigation. */
+.ding-miniapp-analytics .ding-miniapp-main {
+  position:fixed; top:0; right:0; bottom:var(--ding-tab-height); left:0;
+  min-height:0; height:auto; padding:0; overflow:hidden;
+}
+.ding-miniapp-analytics-content:not([hidden]) { display:flex; flex-direction:column; min-height:0; flex:1 1 0px; gap:8px; padding:8px; min-width:0; }
 .ding-miniapp-analytics-content[hidden], .ding-miniapp-frame-pool[hidden] { display:none !important; }
 .ding-miniapp-analytics-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; flex-shrink:0; }
-.ding-miniapp-frame-pool:not([hidden]) { flex:1; display:flex; min-height:0; }
-.ding-miniapp-analytics-panel { flex:1; min-height:0; min-width:0; display:flex; flex-direction:column; }
-.ding-miniapp-analytics-body { flex:1; min-height:0; }
+.ding-miniapp-frame-pool:not([hidden]) { position:relative; flex:1 1 0px; min-height:0; min-width:0; }
+.ding-miniapp-analytics-panel { position:absolute; top:0; right:0; bottom:0; left:0; min-height:0; min-width:0; overflow:hidden; }
+.ding-miniapp-analytics-body { position:absolute; top:0; right:0; bottom:0; left:0; min-height:0; overflow:hidden; }
+.ding-miniapp-analytics-body > iframe { position:absolute; top:0; left:0; width:100%; height:100%; min-height:0; border:0; }
+/* The frame owns vertical scrolling. Keep only the active cached frame visible;
+   no resize/reflow should change its src or recreate its browsing context. */
