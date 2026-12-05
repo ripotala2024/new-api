@@ -1,0 +1,29 @@
+/* Only error-governance tables: the global, unlayered td nowrap rule
+   otherwise overrides Tailwind's whitespace utilities on long fingerprints. */
+.error-governance{min-width:0;max-width:100%}
+.error-governance .overflow-x-auto{min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.error-governance table{width:100%;min-width:760px;table-layout:fixed}
+.error-governance table th,.error-governance table td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.error-governance table td{line-height:1.55}
+/* Reserve the metadata and operation columns; the fingerprint gets the
+   remaining space and can wrap even inside an unbroken request/item ID. */
+.error-governance .eg-clusters th:nth-child(2){width:76px}
+.error-governance .eg-clusters th:nth-child(3){width:112px}
+.error-governance .eg-clusters th:nth-child(4){width:164px}
+.error-governance .eg-clusters th:nth-child(5){width:152px}
+.error-governance .eg-clusters td:first-child,
+.error-governance table:not(.eg-clusters) td:nth-last-child(5){
+ min-width:0;max-width:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal
+}
+.error-governance .eg-clusters td:last-child button{display:block;max-width:100%;white-space:normal;margin-bottom:6px}
+.error-governance .eg-clusters td:last-child p{white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+/* Audit has six columns in the manual UI, seven with scheduled cleanup.
+   Its fingerprint is always the fifth column counting from the right. */
+.error-governance table:not(.eg-clusters){min-width:820px}
+.error-governance table:not(.eg-clusters) th:first-child{width:156px}
+.error-governance table:not(.eg-clusters) th:nth-child(2):nth-last-child(6){width:82px}
+.error-governance table:not(.eg-clusters) th:nth-last-child(-n+4){width:92px}
+.error-governance table:not(.eg-clusters) th:last-child{width:116px}
+@media(max-width:640px){
+ .error-governance table th,.error-governance table td{padding:9px 10px}
+}
