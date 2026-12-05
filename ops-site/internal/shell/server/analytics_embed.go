@@ -414,6 +414,12 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// A destructive page must be bound to an explicitly registered station;
+	// do not silently fall back to a different station or global URL.
+	if page == "error-governance" && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
+		http.Error(w, "error governance requires an explicit station", http.StatusBadRequest)
+		return
+	}
 	parent, ok := resolveAnalyticsParentOrigin(r)
 	if !ok {
 		http.Error(w, "invalid ops HTTPS origin", http.StatusBadRequest)
