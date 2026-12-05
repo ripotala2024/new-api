@@ -12,6 +12,6 @@
     "ding:lint": "node scripts/run-ding.js lint",
     "preview": "node scripts/run-ding.js preview",
     "upload": "node scripts/run-ding.js upload",
-    "test": "node tests/api.test.js"
+    "test": "node tests/api.test.js && node tests/release.test.js"
   }
 }
