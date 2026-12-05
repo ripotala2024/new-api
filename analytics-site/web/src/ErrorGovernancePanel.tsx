@@ -6,7 +6,7 @@ const pretty=(v:any)=>typeof v==='number'?v.toLocaleString('zh-CN',{maximumFract
 const shanghai=(v:number)=>v>0?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 const asInput=(v:number)=>new Date((v+8*3600)*1000).toISOString().slice(0,16)
 const fromInput=(v:string)=>Math.floor(Date.parse(v+'+08:00')/1000)
-const states:Obj={idle:'未开始',running:'执行中',previewing:'扫描 PG 中',ready:'等待确认',paused:'手动暂停',pressure_paused:'负载保护暂停',partial:'部分完成',success:'已完成',canceled:'已取消',failed:'失败',interrupted:'中断，需重新预检'}
+const states:Obj={stale:'统计已过期，需重新统计',idle:'未开始',running:'执行中',previewing:'扫描 PG 中',ready:'等待确认',paused:'手动暂停',pressure_paused:'负载保护暂停',partial:'部分完成',success:'已完成',canceled:'已取消',failed:'失败',interrupted:'中断，需重新预检'}
 const reasons:Obj={
  manual:'管理员暂停',health_check:'重新检查 PG 健康状态',health_unknown:'无法确认 PG 健康状态',pg_busy_or_replication_lag:'PG 活跃连接、锁等待或复制延迟异常',pg_probe_slow:'PG 探测响应较慢',
  ERROR_CLEANUP_RESTART_REPREVIEW:'服务重启，旧清单不可继续；最后一批可能已提交，请重新预检',
@@ -23,9 +23,11 @@ const reasons:Obj={
  ERROR_CLEANUP_CANCELED:'管理员取消；已提交的批次不会回滚',
  ERROR_CLEANUP_CANCEL_REQUESTED:'正在取消',
  ERROR_CLUSTER_TOO_MANY_GROUPS:'错误指纹超过 3000 种，请缩短统计范围',
- ERROR_CLUSTER_QUERY_FAILED:'归档查询失败或超出预算，请缩短时间范围',
- ERROR_CLUSTER_NOT_COVERED:'所选时间范围超出已同步的快照',
- ERROR_CLUSTER_TEXT_DISABLED:'日志正文归档未开启，不能按历史正文聚类',
+ ERROR_CLUSTER_QUERY_FAILED:'PG 分批扫描失败，请检查源库负载或缩短时间范围',
+ ERROR_CLUSTER_TIMEOUT:'扫描达到任务时限，请缩短时间范围后重试',
+ ERROR_CLUSTER_RESCAN_REQUIRED:'统计结果已过期，请重新统计 PG 错误',
+ ERROR_CLUSTER_JOB_CHANGED:'统计任务已变化，请刷新',
+ ERROR_CLUSTER_CANCEL_REQUESTED:'正在取消统计',
  ERROR_CLEANUP_BUSY:'已有任务或待确认清单，请先处理',
  ERROR_CLEANUP_INVALID_TARGET:'无效的错误指纹或时间范围',
  ERROR_GOVERNANCE_INVALID_WINDOW:'请设置有效的时间范围（最多 31 天）',
@@ -45,6 +47,9 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
  const [busy,setBusy]=useState(false)
  const [start,setStart]=useState('')
  const [end,setEnd]=useState('')
+ const [clusterBatch,setClusterBatch]=useState(1000)
+ const [clusterDelay,setClusterDelay]=useState(1000)
+ const lastCluster=useRef('')
  const [batch,setBatch]=useState(1000)
  const [delay,setDelay]=useState(1000)
  const [confirm,setConfirm]=useState('')
@@ -57,12 +62,15 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
   try{
    const data=await api(root)
    setView(data)
-   if(!initialized.current&&data.data_as_of>0){
+   if(!initialized.current&&data.now>0){
     initialized.current=true
-    const to=Math.floor(data.data_as_of/60)*60
-    const from=Math.max(to-86400,Math.ceil((data.coverage_start||1)/60)*60)
-    setStart(asInput(Math.min(from,to)));setEnd(asInput(to))
+    const to=Math.floor(data.now/60)*60
+    const from=to-86400
+    const job=data.cluster
+    setStart(asInput(job?.start||from));setEnd(asInput(job?.end||to))
    }
+   const job=data.cluster
+   if(job?.id&&lastCluster.current!==job.id){lastCluster.current=job.id;setClusterBatch(job.batch_size||1000);setClusterDelay(job.interval_ms||1000)}
    const rec=data.records?.[0]
    if(rec&&lastTask.current!==rec.id){lastTask.current=rec.id;setConfirm('');setBatch(rec.batch_size||1000);setDelay(rec.interval_ms||1000)}
   }catch(e){setError(message(e))}
@@ -79,41 +87,57 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
  const processing=rec&&active(rec.state)
  const ready=rec?.state==='ready'
  const locked=processing||ready
+ const clusterActive=!!cluster&&active(cluster.state)
+ const validClusterPace=Number.isInteger(clusterBatch)&&clusterBatch>=100&&clusterBatch<=1000&&Number.isInteger(clusterDelay)&&clusterDelay>=1000&&clusterDelay<=60000
+ const clusterAction=(action:string)=>void act('/clusters/control',{id:cluster.id,action,batch_size:clusterBatch,interval_ms:clusterDelay})
  const validPace=Number.isInteger(batch)&&batch>=100&&batch<=1000&&Number.isInteger(delay)&&delay>=1000&&delay<=60000
  const action=(a:string)=>void act('/control',{id:rec.id,action:a,batch_size:batch,interval_ms:delay})
- const windowValid=!!start&&!!end&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400
+ const windowValid=!!start&&!!end&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400&&fromInput(end)<=Math.floor(Date.now()/1000)
  return <div className="space-y-4">
   <div className="rounded-lg border border-line bg-white p-4 text-sm leading-6 text-muted">
-   历史统计基于分析站不可变归档；PG 清理仅针对人工确认的 type=5 错误记录，不删除消费日志，也不删除 DuckDB / Parquet 历史。PG 预检与清理独立分批、单连接、限速执行。
+   直接对 New API PG 现存错误日志分批统计，不依赖日志正文归档或 DuckDB 快照。统计、预检、清理共用单连接与负载保护，不并行执行。仅清理人工确认的 type=5 错误记录，不删除消费日志及 DuckDB / Parquet 历史。
   </div>
   {error&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}<button className="ml-3 underline" onClick={()=>setError('')}>关闭</button></div>}
   {!view&&<Panel title="错误日志治理"><p className="p-5 text-sm text-muted">读取状态…</p></Panel>}
   {view&&!view.available&&<Panel title="错误日志治理"><p className="p-5 text-sm text-muted">仅支持具备持久化运行配置的镜像模式。</p></Panel>}
   {view?.available&&<>
-   {!view.write_enabled&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">当前只允许预检。实际删除须部署时设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启，且数据源账号需具备 logs 的 DELETE 权限及 PG 健康统计可见性。</div>}
+   {!view.write_enabled&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">当前允许只读统计与预检。实际删除须部署时设置 ANALYTICS_PG_MAINTENANCE_ENABLED=1 并重启，且数据源账号需具备 logs 的 DELETE 权限及 PG 健康统计可见性。</div>}
    {view.audit_failed&&<div role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-800">审计写入失败，已禁止继续操作。</div>}
-   <Panel title="历史错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
+   <Panel title="PG 现存错误聚类" extra={<Btn disabled={busy} onClick={()=>void refresh()}>刷新状态</Btn>}>
     <div className="space-y-4 p-4">
-     {!view.text_enabled&&<p className="text-sm text-amber-800">正文归档未开启，无法聚类；请检查运行配置。已归档的无正文记录不会自动补齐。</p>}
      <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-xs text-muted">开始时间（北京时间）<input type="datetime-local" className={fieldClass} value={start} onChange={e=>setStart(e.target.value)}/></label>
       <label className="grid gap-1 text-xs text-muted">结束时间（不含）<input type="datetime-local" className={fieldClass} value={end} onChange={e=>setEnd(e.target.value)}/></label>
-      <Btn primary disabled={busy||!view.text_enabled||!windowValid||cluster?.state==='running'} onClick={()=>void act('/clusters',{start:fromInput(start),end:fromInput(end)})}>统计错误</Btn>
+      <Btn primary disabled={busy||!!locked||!windowValid||clusterActive||!validClusterPace} onClick={()=>void act('/clusters',{start:fromInput(start),end:fromInput(end),batch_size:clusterBatch,interval_ms:clusterDelay})}>统计 PG 错误</Btn>
      </div>
-     {cluster?.state==='running'&&<Progress value={cluster.days_done||0} total={cluster.days_total||1} label="归档聚类进度（按日期分片）"/>}
+     <div className="flex flex-wrap items-end gap-3">
+      <label className="grid gap-1 text-xs text-muted">统计每批最多扫描行数（100–1000）<input className={fieldClass} type="number" min={100} max={1000} step={100} value={clusterBatch} onChange={e=>setClusterBatch(Number(e.target.value))}/></label>
+      <label className="grid gap-1 text-xs text-muted">统计批次间隔（ms，1000–60000）<input className={fieldClass} type="number" min={1000} max={60000} step={1000} value={clusterDelay} onChange={e=>setClusterDelay(Number(e.target.value))}/></label>
+      {clusterActive&&<Btn disabled={busy||!validClusterPace} onClick={()=>clusterAction('pace')}>应用统计限速</Btn>}
+     </div>
+     {clusterActive&&<div className="space-y-3 rounded-lg border border-line p-3">
+      <strong>{states[cluster.state]||cluster.state}</strong>
+      <Progress value={Math.max(0,cluster.scan_stamp-cluster.start)} total={cluster.end-cluster.start} label="PG 扫描时间范围进度（估算）"/>
+      <div className="flex flex-wrap gap-4 text-sm"><span>已扫描 {pretty(cluster.scanned)} 行</span><span>已发现错误 {pretty(cluster.total)} 条</span><span>指纹 {pretty(cluster.groups)} 种</span><span>已完成 {pretty(cluster.batches)} 批</span><span>扫描速度 {pretty(cluster.rate)} 行/秒</span><span>最近批次 {pretty(cluster.last_ms)} ms</span></div>
+      {cluster.reason&&<p role="status" className="text-sm text-amber-800">{reasons[cluster.reason]||cluster.reason}</p>}
+      <div className="flex flex-wrap gap-2">{cluster.state!=='paused'&&<Btn disabled={busy||cluster.reason==='ERROR_CLUSTER_CANCEL_REQUESTED'} onClick={()=>clusterAction('pause')}>暂停统计（本批结束后）</Btn>}{cluster.state==='paused'&&<Btn disabled={busy} onClick={()=>clusterAction('resume')}>继续统计</Btn>}<Btn disabled={busy||cluster.reason==='ERROR_CLUSTER_CANCEL_REQUESTED'} onClick={()=>clusterAction('cancel')}>取消统计</Btn></div>
+      <p className="text-xs text-muted">进度按时间游标估算，并非已处理条数百分比；密集时间段可能暂时不增长。只读扫描不会执行 DELETE，负载过高时自动暂停。</p>
+     </div>}
+     {cluster?.state==='canceled'&&<p className="text-sm text-muted">统计已取消，没有执行删除。</p>}
+     {cluster?.state==='stale'&&<p className="text-sm text-amber-800">已启动过清理，下面统计为清理前结果。请重新统计以获取当前 PG 存量。</p>}
      {cluster?.state==='failed'&&<p role="alert" className="text-sm text-rose-700">{reasons[cluster.error]||cluster.error}</p>}
-     {cluster?.state==='ready'&&<>
-      <div className="flex flex-wrap gap-5 text-sm"><span>总错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>缺少正文 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
-      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（截至所选快照）；最多展示 100 个最高频指纹，次数不因 PG 清理改变。</p>
-      <div className="overflow-x-auto"><table><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>历史次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
-      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||view.audit_failed||!item.cleanable} onClick={()=>void act('/preview',{fingerprint:item.fingerprint,start:cluster.start,end:cluster.end})}>PG 清理预检</Btn>{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
+     {['ready','stale'].includes(cluster?.state)&&<>
+      <div className="flex flex-wrap gap-5 text-sm"><span>扫描时发现错误 <strong className="num">{pretty(cluster.total)}</strong></span><span>错误指纹 <strong className="num">{pretty(cluster.groups)}</strong></span><span>空正文 / 超长未分类 <strong className="num">{pretty(cluster.missing)}</strong></span></div>
+      <p className="text-xs text-muted">{shanghai(cluster.start)} — {shanghai(cluster.end)}（PG 扫描完成于 {shanghai(cluster.finished_at)}）；最多展示 100 个最高频指纹。分批读取期间 PG 可继续写入或删除，统计不是同一时刻的事务快照，最终删除数量以重新预检为准。</p>
+      <div className="overflow-x-auto"><table><thead><tr><th>错误指纹（动态 ID 已归一化）</th><th>状态码</th><th>PG 扫描次数</th><th>首次 / 最近出现</th><th>操作</th></tr></thead><tbody>
+      {(cluster.items||[]).map((item:Obj)=><tr key={item.fingerprint}><td className="min-w-[220px] max-w-[640px] whitespace-pre-wrap break-all text-sm">{item.fingerprint}</td><td>{item.status||'—'}</td><td className="num">{pretty(item.count)}</td><td className="whitespace-nowrap text-xs">{shanghai(item.first)}<br/>{shanghai(item.last)}</td><td><Btn disabled={busy||!!locked||clusterActive||cluster.state!=='ready'||view.audit_failed||!item.cleanable} onClick={()=>void act('/preview',{cluster_id:cluster.id,fingerprint:item.fingerprint,start:cluster.start,end:cluster.end})}>PG 清理预检</Btn>{!item.cleanable&&<p className="text-xs text-muted">正文脱敏、截断或过长，不可清理</p>}</td></tr>)}
       </tbody></table>{!cluster.items?.length&&<p className="p-4 text-sm text-muted">该时间段没有可展示的错误正文。</p>}</div>
      </>}
     </div>
    </Panel>
    <Panel title="PG 清理任务">
     <div className="space-y-4 p-4">
-     {!rec&&<p className="text-sm text-muted">请先从错误聚类选择需要清理的类型，扫描 PG 生成确认清单。预检不会删除任何日志。</p>}
+     {!rec&&<p className="text-sm text-muted">请先从 PG 错误聚类选择需要清理的类型，独立预检生成确认清单。预检不会删除任何日志。</p>}
      {rec&&<>
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{states[rec.state]||rec.state}</strong><span className="text-xs text-muted">任务 ID：{rec.id}</span></div>
       <p className="break-all rounded-lg bg-slate-50 p-3 text-sm">{rec.fingerprint}</p>
