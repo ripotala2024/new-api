@@ -100,6 +100,7 @@ jobs:
           node analytics-site/qa/date-range-browser.mjs
           node analytics-site/qa/refresh-policy-test.mjs
           node analytics-site/qa/query-waiter-browser.mjs
+          node analytics-site/qa/overview-tabs-browser.mjs
           node --test analytics-site/qa/billing-formula-test.mjs
           node analytics-site/qa/log-detail-browser.mjs
           node analytics-site/qa/rank-format-test.mjs

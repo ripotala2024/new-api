@@ -127,5 +127,17 @@ test('托管嵌入会话休眠时暂停轮询，恢复及刷新不再次换票',
   await page.evaluate(()=>window.control(true,1))
   await refresh
   assert.equal(total('/embed/session'),1,'business refresh must not exchange session again')
+  const traffic=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/traffic/trend'&&r.ok())
+  await frame.getByRole('tab',{name:'模型调用趋势',exact:true}).click()
+  await traffic
+  await frame.getByTestId('traffic-chart').waitFor({timeout:20000})
+  const beforeTrafficQueries=total('/queries')
+  const trafficRefresh=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/traffic/trend'&&r.ok())
+  await page.evaluate(()=>window.control(true,2))
+  await trafficRefresh
+  assert.equal(total('/queries'),beforeTrafficQueries,'traffic refresh must not start a snapshot query')
+  assert.equal(total('/embed/session'),1,'traffic refresh must not exchange session again')
+  await frame.getByRole('tab',{name:'经营概况',exact:true}).click()
+  await frame.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:45000})
  }finally{await browser?.close();if(parent)await close(parent)}
 })
