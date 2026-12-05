@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/stretchr/testify/require"
@@ -14,11 +15,12 @@ import (
 
 func TestDingTalkV3DiagnosticDoesNotGrantSession(t *testing.T) {
 	store,mgr:=newGateFixture(t)
-	appFailure:=true
+	var appFailure atomic.Bool
+	appFailure.Store(true)
 	up:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		switch r.URL.Path {
 		case "/v1.0/oauth2/accessToken":
-			if appFailure {
+			if appFailure.Load() {
 				w.WriteHeader(http.StatusForbidden)
 				_,_=w.Write([]byte("private-test-secret-do-not-leak"))
 				return
@@ -73,7 +75,7 @@ func TestDingTalkV3DiagnosticDoesNotGrantSession(t *testing.T) {
 	w=check(true)
 	require.Equal(t,http.StatusOK,w.Code)
 	require.Contains(t,w.Body.String(),"\"state\":\"error\"")
-	appFailure=false
+	appFailure.Store(false)
 	w=check(true)
 	require.Equal(t,http.StatusOK,w.Code)
 	require.Contains(t,w.Body.String(),"\"state\":\"ok\"")

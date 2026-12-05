@@ -107,35 +107,49 @@ function request(path, options, token) {
   }, opts.headers || {});
   if (token) headers.Authorization = 'Bearer ' + token;
   return new Promise((resolve, reject) => {
-    dd.httpRequest({
+    if (typeof dd.httpRequest !== 'function') {
+      reject(authError('network', 'api_unavailable', '当前钉钉客户端不支持小程序网络请求，请使用手机钉钉。'));
+      return;
+    }
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      callback(value);
+    };
+    const timer = setTimeout(() => finish(reject, authError('network', 'network_timeout', '连接运管站超时，请重试。')), 17000);
+    try { dd.httpRequest({
       url: base + path, method: opts.method || 'GET', data: opts.data || {}, headers, timeout: 15000, dataType: 'text',
       success(res) {
         const status = Number(res.status || res.statusCode || 0);
         if (status < 200 || status >= 300) {
-          reject(httpError(status, res.data));
+          finish(reject, httpError(status, res.data));
           return;
         }
         const data = parseBody(res.data);
         if (!data || typeof data !== 'object') {
-          reject({ code: 0, message: '服务返回非 JSON 数据，请检查运管站版本和网络代理' });
+          finish(reject, { code: 0, message: '服务返回非 JSON 数据，请检查运管站版本和网络代理' });
           return;
         }
-        resolve(data);
+        finish(resolve, data);
       },
       fail(error) {
         const response = error && error.response || {};
         const status = Number(error && (error.status || error.statusCode) || response.status || response.statusCode || 0);
         if (status >= 400) {
-          reject(httpError(status, error.data || response.data));
+          finish(reject, httpError(status, error.data || response.data));
           return;
         }
         if (Number(error && (error.error !== undefined ? error.error : error.errorCode)) === 19) {
-          reject(authError('network', 'http_status_unknown', '运管站返回异常 HTTP 状态，请检查登录诊断。', { sdkCode: 19 }));
+          finish(reject, authError('network', 'http_status_unknown', '运管站返回异常 HTTP 状态，请检查登录诊断。', { sdkCode: 19 }));
           return;
         }
-        reject(nativeError(error, 'network'));
+        finish(reject, nativeError(error, 'network'));
       }
-    });
+    }); } catch (_) {
+      finish(reject, authError('network', 'sdk_exception', '钉钉网络接口调用异常，请检查客户端和可信域名。'));
+    }
   });
 }
 
@@ -170,7 +184,7 @@ function login() {
         }
         if (data && data.state === 'error') {
           throw authError(data.stage || 'server_login', data.code || 'login_failed',
-            data.message || '运管站身份验证失败', { platformCode: data.platform_code });
+            data.message || '运管站身份验证失败', { platformCode: data.platform_code, upstreamHTTPStatus: data.upstream_http_status });
         }
         const token = saveSession(data);
         config().user = { username: data.username, dingtalkUserId: data.dingtalk_user_id };

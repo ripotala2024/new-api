@@ -42,6 +42,8 @@ const page = Object.assign({}, pageDefinition, { data: { ...pageDefinition.data 
 async function run() {
   assert.strictEqual(page.data.authReady, false);
   await page.onShow();
+  assert.strictEqual(authCalls, 0, 'wait for the native page to be ready');
+  await page.onReady();
   assert.strictEqual(page.data.authState, 'error');
   assert.ok(page.data.authDetail.includes('钉钉错误码 7'));
   assert.ok(page.data.authDetail.includes('获取钉钉免登授权码'));

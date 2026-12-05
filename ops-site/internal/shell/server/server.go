@@ -752,7 +752,14 @@ func (s *Server) dingTalkLoginFailure(w http.ResponseWriter,r *http.Request,stat
 		writeJSON(w,d)
 		return
 	}
-	miniappError(w,status,d.Code,d.Message)
+	legacyCode:=d.Code
+	switch {
+	case errors.Is(err,dingtalk.ErrUnmappedUser):
+		legacyCode="unmapped_user"
+	case !errors.Is(err,dingtalk.ErrNotConfigured):
+		legacyCode="login_failed"
+	}
+	miniappError(w,status,legacyCode,d.Message)
 }
 
 func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Request) {

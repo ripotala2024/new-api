@@ -53,6 +53,7 @@ function authView(error) {
   const parts = [stage];
   if (error && error.sdkCode !== null && error.sdkCode !== undefined) parts.push('钉钉错误码 ' + error.sdkCode);
   if (error && error.platformCode) parts.push('平台错误码 ' + error.platformCode);
+  if (error && error.upstreamHTTPStatus) parts.push('上游 HTTP ' + error.upstreamHTTPStatus);
   if (error && error.code >= 400) parts.push('HTTP ' + error.code);
   if (error && error.reason) parts.push(error.reason);
   if (error && error.detail) parts.push(error.detail);
@@ -65,7 +66,7 @@ function authView(error) {
 }
 
 // Every tab gates the workspace on a live bootstrap. Shared single-flight login prevents
-// duplicate one-time-code exchanges when App.onShow and page onShow happen together.
+// duplicate one-time-code exchanges if multiple native pages initialize together.
 function authorize(page, seq) {
   if (!apply(page, seq, { authReady: false, authState: 'checking', authTitle: '正在验证身份',
     authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '' })) return Promise.resolve(null);
@@ -88,7 +89,7 @@ function fail(page, seq, error) {
   if (error && (error.code === 401 || error.reason === 'binding_pending' ||
       error.reason === 'binding_blocked' || error.reason === 'account_disabled' ||
       error.stage === 'auth_code' || error.stage === 'server_login' ||
-      error.stage === 'app_token' || error.stage === 'user_identity')) {
+      error.stage === 'app_token' || error.stage === 'user_identity' || error.stage === 'approval_store')) {
     apply(page, seq, authView(error));
     return;
   }

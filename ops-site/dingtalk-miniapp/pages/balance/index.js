@@ -7,7 +7,9 @@ const TABS = [
 
 Page({
   data: { authReady: false, authState: 'checking', authTitle: '正在验证身份', authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', tabs: [], active: '', items: [], loading: false, denied: false, error: '', webPath: '', note: '' },
-  onShow() { return this.reload(); },
+  // Wait for the first native page to be ready before invoking DingTalk JSAPI.
+  onReady() { this._nativeReady = true; return this.reload(); },
+  onShow() { if (this._nativeReady) return this.reload(); },
   reauthenticate() { return ui.retryAuth(this); },
   onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
   reload() {
