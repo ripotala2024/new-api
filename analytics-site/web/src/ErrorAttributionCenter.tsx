@@ -92,7 +92,8 @@ function ErrorDrilldown({request,api,post,Panel,Btn,onClose,active}:any){
 
 function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
  const [mode,setMode]=useState<'bar'|'line'>('bar')
- const entries=selected?[{code:selected,count:0,color:colors[0]}]:groups(view)
+ const legend=groups(view)
+ const entries=selected?[{code:selected,count:0,color:legend.find(g=>g.code===selected)?.color||colors[0]}]:legend
  const keys=new Set(entries.map(g=>g.code))
  const step=view.bucket_seconds||60,first=Math.floor(view.start/step)*step
  const n=Math.max(0,Math.ceil((view.end-first)/step))
@@ -122,7 +123,7 @@ function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
     {mode==='bar'?totals.map((_,i)=>{let stack=0;return <g key={i}>{entries.map(g=>{const v=series.get(g.code)?.[i]||0,top=stack+v,yy=y(top),height=y(stack)-yy;stack=top;return v>0?<rect key={g.code} x={x(i)-dx*.36} y={yy} width={Math.max(.7,dx*.72)} height={height} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></rect>:null})}</g>}):entries.map(g=>{const a=series.get(g.code)||[];return <g key={g.code}><polyline points={a.map((v,i)=>x(i)+','+y(v)).join(' ')} fill="none" stroke={g.color} strokeWidth="2"/>{a.map((v,i)=>v>0?<circle key={i} cx={x(i)} cy={y(v)} r={n>200?2:4} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></circle>:null)}</g>})}
     {ticks.map((i,j)=><text key={j} x={x(i)} y={H-18} textAnchor={j===0?'start':j===ticks.length-1?'end':'middle'} fill="#64748b" fontSize="11">{date(Math.max(view.start,first+i*step),true)}</text>)}
    </svg></div>
-   <div className="flex flex-wrap gap-3 text-xs">{entries.map(g=><span key={g.code} className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</span>)}</div>
+   <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="趋势图例">{legend.map(g=>g.code===other?<span key={g.code} className="inline-flex items-center gap-1 px-2 py-1 text-muted"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</span>:<button type="button" key={g.code} aria-pressed={selected===g.code} className={"inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 hover:bg-slate-50 "+(selected===g.code?"border-accent bg-teal-50 font-medium":selected?"opacity-50":"")} onClick={()=>onSelect(selected===g.code?"":g.code)}><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</button>)}</div>
    {!!peaks.length&&<div className="rounded-lg bg-slate-50 p-3 text-sm"><strong>峰值时段</strong><div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">{peaks.map(i=><button type="button" key={i} className="rounded border border-line bg-white px-2 py-1 hover:text-accent" onClick={()=>drill(i,selected)}>{interval(i)} <strong className="text-slate-800">{number(totals[i])} 条</strong> · 查看来源</button>)}</div></div>}
   </div>
  </Panel>
