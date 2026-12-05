@@ -206,11 +206,11 @@ func errorKeyArrays(keys []errorLocalKey)(ids,stamps []int64){
 // connector checks an existing usable btree index; no time-range PG scan.
 // The same key is checked again in the delete transaction.
 const errorPGLookupBase=` FROM unnest($1::bigint[],$2::bigint[]) AS p(id,stamp)
- CROSS JOIN LATERAL (SELECT l.id,l.created_at,CASE WHEN octet_length(l.content)<=16000 THEN l.content ELSE NULL END AS content,
+ CROSS JOIN LATERAL (SELECT l.id,l.created_at,CASE WHEN l.type=5 AND octet_length(l.content)<=16000 THEN l.content ELSE NULL END AS content,
  coalesce(l.site,'') AS site,coalesce(l.source_id,0) AS source_id,l.ctid::text AS tid,l.tableoid AS relation
- FROM public.logs l WHERE l.id=p.id AND l.created_at=p.stamp AND l.type=5`
+ FROM public.logs l WHERE l.id=p.id AND l.created_at=p.stamp`
 const errorPGLookupRead=`SELECT q.id,q.created_at,q.content,q.site,q.source_id,q.tid,q.relation`+errorPGLookupBase+` LIMIT 2) q`
-const errorPGLookupLock=`SELECT q.id,q.created_at,q.content,q.site,q.source_id,q.tid,q.relation`+errorPGLookupBase+` LIMIT 2 FOR UPDATE SKIP LOCKED) q`
+const errorPGLookupLock=`SELECT q.id,q.created_at,q.content,q.site,q.source_id,q.tid,q.relation`+errorPGLookupBase+` AND l.type=5 LIMIT 2 FOR UPDATE SKIP LOCKED) q`
 type errorPGQuerier interface{
  Query(context.Context,string,...any)(pgx.Rows,error)
 }
