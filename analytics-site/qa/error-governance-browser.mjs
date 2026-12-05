@@ -1,0 +1,71 @@
+// Actual Portal build, mocked governance API; no database mutation.
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import path from 'node:path'
+
+const require=createRequire(path.join(process.env.ANALYTICS_BROWSER_MODULE_DIR,'package.json'))
+const {chromium}=require('playwright-core')
+const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
+const page=await browser.newPage({viewport:{width:1440,height:1000}})
+const origin=process.env.ANALYTICS_E2E_URL||'http://127.0.0.1:3004'
+const base='**/api/analytics/v1/admin/error-governance'
+const fp='status_code=503, No available providers'
+const now=Math.floor(Date.now()/1000)-60
+const errors=[],requests=[]
+let cluster={state:'idle'},records=[]
+page.on('pageerror',e=>errors.push(e.message))
+try{
+ await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:'admin',mode:'demo'}}))
+ await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
+ await page.route(base,route=>route.fulfill({json:{available:true,write_enabled:true,cluster_source:'postgresql',now,text_enabled:false,cluster,records}}))
+ await page.route(base+'/clusters',route=>{
+  const body=route.request().postDataJSON()
+  requests.push(['cluster',body])
+  cluster={id:'job-1',state:'running',start:body.start,end:body.end,scan_stamp:body.start+3600,scanned:1000,total:700,groups:1,batches:1,rate:900,last_ms:110,batch_size:body.batch_size,interval_ms:body.interval_ms,items:[]}
+  return route.fulfill({status:202,json:cluster})
+ })
+ await page.route(base+'/clusters/control',route=>{
+  const body=route.request().postDataJSON()
+  requests.push(['control',body])
+  if(body.action==='pause')cluster={...cluster,state:'paused',reason:'manual'}
+  if(body.action==='resume')cluster={...cluster,state:'running',reason:''}
+  return route.fulfill({json:cluster})
+ })
+ await page.route(base+'/preview',route=>{
+  const body=route.request().postDataJSON()
+  requests.push(['preview',body])
+  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now}]
+  return route.fulfill({status:202,json:records[0]})
+ })
+ await page.goto(origin)
+ await page.locator('aside').getByRole('button',{name:'错误日志治理',exact:true}).click()
+ await page.getByRole('heading',{name:'PG 现存错误聚类',exact:true}).waitFor()
+ const scan=page.getByRole('button',{name:'统计 PG 错误',exact:true})
+ await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='统计 PG 错误'&&!b.disabled))
+ assert.equal(await page.getByText('正文归档未开启，无法聚类',{exact:false}).count(),0)
+ await scan.click()
+ await page.getByRole('progressbar',{name:'PG 扫描时间范围进度（估算）'}).waitFor()
+ assert.equal(requests[0][0],'cluster')
+ assert.equal(requests[0][1].end-requests[0][1].start,86400)
+ assert.equal(requests[0][1].batch_size,1000)
+ assert.equal(requests[0][1].interval_ms,1000)
+ assert.equal(await scan.isDisabled(),true)
+ await page.getByRole('button',{name:'暂停统计（本批结束后）',exact:true}).click()
+ await page.getByText('手动暂停',{exact:true}).waitFor()
+ assert.equal(requests[1][1].action,'pause')
+ await page.getByRole('button',{name:'继续统计',exact:true}).click()
+ await page.getByRole('button',{name:'暂停统计（本批结束后）',exact:true}).waitFor()
+ assert.equal(requests[2][1].action,'resume')
+ cluster={...cluster,state:'ready',scan_stamp:cluster.end,finished_at:now,missing:0,items:[{fingerprint:fp,count:700,status:'503',first:cluster.start,last:cluster.end-1,cleanable:true},{fingerprint:'[REDACTED]',count:1,status:'401',first:cluster.start,last:cluster.end-1,cleanable:false}]}
+ await page.getByRole('button',{name:'刷新状态',exact:true}).click()
+ const target=page.getByRole('row').filter({hasText:fp})
+ await target.getByRole('button',{name:'PG 清理预检',exact:true}).waitFor()
+ assert.equal(await page.getByRole('row').filter({hasText:'[REDACTED]'}).getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
+ await target.getByRole('button',{name:'PG 清理预检',exact:true}).click()
+ await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
+ assert.deepEqual(requests[3],['preview',{cluster_id:'job-1',fingerprint:fp,start:cluster.start,end:cluster.end}])
+ assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
+ assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
+ assert.deepEqual(errors,[])
+ console.log('PASS PG error governance without archive text; scan progress, pause/resume, fresh selection, read-only preview')
+}finally{await browser.close()}
