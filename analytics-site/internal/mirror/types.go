@@ -249,6 +249,7 @@ func safeDetail(r *Row,includeText bool,legacy ...string)error{
 			m[k]=scrub(v)
 		}
 	}
+	if len(legacy)>0&&r.Type==5{addArchivedErrorMetadata(m,r)}
 	if includeText && r.Content!=""{m["content"]=scrub(r.Content)}
 	r.CacheTokens=int64(number(other,"cache_tokens"))
 	r.CacheCreationTokens=int64(number(other,"cache_creation_tokens"))

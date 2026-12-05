@@ -49,6 +49,13 @@ type errorCluster struct {
 type errorClusterView struct {
  ID string `json:"id,omitempty"`
  State string `json:"state"`
+ Snapshot string `json:"snapshot_id,omitempty"`
+ Source string `json:"-"`
+ Backfill bool `json:"backfill"`
+ Backfilled int64 `json:"backfilled"`
+ LegacyMissing int64 `json:"legacy_missing"`
+ SlicesDone int `json:"slices_done"`
+ SlicesTotal int `json:"slices_total"`
  Start int64 `json:"start"`
  End int64 `json:"end"`
  Started int64 `json:"started_at,omitempty"`
@@ -74,9 +81,9 @@ var errErrorClusterCardinality = errors.New("ERROR_CLUSTER_TOO_MANY_GROUPS")
 // PG content has not passed archive scrubbing. Keep only bounded, scrubbed
 // display fingerprints in process memory. An altered display key can never
 // authorize deletion, even if several different originals share it.
-func addErrorCluster(groups map[string]errorCluster, raw string, stamp int64) error {
- fp := errorFingerprint(raw)
- if fp == "" { return nil }
+func errorDisplayFingerprint(raw string)(string,bool){
+ fp:=errorFingerprint(raw)
+ if fp==""{return "",false}
  display:=strings.TrimSpace(scrub(strings.Map(func(r rune)rune{if unicode.IsControl(r){return ' '};return r},fp)))
  if len(display)>4096{
   cut:=4093
@@ -84,7 +91,11 @@ func addErrorCluster(groups map[string]errorCluster, raw string, stamp int64) er
   display=display[:cut]+"…"
  }
  if display==""{display="[REDACTED]"}
- cleanable:=display==fp&&cleanableErrorFingerprint(fp)
+ return display,display==fp&&cleanableErrorFingerprint(fp)
+}
+func addErrorCluster(groups map[string]errorCluster, raw string, stamp int64) error {
+ display,cleanable:=errorDisplayFingerprint(raw)
+ if display==""{return nil}
  item, ok := groups[display]
  if !ok {
   if len(groups) >= errorClusterGroupLimit { return errErrorClusterCardinality }
@@ -108,23 +119,30 @@ func (s *Server) startErrorClusters(w http.ResponseWriter,r *http.Request) {
  if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil||s.opt.Mode!="mirror"{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
- var body struct{Start int64 `json:"start"`;End int64 `json:"end"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
+ var body struct{Start int64 `json:"start"`;End int64 `json:"end"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`;Backfill bool `json:"backfill"`}
  if decode(w,r,&body)!=nil||!validErrorWindow(body.Start,body.End){fail(w,400,"ERROR_GOVERNANCE_INVALID_WINDOW");return}
  if body.Batch==0{body.Batch=1000};if body.Delay==0{body.Delay=1000}
  if !validErrorPacing(body.Batch,body.Delay){fail(w,400,"ERROR_CLEANUP_INVALID_CONTROL");return}
  g.mu.Lock();defer g.mu.Unlock()
  if g.clusterCancel!=nil||g.cancel!=nil||len(g.records)>0&&g.records[0].State=="ready"{fail(w,409,"ERROR_CLEANUP_BUSY");return}
- if _,e:=readPGMaintenanceEndpoint(s.opt.Source);e!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
- // Same process and PG advisory-lock admission as preview/delete. No extra
- // connection or concurrent scan, and no dependency on archive text or coverage.
- if e:=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
+ m:=s.store.Current()
+ if m.ID==""||body.Start<m.CoverageStart||body.End>m.DataAsOf{fail(w,409,"ERROR_CLUSTER_NOT_COVERED");return}
+ source,e:=s.opt.Source.Identity();if e!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
+ // Plain statistics are entirely local: no PG connection or health/schema
+ // check. Reserve PG admission only for explicitly requested old-data backfill.
+ if body.Backfill{
+  if validateActivationRoot(s.store.Root,source,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
+  if _,e=readPGMaintenanceEndpoint(s.opt.Source);e!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
+  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
+ }
  var nonce [16]byte
- if _,e:=rand.Read(nonce[:]);e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLUSTER_QUERY_FAILED");return}
- job:=errorClusterView{ID:hex.EncodeToString(nonce[:]),State:"running",Start:body.Start,End:body.End,Started:time.Now().Unix(),ScanStamp:body.Start,BatchSize:body.Batch,IntervalMS:body.Delay,Items:[]errorCluster{}}
+ if _,e=rand.Read(nonce[:]);e!=nil{if body.Backfill{s.releaseErrorCleanup()};fail(w,500,"ERROR_CLUSTER_QUERY_FAILED");return}
+ job:=errorClusterView{ID:hex.EncodeToString(nonce[:]),State:"running",Start:body.Start,End:body.End,Started:time.Now().Unix(),ScanStamp:body.Start,BatchSize:body.Batch,IntervalMS:body.Delay,Items:[]errorCluster{},Snapshot:m.ID,Source:source,Backfill:body.Backfill}
  g.cluster=job
  ctx,cancel:=context.WithTimeout(s.jobContext,24*time.Hour)
  g.clusterCancel=cancel;g.clusterDone=make(chan struct{})
- go s.runErrorClusters(ctx,job)
+ release:=s.store.beginGCScope(m.ID)
+ go func(){defer release();s.runErrorClusters(ctx,job,m)}()
  writeJSON(w,202,job)
 }
 
@@ -143,7 +161,7 @@ func (s *Server) controlErrorClusters(w http.ResponseWriter,r *http.Request){
   job.State="paused";job.Reason="manual"
  case "resume":
   if job.State!="paused"{fail(w,409,"ERROR_CLUSTER_JOB_CHANGED");return}
-  job.State="pressure_paused";job.Reason="health_check"
+  if job.Backfill{job.State="pressure_paused";job.Reason="health_check"}else{job.State="running";job.Reason=""}
  case "pace":
   if !validErrorPacing(body.Batch,body.Delay){fail(w,400,"ERROR_CLEANUP_INVALID_CONTROL");return}
   job.BatchSize=body.Batch;job.IntervalMS=body.Delay
@@ -178,9 +196,9 @@ func (g *errorGovernance) awaitErrorClusterHealth(ctx context.Context,conn *pgx.
  }
 }
 
-func (s *Server) runErrorClusters(ctx context.Context,job errorClusterView){
+func (s *Server) runErrorClusters(ctx context.Context,job errorClusterView,m Manifest){
  g:=s.errLogs
- e:=s.executeErrorClusters(ctx,job)
+ e:=errorCatalogFailure(s.executeErrorClusters(ctx,job,m))
  g.mu.Lock();defer g.mu.Unlock()
  v:=&g.cluster;v.Finished=time.Now().Unix()
  switch{
@@ -190,51 +208,62 @@ func (s *Server) runErrorClusters(ctx context.Context,job errorClusterView){
  default:v.State="failed";v.Error=e.Error();v.Reason="";v.Items=[]errorCluster{}
  }
  g.clusterCancel();g.clusterCancel=nil
- s.releaseErrorCleanup()
+ if job.Backfill{s.releaseErrorCleanup()}
  close(g.clusterDone)
 }
 
-// Use bounded keyset pages over the validated (created_at,id) index. The
-// LIMIT bounds visited rows even when matching errors are sparse. Never send
-// non-error content to the application. No long-lived transaction, COUNT(*),
-// GROUP BY over source data, unbounded result set, or PG writes.
-func (s *Server) executeErrorClusters(ctx context.Context,job errorClusterView)error{
- g:=s.errLogs
- conn,_,_,e:=errorCleanupConnect(ctx,s.opt.Source,false);if e!=nil{return e}
- defer conn.Close(context.Background())
- groups:=map[string]errorCluster{}
- var scanned,total,missing,batches int64
- cursorStamp,cursorID:=job.Start,int64(0)
+func(g *errorGovernance) awaitLocalErrorCluster(ctx context.Context)error{
  for{
-  if e=g.awaitErrorClusterHealth(ctx,conn);e!=nil{return e}
-  pace:=g.clusterView();started:=time.Now()
-  if !validErrorPacing(pace.BatchSize,pace.IntervalMS){return errors.New("ERROR_CLEANUP_INVALID_CONTROL")}
-  work,cancel:=context.WithTimeout(ctx,6*time.Second)
-  rows,e:=conn.Query(work,`SELECT id,created_at,type,CASE WHEN type=5 AND octet_length(content)<=16000 THEN content ELSE NULL END
- FROM public.logs WHERE (created_at,id)>($1,$2) AND created_at<$3 ORDER BY created_at,id LIMIT $4`,cursorStamp,cursorID,job.End,pace.BatchSize)
-  if e!=nil{cancel();return errors.New("ERROR_CLUSTER_QUERY_FAILED")}
-  n:=0
-  for rows.Next(){
-   var id,stamp int64;var kind *int32;var raw *string
-   if e=rows.Scan(&id,&stamp,&kind,&raw);e!=nil{break}
-   cursorStamp,cursorID=stamp,id;n++
-   if kind==nil||*kind!=5{continue}
-   total++
-   if raw==nil||errorFingerprint(*raw)==""{missing++;continue}
-   if e=addErrorCluster(groups,*raw,stamp);e!=nil{break}
+  if e:=ctx.Err();e!=nil{return e}
+  if g.clusterView().State!="paused"{return nil}
+  if e:=cleanupSleep(ctx,time.Second);e!=nil{return e}
+ }
+}
+
+type errorLocalShard struct{Range logDayRange;Parts,Bucket int}
+func errorLocalShards(m Manifest,job errorClusterView)[]errorLocalShard{
+ out:=[]errorLocalShard{}
+ for _,d:=range logDays(m,Query{Category:"common",Start:job.Start,End:job.End}){
+  var physical int64
+  for _,f:=range m.Files{k,dayString,ok:=pathKindDay(f.Path);if ok&&k=="common"&&dayString==day(d.start){physical+=f.Rows}}
+  parts:=segmentCount(physical,32768)
+  for bucket:=0;bucket<parts;bucket++{out=append(out,errorLocalShard{d,parts,bucket})}
+ }
+ // logDays returns newest first. Progress is based on completed shards,
+ // not elapsed timestamps or an assumed row distribution.
+ return out
+}
+
+func (s *Server) executeErrorClusters(ctx context.Context,job errorClusterView,m Manifest)error{
+ g:=s.errLogs
+ path,e:=errorCatalogPath(g.dir,job.Source);if e!=nil{return e}
+ if e=s.initLocalErrorCatalog(ctx,path,job.ID);e!=nil{return e}
+ shards:=errorLocalShards(m,job)
+ g.updateCluster(func(v *errorClusterView){v.SlicesTotal=len(shards)})
+ var conn *pgx.Conn
+ defer func(){if conn!=nil{closePGMaintenanceConn(conn)}}()
+ groups:=map[string]errorCluster{}
+ var total,missing,legacy int64
+ for i,shard:=range shards{
+  if e=g.awaitLocalErrorCluster(ctx);e!=nil{return e}
+  n,e:=s.stageErrorShard(ctx,path,m,shard.Range,shard.Parts,shard.Bucket,i);if e!=nil{return e}
+  if total+n>errorCatalogMaxRows{return errors.New("ERROR_CATALOG_ROW_LIMIT")}
+  if job.Backfill{if e=s.backfillErrorShard(ctx,path,i,&conn);e!=nil{return e}}
+  items,nTotal,nMissing,nLegacy,e:=s.aggregateErrorShard(ctx,path,i);if e!=nil{return e}
+  if nTotal!=n{return errors.New("ERROR_LOCAL_CLUSTER_FAILED")}
+  for _,item:=range items{
+   old,ok:=groups[item.Fingerprint]
+   if !ok{if len(groups)>=errorClusterGroupLimit{return errErrorClusterCardinality};groups[item.Fingerprint]=item;continue}
+   old.Count+=item.Count
+   if item.First<old.First{old.First=item.First}
+   if item.Last>old.Last{old.Last=item.Last}
+   old.Cleanable=old.Cleanable&&item.Cleanable
+   groups[item.Fingerprint]=old
   }
-  rows.Close();if e==nil{e=rows.Err()};cancel()
-  if e!=nil{if errors.Is(e,errErrorClusterCardinality){return e};return errors.New("ERROR_CLUSTER_QUERY_FAILED")}
-  scanned+=int64(n);batches++
-  elapsed:=time.Since(started)
-  delay:=time.Duration(pace.IntervalMS)*time.Millisecond
-  if elapsed>time.Second&&delay<5*time.Second{delay=5*time.Second}
+  total+=nTotal;missing+=nMissing;legacy+=nLegacy
   g.updateCluster(func(v *errorClusterView){
-   v.ScanStamp=cursorStamp;v.Scanned=scanned;v.Total=total;v.Missing=missing;v.Groups=len(groups);v.Batches=batches
-   v.LastMS=elapsed.Milliseconds();v.Rate=float64(n)/(elapsed.Seconds()+delay.Seconds())
+   v.SlicesDone=i+1;v.Scanned=total;v.Total=total;v.Missing=missing;v.LegacyMissing=legacy;v.Groups=len(groups)
   })
-  if n<pace.BatchSize{break}
-  if e=cleanupSleep(ctx,delay);e!=nil{return e}
  }
  if e=ctx.Err();e!=nil{return e}
  items:=make([]errorCluster,0,len(groups))
