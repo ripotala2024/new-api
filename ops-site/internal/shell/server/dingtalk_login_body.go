@@ -67,6 +67,10 @@ func readDingTalkAuthCode(w http.ResponseWriter, r *http.Request) (string, *ding
 			return "",loginBodyFailure("invalid_auth_json","免登 JSON 请求体格式无效，请更新小程序后重试")
 		}
 		if !decoder.More() {
+			closeToken,err:=decoder.Token()
+			if err!=nil || closeToken!=json.Delim('}') {
+				return "",loginBodyFailure("invalid_auth_json","免登 JSON 请求体格式无效，请更新小程序后重试")
+			}
 			return "",loginBodyFailure("missing_auth_code","免登请求缺少 auth_code，请重新免登")
 		}
 		key,err:=decoder.Token()
