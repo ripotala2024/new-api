@@ -123,7 +123,7 @@ func (s *Server) buildPermissionCatalog() []featureView {
 	if mounted["channel"] != "" {
 		add(featureView{ID: "channel", Title: "渠道管理", Group: "渠道与运营", GroupOrder: 1, Description: "查看与管理渠道启停、编辑与测速", Levels: readWrite})
 	}
-	add(featureView{ID: permAnalyticsBills, Title: "账单中心", Group: "渠道与运营", GroupOrder: 1, Description: "查看账单中心分析页", Levels: readOnly})
+	add(featureView{ID: permAnalyticsBills, Title: "账单中心", Group: "渠道与运营", GroupOrder: 1, Description: "查看与管理账单（确认生成、取消、作废、删除）", Levels: readWrite})
 
 	// 2. 日志与监控
 	add(featureView{ID: permAnalyticsLogs, Title: "日志查询", Group: "日志与监控", GroupOrder: 2, Description: "查看分析站日志查询", Levels: readOnly})

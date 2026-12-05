@@ -114,10 +114,11 @@ test('确认生成账单时提交预览确认',async t=>{
  assert.deepEqual(errors,[])
 })
 
-test('嵌入模式账单中心支持在线预览与下载并隐藏写操作',async t=>{
+for(const writable of [false,true])test('嵌入账单中心 '+(writable?'写权限完整操作':'只读权限预览下载'),async t=>{
  const page=await browser.newPage({viewport:{width:1280,height:900}})
  t.after(()=>page.close())
- const errors=[],capturedDownloads=[]
+ const errors=[],capturedDownloads=[],created=[]
+ const role=writable?'embed-bill-write':'embed-readonly'
  page.on('pageerror',error=>errors.push(error.message))
  const now=Math.floor(Date.now()/1000)
  const finished={id:'finished-fixture',state:'succeeded',preview_confirmed:true,scope:{token_id:3,token_name:'示例令牌',start_date:'2025-01-01',end_date:'2025-01-01'},artifacts:[{id:'excel',kind:'excel',name:'示例账单.xlsx',bytes:2048}]}
@@ -131,20 +132,28 @@ test('嵌入模式账单中心支持在线预览与下载并隐藏写操作',asy
   assert.equal(body.page,'bills')
   assert.equal(body.frame,'frame-fixture')
   assert.equal(body.skey,'ticket-fixture')
-  return route.fulfill({json:{role:'embed-readonly',page:'bills',session:'session-fixture'}})
+  return route.fulfill({json:{role,page:'bills',session:'session-fixture'}})
  })
  await page.route('**/api/analytics/v1/me',route=>{
   assert.equal(route.request().headers()['x-analytics-embed-session'],'session-fixture')
-  return route.fulfill({json:{role:'embed-readonly',mode:'mirror'}})
+  return route.fulfill({json:{role,mode:'mirror'}})
  })
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'mirror',redis_ok:true,snapshot:{snapshot_id:'snap-fixture',data_as_of:now}}}))
  await page.route('**/api/analytics/v1/bills',route=>{
+  if(route.request().method()==='POST'){
+   assert.ok(writable)
+   assert.equal(route.request().headers()['x-analytics-embed-session'],'session-fixture')
+   assert.equal(route.request().headers()['x-analytics-action'],'1')
+   created.push(route.request().postDataJSON())
+   return route.fulfill({status:202,json:{job:{id:'new-fixture',state:'running',scope:finished.scope}}})
+  }
   assert.equal(route.request().method(),'GET')
   return route.fulfill({json:[finished]})
  })
  await page.route('**/api/analytics/v1/filter-options?*',route=>route.fulfill({json:{choices:[{value:'2',label:'示例用户 · ID 2'}],complete:true}}))
  await page.route('**/api/analytics/v1/bills/preview',route=>route.fulfill({status:202,json:{id:'preview-fixture',state:'success'}}))
  await page.route('**/api/analytics/v1/query-jobs/preview-fixture',route=>route.fulfill({json:{id:'preview-fixture',state:'success',result:{snapshot_id:'snap-fixture',scope_hash:'scope-fixture',incomplete:false,...amounts,currency:{Rate:6.9,QuotaPerUnit:500000},groups:[group],tokens:[token]}}}))
+ await page.route('**/api/analytics/v1/bills/new-fixture',route=>route.fulfill({json:{id:'new-fixture',state:'running',scope:finished.scope}}))
  await page.route('**/api/analytics/v1/bills/finished-fixture/artifacts/excel',route=>{
   const h=route.request().headers()
   capturedDownloads.push({embed:h['x-analytics-embed'],frame:h['x-analytics-embed-frame'],session:h['x-analytics-embed-session'],cookie:h.cookie})
@@ -157,12 +166,22 @@ test('嵌入模式账单中心支持在线预览与下载并隐藏写操作',asy
  await page.getByRole('option',{name:'示例用户 · ID 2'}).click()
  await page.getByRole('button',{name:'在线预览',exact:true}).click()
  await page.getByRole('tab',{name:/按分组/}).waitFor()
- assert.equal(await page.getByRole('button',{name:'确认并生成账单',exact:true}).count(),0)
- await page.getByText(/嵌入模式仅支持在线预览与结果核对/).waitFor()
+ if(writable){
+  await page.getByRole('checkbox',{name:'已核对账期、账单对象和金额，确认生成账单'}).check()
+  await page.getByRole('button',{name:'确认并生成账单',exact:true}).click()
+  await page.getByText('new-fixture',{exact:true}).waitFor()
+  assert.equal(created.length,1)
+  assert.equal(created[0].preview_confirmed,true)
+  assert.equal(created[0].preview_job_id,'preview-fixture')
+  assert.ok(await page.getByRole('button',{name:'取消任务',exact:true}).isVisible())
+ }else{
+  assert.equal(await page.getByRole('button',{name:'确认并生成账单',exact:true}).count(),0)
+  await page.getByText(/当前账号仅有账单查看权限/).waitFor()
+ }
  await page.getByRole('button',{name:'查看 / 下载',exact:true}).click()
  const modal=page.getByRole('dialog',{name:'账单详情'})
- assert.equal(await modal.getByRole('button',{name:'作废账单',exact:true}).count(),0)
- assert.equal(await modal.getByRole('button',{name:'删除账单',exact:true}).count(),0)
+ assert.equal(await modal.getByRole('button',{name:'作废账单',exact:true}).count(),writable?1:0)
+ assert.equal(await modal.getByRole('button',{name:'删除账单',exact:true}).count(),writable?1:0)
  await modal.getByRole('button',{name:'下载 示例账单.xlsx',exact:true}).click()
  await page.getByText('已开始下载 示例账单.xlsx').waitFor()
  assert.deepEqual(capturedDownloads,[{embed:'1',frame:'frame-fixture',session:'session-fixture',cookie:undefined}])

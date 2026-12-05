@@ -244,3 +244,41 @@ func TestEmbedBillsReadOnlyPreviewAndDownload(t *testing.T){
   t.Fatalf("active bill-preview without waiter_id allowed: %d %s",w.Code,w.Body.String())
  }
 }
+
+func TestEmbedBillWriteGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"}}
+ frame:=embedClaims{Page:"bills",Parent:"https://ops.example.test",Nonce:strings.Repeat("a",32),UserID:42,Expires:time.Now().Add(time.Minute).Unix(),BillWrite:true}
+ f,_:=s.signEmbed("frame",frame)
+ session,_:=s.signEmbed("session",frame)
+ read:=frame;read.BillWrite=false
+ readFrame,_:=s.signEmbed("frame",read)
+ readSession,_:=s.signEmbed("session",read)
+ rank:=read;rank.Page="rank"
+ rankFrame,_:=s.signEmbed("frame",rank)
+ rankSession,_:=s.signEmbed("session",rank)
+ invalid:=rank;invalid.BillWrite=true
+ invalidFrame,_:=s.signEmbed("frame",invalid)
+ invalidSession,_:=s.signEmbed("session",invalid)
+ for _,tc:=range []struct{method,path,frame,session string;action bool;want int}{
+  {"POST","/bills",f,session,true,204},
+  {"POST","/bills/job/cancel",f,session,true,204},
+  {"POST","/bills/job/void",f,session,true,204},
+  {"DELETE","/bills/job",f,session,true,204},
+  {"POST","/bills",f,session,false,403},
+  {"POST","/bills",readFrame,readSession,true,403},
+  {"POST","/bills",rankFrame,rankSession,true,403},
+  {"POST","/bills",readFrame,session,true,401},
+  {"POST","/bills",invalidFrame,invalidSession,true,401},
+  {"POST","/admin/sync",f,session,true,403},
+  {"DELETE","/admin/config",f,session,true,403},
+ }{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,tc.frame);r.Header.Set(embedSessionHeader,tc.session)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder()
+  s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s: got %d want %d: %s",tc.method,tc.path,w.Code,tc.want,w.Body.String())}
+ }
+ if embedRole(frame)!="embed-bill-write"||embedRole(read)!="embed-readonly"{t.Fatal("incorrect grant role")}
+}
