@@ -457,7 +457,12 @@ func (m *managedStore) verifyLocked(token,kind string) (Binding,time.Time,bool) 
 	binding,ok:=m.state.Bindings[claims.UserID]
 	if !ok || binding.State!=StateApproved || binding.Revision!=claims.Revision { return invalid,time.Time{},false }
 	if id,active:=m.lookup(binding.Username); !active || id!=binding.AccountID { return invalid,time.Time{},false }
-	return binding,time.Unix(claims.Expires,0),true
+	expiry := claims.Expires
+	// Exchanging a token signed by the previous key must not extend its grace period.
+	if key.Version != m.state.Current.Version && key.ValidUntil < expiry {
+		expiry = key.ValidUntil
+	}
+	return binding,time.Unix(expiry,0),true
 }
 
 func (m *managedStore) verify(token,kind string) (string,bool) {

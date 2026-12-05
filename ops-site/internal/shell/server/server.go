@@ -896,7 +896,8 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 	}
 	cookie := &http.Cookie{
 		Name: auth.CookieName, Value: webToken, Path: "/",
-		Expires: expiresAt, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+		// DingTalk always uses an HTTPS public endpoint, including when TLS terminates at WAF.
+		Expires: expiresAt, HttpOnly: true, Secure: strings.HasPrefix(webToken, "dt.") || r.TLS != nil, SameSite: http.SameSiteLaxMode,
 	}
 	// 兑换时再次按当前权限检查目的页，防止发码后撤权。
 	check := r.Clone(r.Context())

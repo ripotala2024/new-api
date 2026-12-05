@@ -111,7 +111,7 @@ npm run preview
 npm run upload
 ```
 
-标准发布动作见 `.claude/skills/ops-site-dingtalk-publish/`。持久化配置使用 `.env`，CLI 要求的 JSON 元数据和运行时 `app.js` 由脚本临时生成并清理。小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
+标准发布动作见 `.claude/skills/ops-site-dingtalk-publish/`。持久化配置使用 `.env`，CLI 要求的 JSON 元数据和运行时 `app.js` 由脚本临时生成并清理。小程序由 `dd.getAuthCode` 获取企业免登码，服务端验证身份并创建待审批申请，管理员在「系统与运维 → 钉钉应用管理」在线配置 AppKey/AppSecret、审批账号绑定和管理会话密钥。应用凭据与独立签名密钥使用现有 `OPS_SECRET_KEY` 域隔离派生密钥加密保存于 `data/dingtalk.db`，生产无需配置账号映射环境变量。首次建库可选导入历史应用凭据，历史映射只作为审批建议；旧小程序会话签名环境变量不再使用。请一起备份数据库与加密主密钥。钉钉后台配置与撤权界面属于 Web SPA，部署须经过正常 Docker 构建或先重建 Web 静态产物；直接编译 Go 而不更新前端产物无法显示新页面。
 
 ---
 

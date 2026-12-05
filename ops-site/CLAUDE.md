@@ -62,10 +62,11 @@ OPS_SESSION_KEY=<≥32 byte>          # 会话 HMAC-SHA256 签名密钥
 OPS_SECRET_KEY=<≥32 byte>           # 站点令牌 AES-GCM 静态加密密钥（部署必备，缺失 fail-fast）
 OPS_BENCH_SK=<benchmark 专用 relay SK，铁律7 例外，绝不入站点注册表>
 OPS_DINGTALK_WEBHOOK=<...>          # 钉钉共享通知（可选加 OPS_DINGTALK_SECRET 加签）
-OPS_DINGTALK_CLIENT_ID=<...>         # 原生小程序免登 Client ID
-OPS_DINGTALK_CLIENT_SECRET=<...>     # 仅 Go 服务持有
-OPS_DINGTALK_USER_MAP=<json-or-csv>   # DingTalk user/union/open ID → ops 用户名
-OPS_DINGTALK_SESSION_KEY=<...>       # 小程序 Bearer Session，可复用 OPS_SESSION_KEY
+# 钉钉应用管理使用 data/dingtalk.db 加密托管，推荐超管后台在线配置。
+OPS_DINGTALK_CLIENT_ID=<...>         # 可选：仅首次建库导入旧 Client ID
+OPS_DINGTALK_CLIENT_SECRET=<...>     # 可选：仅首次建库导入旧 AppSecret
+OPS_DINGTALK_USER_MAP=<json-or-csv>   # 可选：仅首次建库导入旧映射作为审批建议，不自动授权
+# 小程序签名密钥由独立托管存储自动生成和在线轮换，不复用普通 Web 会话密钥。
 OPS_DINGTALK_API_BASE_URL=https://api.dingtalk.com
 OPS_RPA_CDP_URL=http://localhost:9222  # RPA 余额抓取 CDP 端点
 OPS_SITE_PROD_ALLOWED_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
