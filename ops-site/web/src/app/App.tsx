@@ -39,7 +39,9 @@ function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, h
           ? 'analytics-bills'
           : page === 'logs'
             ? 'analytics-logs'
-            : 'analytics-overview'
+            : page === 'error-governance'
+              ? 'analytics-error-governance'
+              : 'analytics-overview'
   }
   const native = findNativePage(route.path, nativeId)
   if (native) return items.find((item) => item.id === native.navId)
@@ -115,7 +117,7 @@ export function App() {
   const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
   const analyticsActive = !!nativePage && route.path === '/analytics/embed'
-  const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills'].includes(item.id))
+  const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills','analytics-error-governance'].includes(item.id))
 
   const isLinkedView = activeItem?.id === 'linked-sites'
   const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0 && (!miniapp || isLinkedView)
