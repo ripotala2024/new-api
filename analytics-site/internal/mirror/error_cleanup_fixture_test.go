@@ -91,4 +91,26 @@ func TestErrorCleanupDisposableFixture(t *testing.T){
  // A changed plan must never issue deletion.
  require.NoError(t,os.WriteFile(errorPlanPath(g.dir,rec2.ID),make([]byte,rec2.Count*16),0600))
  require.EqualError(t,s.executeErrorDelete(ctx,rec2),"ERROR_CLEANUP_REPREVIEW")
+
+ // Scheduled rules reuse the same bounded local index and PG preflight.
+ // Previously deleted rows, other 503 types, changed content and new rows
+ // absent from the snapshot must not be deleted by the schedule.
+ now:=time.Now().Unix()
+ rule:=errorAutoRule{ID:errorAutoRuleID(identity,fp),Source:identity,Fingerprint:fp,Enabled:true,EnabledBy:"standalone_admin",IntervalMinutes:10,IncludeHistory:true,HistoryUntil:start+100,Floor:start,Cursor:start,Created:now,Updated:now}
+ require.True(t,validErrorAutoRule(rule))
+ g.autoRules=[]errorAutoRule{rule}
+ s.opt.PGMaintenance.Enabled=true
+ scheduled:=errorCleanupRecord{ID:strings.Repeat("7",32),RuleID:rule.ID,Trigger:"scheduled",Source:identity,Fingerprint:fp,Start:start,End:start+100,Created:now,State:"previewing",Phase:"local",BatchSize:100,IntervalMS:1000}
+ g.records=[]errorCleanupRecord{scheduled}
+ require.NoError(t,s.executeErrorAutoCleanup(ctx,scheduled,rule,m))
+ result:=g.current()
+ require.EqualValues(t,4,result.CandidateCount)
+ require.EqualValues(t,1,result.Count)
+ require.EqualValues(t,1,result.Deleted)
+ require.Zero(t,result.Skipped)
+ rows,e=admin.Query(ctx,"SELECT id FROM logs ORDER BY id");require.NoError(t,e)
+ ids=nil
+ for rows.Next(){var id int64;require.NoError(t,rows.Scan(&id));ids=append(ids,id)}
+ require.NoError(t,rows.Err());rows.Close()
+ require.Equal(t,[]int64{3,4,6,7,8},ids)
 }
