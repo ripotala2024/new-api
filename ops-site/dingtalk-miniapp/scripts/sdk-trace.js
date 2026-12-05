@@ -2,6 +2,7 @@
 // bodies, cloud responses, stack traces, OSS credentials or application secrets.
 const path = require('path');
 const fs = require('fs');
+const { statusInfo, previewDiagnostic } = require('./preview-result');
 const phases = new Set([
   'preview', 'upload', 'sdk_init', 'compiler_init', 'compiler_pack', 'compiler_build',
   'api_init', 'api_accesskey', 'api_upload', 'api_preview_create', 'api_preview_status',
@@ -77,7 +78,7 @@ function instrumentNetwork() {
   } catch (_) {}
 }
 
-function instrumentSDK(modulePath) {
+function instrumentSDK(modulePath, observer = {}) {
   instrumentNetwork();
   const api = loadSDKPart(modulePath, 'openapi.js');
   if (api && api.OpenAPI) {
@@ -90,7 +91,22 @@ function instrumentSDK(modulePath) {
       createBuildTask: 'api_build_create',
       getBuildStatus: 'api_build_status'
     };
-    for (const [method, name] of Object.entries(methods)) wrap(api.OpenAPI.prototype, method, name);
+    for (const [method, name] of Object.entries(methods)) {
+      if (method === 'getPreviewBuildStatus') {
+        wrap(api.OpenAPI.prototype, method, name, value => {
+          const info = statusInfo(value);
+          if (observer.onPreviewStatus) observer.onPreviewStatus(info);
+          const line = previewDiagnostic(info);
+          if (!seen.has(line)) {
+            seen.add(line);
+            process.stderr.write('SDK diagnostic: ' + line + '\n');
+          }
+          return value;
+        });
+      } else {
+        wrap(api.OpenAPI.prototype, method, name);
+      }
+    }
   }
   const compiler = loadSDKPart(modulePath, 'utils/getCompiler.js');
   wrap(compiler, 'getCompiler', 'compiler_init', instance => {
@@ -125,6 +141,10 @@ function safeError(error) {
     [/spawn|exec format|shared librar|GLIBC|ELF/i, 'compiler_process_error'],
     [/build|compile|构建|编译/i, 'build_error'],
     [/preview returned no valid URL/i, 'preview_url_missing'],
+    [/^cloud_preview_failed$/, 'cloud_preview_failed'],
+    [/^cloud_preview_timeout$/, 'cloud_preview_timeout'],
+    [/^cloud_preview_unfinished$/, 'cloud_preview_unfinished'],
+    [/^cloud_preview_invalid_link$/, 'cloud_preview_invalid_link'],
     [/upload returned no valid version/i, 'upload_version_missing']
   ];
   for (const [pattern, hint] of hints) if (pattern.test(message)) parts.push(hint);
@@ -141,7 +161,7 @@ function safeError(error) {
 function safeDiagnostic(line) {
   const value = line.replace(/^SDK diagnostic: /, '');
   if (line === value) return '';
-  const allowed = /^(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|RequestError|TimeoutError|HTTPError|AxiosError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|sdk_frame=(?:previewbuildtask|buildtask|taskbase|getcompiler|downloadtinycli|download|openapi|index)\.js:\d{1,5}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|network_reset|certificate_error|network_dns|compiler_download_error|compiler_process_error|build_error|preview_url_missing|upload_version_missing)$/;
+  const allowed = /^(?:Error|TypeError|ReferenceError|SyntaxError|RangeError|AssertionError|AggregateError|RequestError|TimeoutError|HTTPError|AxiosError|unknown_error|code=(?:ERR_[A-Z_]{2,40}|MODULE_NOT_FOUND|ENOENT|EACCES|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|ENOSPC)|platform_code=-?\d{1,9}|http_status=[1-5]\d{2}|sdk_frame=(?:previewbuildtask|buildtask|taskbase|getcompiler|downloadtinycli|download|openapi|index)\.js:\d{1,5}|missing_dependency|openssl_compatibility|interactive_terminal_required|authorization_error|timeout|network_reset|certificate_error|network_dns|compiler_download_error|compiler_process_error|build_error|preview_url_missing|upload_version_missing|cloud_preview_failed|cloud_preview_timeout|cloud_preview_unfinished|cloud_preview_invalid_link|preview_status=(?:0|1|2|3|5|unknown)|preview_finished=(?:true|false)|preview_link=(?:valid|invalid|missing))$/;
   return value.split(' ').every(part => allowed.test(part)) ? value : '';
 }
 

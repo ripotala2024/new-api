@@ -114,3 +114,5 @@ CI 的发布步骤使用官方 `dingtalk-miniapp-opensdk@1.0.8` 直接调用非�
 ### 构建失败定位
 
 PR CI 的 `compiler-smoke` 使用固定版本 OpenSDK 下载真实原生编译器并打包隔离后的源码，完全不使用发布 Secrets，也不会创建钉钉版本或上传。另探测官方 SDK 依赖的公开调试服务（仅报告 HTTP 状态与 curl 退出码）。main 发布日志输出白名单阶段：SDK 初始化、官方编译器下载/打包/编译、钉钉 API 获取上传凭证、OSS 上传、预览任务创建及状态；网络事件只显示服务类别和 HTTP 状态。原始 SDK 异常、HTTP 请求内容与发布凭据不回显。源包烟测不等同于真机预览编译。
+
+预览查询按官方 `mpdev.previewbuild.status.get` 结果的 `status`、`finished`、`result_url` 判断，状态 3（失败）或 5（超时）不会因旧 SDK 已 resolve 而误判成功。允许从实际查询结果恢复 SDK 丢失的预览 URI，安全兼容完整 URI 的编码格式；没有有效链接时仍失败，不生成猜测链接。CI 仅输出固定的状态分类 `preview_status`、`preview_finished`、`preview_link`，不输出云端原始响应。此阶段仅验证预览，不自动创建正式版本。

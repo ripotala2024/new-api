@@ -3,6 +3,7 @@
 const path = require('path');
 
 const { phase, instrumentSDK, safeError } = require('./sdk-trace');
+const { resolvePreview } = require('./preview-result');
 
 async function main() {
   const [operation, page = 'pages/home/index', query = ''] = process.argv.slice(2);
@@ -18,7 +19,10 @@ async function main() {
   delete process.env.DINGTALK_CORP_ID;
   if (!token || !miniAppId || !corpId) throw new Error('authorization missing');
   phase('sdk_init', 'begin');
-  instrumentSDK(modulePath);
+  let previewStatus = null;
+  instrumentSDK(modulePath, {
+    onPreviewStatus(info) { previewStatus = info; }
+  });
   const { sdk } = require(modulePath);
   if (!sdk || typeof sdk.setConfig !== 'function') throw new Error('SDK configuration API unavailable');
   sdk.setConfig({ appKey: '', appSecret: '', accessToken: token, host: 'https://oapi.dingtalk.com' });
@@ -43,11 +47,9 @@ async function main() {
       ignoreWebViewDomainCheck: false,
       buildTarget: 'Preview'
     });
-    // Published SDK versions differ in the result field name.
-    const url = result && (result.previewUrl || result.result_url);
-    if (typeof url !== 'string' || !/^(dingtalk:\/\/|https:\/\/)[^\s]+$/.test(url)) {
-      throw new Error('preview returned no valid URL');
-    }
+    // The SDK resolves on "finished" even if the platform reports status 3/5.
+    // Trust the actual API status and result_url rather than the SDK's success callback.
+    const url = resolvePreview(result, previewStatus);
     phase('preview', 'ok');
     console.log('scheme: ' + url);
   } else if (operation === 'upload') {

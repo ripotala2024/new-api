@@ -5,9 +5,26 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ops-ding-sdk-test-'));
 const stub = path.join(temp, 'sdk.js');
+const apiStub = path.join(temp, 'openapi.js');
 const token = 'test-only-publish-token-headless';
 const entry = path.join(__dirname, '..', 'scripts', 'run-ding.js');
 
+fs.writeFileSync(apiStub, `
+class OpenAPI {
+  async getPreviewBuildStatus() {
+    switch (process.env.SDK_TEST_RESULT) {
+      case 'failed': return { status: '3', finished: true, result_url: '' };
+      case 'timeout': return { status: 5, finished: true };
+      case 'missing': return { status: '2', finished: true };
+      case 'invalid': return { status: '2', finished: true, result_url: 'javascript:alert(1)' };
+      case 'unfinished': return { status: '1', finished: false };
+      case 'encoded': return { status: '2', finished: true, result_url: encodeURIComponent('dingtalk://dingtalkclient/action/test-preview?x=a%20b') };
+      default: return { status: '2', finished: true, result_url: 'dingtalk://dingtalkclient/action/test-preview' };
+    }
+  }
+}
+module.exports = { OpenAPI };
+`);
 fs.writeFileSync(stub, `
 const assert = require('assert');
 const fs = require('fs');
@@ -29,7 +46,10 @@ module.exports.sdk = {
     assert.strictEqual(options.ignoreWebViewDomainCheck, false);
     assert.strictEqual(options.corpId, 'corp-test');
     if (process.env.SDK_TEST_FAIL === '1') throw new Error('[40014] invalid access token SECRET-DO-NOT-PRINT');
-    return { previewUrl: 'dingtalk://dingtalkclient/action/test-preview' };
+    const { OpenAPI } = require('./openapi');
+    await new OpenAPI().getPreviewBuildStatus();
+    // Model the old SDK losing the raw result URL even on a completed request.
+    return { previewUrl: process.env.SDK_TEST_RESULT === 'unfinished' || process.env.SDK_TEST_RESULT === 'failed' ? 'dingtalk://dingtalkclient/action/misleading' : '' };
   },
   async miniUpload(options) {
     assert.strictEqual(options.packageVersion, '0.2.0');
@@ -38,7 +58,7 @@ module.exports.sdk = {
 };
 `);
 
-function invoke(operation, fail) {
+function invoke(operation, fail, variant = '') {
   const env = Object.assign({}, process.env, {
     DINGTALK_RELEASE_ENGINE: 'sdk',
     DINGTALK_SDK_MODULE: stub,
@@ -48,7 +68,8 @@ function invoke(operation, fail) {
     DINGTALK_API_TOKEN: token,
     DINGTALK_VERSION: '0.2.0',
     DINGTALK_APP_TYPE: 'mp',
-    SDK_TEST_FAIL: fail ? '1' : '0'
+    SDK_TEST_FAIL: fail && !variant ? '1' : '0',
+    SDK_TEST_RESULT: variant
   });
   delete env.GITHUB_STEP_SUMMARY;
   const result = spawnSync(process.execPath, [entry, operation], { env, encoding: 'utf8', timeout: 15000 });
@@ -64,6 +85,18 @@ try {
   assert.ok(preview.includes('Preview URL: dingtalk://'));
   assert.ok(preview.includes('DingTalk SDK trace: sdk_init ok'));
   assert.ok(preview.includes('DingTalk SDK trace: preview ok'));
+  assert.ok(preview.includes('preview_status=2 preview_finished=true preview_link=valid'));
+  assert.ok(invoke('preview', false, 'encoded').includes('test-preview?x=a%20b'));
+  assert.ok(invoke('preview', true, 'failed').includes('cloud_preview_failed'));
+  assert.ok(invoke('preview', true, 'timeout').includes('cloud_preview_timeout'));
+  assert.ok(invoke('preview', true, 'missing').includes('preview_url_missing'));
+  assert.ok(invoke('preview', true, 'invalid').includes('cloud_preview_invalid_link'));
+  assert.ok(invoke('preview', true, 'unfinished').includes('cloud_preview_unfinished'));
+  const { normalizePreviewURL, resultURL } = require('../scripts/preview-result');
+  assert.strictEqual(normalizePreviewURL('https://user:pass@example.test/'), '');
+  assert.strictEqual(normalizePreviewURL('dingtalk://other/action/x'), '');
+  assert.strictEqual(normalizePreviewURL(' dingtalk://dingtalkclient/action/test-preview '), 'dingtalk://dingtalkclient/action/test-preview');
+  assert.strictEqual(resultURL({ result: { resultUrl: 'https://applink.dingtalk.com/action/open_mini_app' } }), 'https://applink.dingtalk.com/action/open_mini_app');
   const { safeTrace, safeDiagnostic, safeError, classifyRequest } = require('../scripts/sdk-trace');
   assert.strictEqual(safeTrace('SDK trace: network_debug http_503'), 'network_debug http_503');
   assert.strictEqual(safeTrace('SDK trace: arbitrary SECRET-DO-NOT-PRINT'), '');
@@ -77,5 +110,6 @@ try {
   console.log('Headless DingTalk SDK adapter and safe diagnostics checks passed');
 } finally {
   fs.unlinkSync(stub);
+  fs.unlinkSync(apiStub);
   fs.rmdirSync(temp);
 }
