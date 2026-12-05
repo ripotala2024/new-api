@@ -1,6 +1,7 @@
 import React, {useContext} from 'react'
 import {CurrencyContext,usdCny,quotaCny} from './currency'
 import './log-detail.css'
+import {formatBillingUnitPrice,previewTieredBilling} from './billing-formula.mjs'
 
 type Obj=Record<string,any>
 type BillingLine={key:string;label:string;quantity:number;unit:string;unit_price_usd?:number;usd:number;display:string}
@@ -40,15 +41,23 @@ function Fields({items,onCopy}:{items:Item[];onCopy?:(text:string)=>void}){
 function Notice({children,kind='info'}:{children:React.ReactNode;kind?:'info'|'warn'|'good'}){
  return <div className={'ld-notice ld-notice-'+kind}><span className="ld-notice-icon"><Glyph name={kind==='warn'?'alert':'info'} size={17}/></span><div>{children}</div></div>
 }
-function BillingPanel({b,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
- if(!b)return <Notice kind="warn">当前后端未返回费用解释数据，请更新服务版本。实际额度仍以日志记录为准。</Notice>
+function BillingPanel({b:recorded,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
+ if(!recorded)return <Notice kind="warn">当前后端未返回费用解释数据，请更新服务版本。实际额度仍以日志记录为准。</Notice>
+ // Tiered prices are a local, read-only presentation of a narrowly supported
+ // recorded tier. Never replace the persisted quota or the backend result.
+ const preview=recorded.mode==='tiered'&&!present(recorded.recomputed_usd)?previewTieredBilling(recorded,d):undefined
+ const b:Billing=preview?{...recorded,lines:preview.lines,original_usd:preview.original,recomputed_usd:preview.total,recomputed_quota:preview.total*recorded.quota_per_unit,status:'partial',reason:'按日志中命中的档位、历史单价和已记录的 Token 用量展示基础费用；未执行历史表达式，不代表完整结算。'}:recorded
  const c={Rate:b.currency_rate,QuotaPerUnit:b.quota_per_unit}
  const money=(value:unknown)=>usdCny(value,c)
+ const price=(value:unknown)=>formatBillingUnitPrice(value,b.currency_rate)
  const computed=present(b.recomputed_usd)&&b.lines?.length>0
- const tokens=b.mode==='ratio'
+ const tokens=b.mode==='ratio'||b.mode==='tiered'
  const source=b.funding_source==='subscription'?'订阅额度':b.funding_source==='wallet'?'钱包余额':b.funding_source||'未记录'
  const chips:[string,any][]=[['模型倍率',b.model_ratio],['输出倍率',b.completion_ratio],['缓存读取倍率',b.cache_ratio],['缓存创建倍率',b.cache_creation_ratio],['5 分钟创建倍率',d.cache_creation_ratio_5m],['1 小时创建倍率',d.cache_creation_ratio_1h],['生效倍率',b.group_ratio]]
- const terms=(b.lines||[]).filter(line=>line.quantity>0&&present(line.unit_price_usd))
+ const priced=(b.lines||[]).filter(line=>present(line.unit_price_usd))
+ const active=priced.filter(line=>line.quantity>0)
+ const terms=active.length?active:priced
+ const ratioLabel=b.group_source==='user'?'用户专属倍率':b.group_source==='group'?'分组倍率':'生效倍率'
  return <>
   <div className="ld-billing-hero">
    <div className="ld-billing-top"><div><div className="ld-billing-label">{b.funding_source==='subscription'?'日志记录费用 · 订阅计费等价':'日志记录费用'}</div><div className="ld-amount ld-num" data-testid="recorded-cost">{money(b.recorded_usd)}</div><div className="ld-muted">{num(b.recorded_quota,0)} quota · 实际记录额度</div></div>
@@ -61,13 +70,13 @@ function BillingPanel({b,d,demo}:{b?:Billing;d:Obj;demo:boolean}){
    {b.mode==='tiered'&&<div className="ld-tier"><Fields items={[{label:'命中档位',value:b.matched_tier,always:true},{label:'生效倍率',value:ratio(b.group_ratio),always:true}]}/>{b.expression&&<><div className="ld-small-heading">日志中的计费表达式（仅展示，不执行）</div><pre className="ld-expression-code">{b.expression}</pre></>}</div>}
    {computed&&<>
     <div className="ld-table-wrap"><table className="ld-bill-table"><thead><tr><th>计费项目</th><th>{tokens?'计费 Token':'数量'}</th><th>{tokens?'单价 / 百万 Token':'单价 / 次'}</th><th>重算金额（人民币）</th></tr></thead><tbody>
-      {b.lines.map(line=><tr key={line.key}><td>{line.label}{line.key==='input'&&b.usage_semantic==='inclusive'&&present(b.prompt_tokens)&&<small>{num(b.prompt_tokens,0)} − {num(b.cache_read,0)}{Number(b.cache_write)>0?' − '+num(b.cache_write,0):''}</small>}{line.key==='input'&&b.usage_semantic==='anthropic'&&<small>Anthropic 输入不含缓存</small>}</td><td>{num(line.quantity,0)}</td><td>{money(line.unit_price_usd)}</td><td>{money(line.usd)}</td></tr>)}
+      {b.lines.map(line=><tr key={line.key}><td>{line.label}{line.key==='input'&&b.mode==='ratio'&&b.usage_semantic==='inclusive'&&present(b.prompt_tokens)&&<small>{num(b.prompt_tokens,0)} − {num(b.cache_read,0)}{Number(b.cache_write)>0?' − '+num(b.cache_write,0):''}</small>}{line.key==='input'&&b.mode==='ratio'&&b.usage_semantic==='anthropic'&&<small>Anthropic 输入不含缓存</small>}</td><td>{num(line.quantity,0)}</td><td>{price(line.unit_price_usd)}</td><td>{money(line.usd)}</td></tr>)}
       <tr className="ld-sum-row"><td colSpan={3}>按日志参数重算{b.status==='partial'?'基础费用':'合计'}</td><td>{money(b.recomputed_usd)}</td></tr>
     </tbody></table></div>
-    <div className="ld-formula" data-testid="billing-formula"><div className="ld-formula-caption">计算公式</div>
-      {tokens?<div className="ld-formula-text">({terms.length?terms.map(l=>num(l.quantity,0)+' × '+money(l.unit_price_usd)).join(' + '):'0'}) ÷ 1,000,000 × {num(b.group_ratio,6)}</div>:<div className="ld-formula-text">{num(b.lines[0]?.quantity,0)} 次 × {money(b.model_price)} × {num(b.group_ratio,6)}</div>}
-      <div className="ld-formula-text">= <strong>{money(b.recomputed_usd)}</strong></div>
-      <div className="ld-formula-text ld-formula-secondary">倍率前基础原价：{money(b.original_usd)}　·　理论额度（原始单位）：{num(b.recomputed_quota,6)} quota</div>
+    <div className="ld-formula" data-testid="billing-formula"><div className="ld-formula-caption">计费过程 · 本条日志实际数值{b.status==='partial'?'（基础费用参考）':''}</div>
+      {tokens?<div className="ld-formula-text">({terms.length?terms.map(l=>l.label+' '+num(l.quantity,0)+' tokens / 1M tokens × '+price(l.unit_price_usd)).join(' + '):'0'}) × {ratioLabel} {num(b.group_ratio,12)}</div>:<div className="ld-formula-text">{num(b.lines[0]?.quantity,0)} 次 × {price(b.model_price)} / 次 × {ratioLabel} {num(b.group_ratio,12)}</div>}
+      <div className="ld-formula-text">= <strong>{money(b.recomputed_usd)}</strong> <span>（重算{b.status==='partial'?'基础':''}费用）</span></div>
+      <div className="ld-formula-text ld-formula-secondary">倍率前基础原价：{money(b.original_usd)}　·　理论额度（原始单位）：{num(b.recomputed_quota,6)} quota</div><div className="ld-formula-text ld-formula-secondary">单价与金额为显示精度；实际扣费以日志记录额度为准。</div>
     </div>
    </>}
    {b.status==='matched'?<Notice kind="good"><strong>基础公式与记录额度一致（取整容差内）</strong><div>{b.reason}</div></Notice>:b.status==='different'?<Notice kind="warn"><strong>{demo?'演示记录与基础公式重算不同':'记录额度与基础公式重算不同'}</strong><div>记录 {money(b.recorded_usd)} · 重算 {money(b.recomputed_usd)} · 差额（重算 − 记录） {quotaCny(b.difference_quota,c)}。</div><div>{b.reason}</div></Notice>:<Notice kind="info"><strong>{b.status==='partial'?'仅展示可核实的基础费用':'无法完整重算结算金额'}</strong><div>{b.reason}</div></Notice>}
