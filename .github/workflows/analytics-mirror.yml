@@ -50,7 +50,8 @@ jobs:
         run: |
           docker exec ${{ job.services.postgres.id }} createdb -U fixture_admin analytics_error_cleanup_fixture
           docker build --target build -t analytics-site:cleanup-fixture-test analytics-site
-          docker run --rm --network host -e ANALYTICS_TEST_ERROR_CLEANUP_DSN -e ANALYTICS_TEST_ERROR_CLEANUP_ACK analytics-site:cleanup-fixture-test go test -mod=readonly ./internal/mirror -run '^TestErrorCleanupDisposableFixture
+          docker run --rm --network host -e ANALYTICS_TEST_ERROR_CLEANUP_DSN -e ANALYTICS_TEST_ERROR_CLEANUP_ACK analytics-site:cleanup-fixture-test go test -mod=readonly ./internal/mirror -run '^TestErrorCleanupDisposableFixture$' -count=1 -v
+      - name: Seed isolated synthetic PostgreSQL schema
         run: docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture < analytics-site/qa/mirror-fixture.sql
       - name: Start only isolated mirror service under 1C1GiB
         env:
