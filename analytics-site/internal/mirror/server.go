@@ -451,6 +451,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/preview",s.auth(s.previewErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/rules",s.auth(s.saveErrorAutoRule))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -1201,6 +1202,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
+ autoCleanupDone:=make(chan struct{})
+ go func(){defer close(autoCleanupDone);s.runErrorAutoScheduler(ctx)}()
+ defer func(){stop();<-autoCleanupDone}()
  logPruneDone:=make(chan struct{})
  go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
  defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
@@ -1222,6 +1226,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
   if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
+  <-autoCleanupDone
   if waitErr:=s.waitErrorCleanup(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e
