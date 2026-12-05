@@ -80,7 +80,7 @@ func NewCCHMirror(root string, source CCHSource, batchSize int, interval time.Du
 	if interval < 10*time.Second || interval > time.Hour { return nil, errors.New("invalid CCH mirror interval") }
 	root, err := filepath.Abs(filepath.Join(root, "cch"))
 	if err != nil { return nil, err }
-	for _, dir := range []string{root, filepath.Join(root, "requests"), filepath.Join(root, "attempts"), filepath.Join(root, "usage")} {
+	for _, dir := range []string{root, filepath.Join(root, "requests"), filepath.Join(root, "attempts"), filepath.Join(root, "usage"), filepath.Join(root, "snapshots"), filepath.Join(root, ".staging")} {
 		if err := os.MkdirAll(dir, 0700); err != nil { return nil, err }
 	}
 	m := &CCHMirror{Source: source, Root: root, BatchSize: batchSize, Interval: interval}
@@ -143,80 +143,103 @@ func (m *CCHMirror) Once(ctx context.Context) error {
 	}
 	cutoff := time.Now().Unix() - 60
 	if cutoff <= 0 { return nil }
-	var requestRows, attemptRows, usageRows int64
+
 	m.stateMu.RLock()
-	requestCursor := m.state.RequestCursor
+	persistedState := cloneCCHMirrorState(m.state)
 	m.stateMu.RUnlock()
-	requestQueryCursor := rewindCCHCursor(requestCursor)
+	baseManifest, err := m.loadManifest(persistedState)
+	if err != nil { return m.finishError(err) }
+
+	generation := fmt.Sprintf("%020d", time.Now().UnixNano())
+	stagingRoot := filepath.Join(m.Root, ".staging", generation)
+	finalRoot := filepath.Join(m.Root, "snapshots", generation)
+	for _, dir := range []string{filepath.Join(stagingRoot, "requests"), filepath.Join(stagingRoot, "attempts"), filepath.Join(stagingRoot, "usage")} {
+		if err := os.MkdirAll(dir, 0700); err != nil { return m.finishError(err) }
+	}
+	defer os.RemoveAll(stagingRoot)
+
+	nextManifest := baseManifest
+	nextManifest.Version = cchMirrorManifestVersion
+	nextManifest.Generation = generation
+	nextManifest.PublishedAt = time.Now().Unix()
+	requestRows, attemptRows, usageRows := int64(0), int64(0), int64(0)
+	requestQueryCursor := rewindCCHCursor(persistedState.RequestCursor)
 	for {
 		page, err := m.Source.PullRequests(ctx, requestQueryCursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
-			file, err := m.writeRequests(ctx, page.Rows)
+			rel, err := m.writeRequestsAt(ctx, stagingRoot, "requests", page.Rows)
 			if err != nil { return m.finishError(err) }
-			m.stateMu.Lock()
-			m.state.RequestFiles = append(m.state.RequestFiles, file)
-			m.stateMu.Unlock()
+			publishedRel := filepath.Join("snapshots", generation, rel)
+			nextManifest.RequestFiles = appendCCHFile(nextManifest.RequestFiles, publishedRel)
 			requestRows += int64(len(page.Rows))
 		}
 		if len(page.Attempts) > 0 {
-			file, err := m.writeAttempts(ctx, page.Attempts)
+			rel, err := m.writeAttemptsAt(ctx, stagingRoot, "attempts", page.Attempts)
 			if err != nil { return m.finishError(err) }
-			m.stateMu.Lock()
-			m.state.AttemptFiles = append(m.state.AttemptFiles, file)
-			m.stateMu.Unlock()
+			publishedRel := filepath.Join("snapshots", generation, rel)
+			nextManifest.AttemptFiles = appendCCHFile(nextManifest.AttemptFiles, publishedRel)
 			attemptRows += int64(len(page.Attempts))
 		}
 		if !page.Exhausted && page.Next == requestQueryCursor {
 			return m.finishError(errors.New("CCH request cursor did not advance"))
 		}
-		m.stateMu.Lock()
-		m.state.RequestCursor = page.Next
-		m.stateMu.Unlock()
-		if err := m.saveState(); err != nil { return m.finishError(err) }
 		requestQueryCursor = page.Next
 		if page.Exhausted { break }
 	}
-	m.stateMu.RLock()
-	usageCursor := m.state.UsageCursor
-	m.stateMu.RUnlock()
-	usageQueryCursor := rewindCCHCursor(usageCursor)
+	usageQueryCursor := rewindCCHCursor(persistedState.UsageCursor)
 	for {
 		page, err := m.Source.PullUsage(ctx, usageQueryCursor, cutoff, m.BatchSize)
 		if err != nil { return m.finishError(err) }
 		if len(page.Rows) > 0 {
-			file, err := m.writeUsage(ctx, page.Rows)
+			rel, err := m.writeUsageAt(ctx, stagingRoot, "usage", page.Rows)
 			if err != nil { return m.finishError(err) }
-			m.stateMu.Lock()
-			m.state.UsageFiles = append(m.state.UsageFiles, file)
-			m.stateMu.Unlock()
+			publishedRel := filepath.Join("snapshots", generation, rel)
+			nextManifest.UsageFiles = appendCCHFile(nextManifest.UsageFiles, publishedRel)
 			usageRows += int64(len(page.Rows))
 		}
 		if !page.Exhausted && page.Next == usageQueryCursor {
 			return m.finishError(errors.New("CCH usage cursor did not advance"))
 		}
-		m.stateMu.Lock()
-		m.state.UsageCursor = page.Next
-		m.stateMu.Unlock()
-		if err := m.saveState(); err != nil { return m.finishError(err) }
 		usageQueryCursor = page.Next
 		if page.Exhausted { break }
 	}
+
+	nextManifest.RequestCursor = requestQueryCursor
+	nextManifest.UsageCursor = usageQueryCursor
+	nextManifest.RequestRows += requestRows
+	nextManifest.AttemptRows += attemptRows
+	nextManifest.UsageRows += usageRows
+	nextState := persistedState
+	nextState.Version = cchMirrorStateVersion
+	nextState.RequestFiles = append([]string(nil), nextManifest.RequestFiles...)
+	nextState.AttemptFiles = append([]string(nil), nextManifest.AttemptFiles...)
+	nextState.UsageFiles = append([]string(nil), nextManifest.UsageFiles...)
+	nextState.RequestRows = nextManifest.RequestRows
+	nextState.AttemptRows = nextManifest.AttemptRows
+	nextState.UsageRows = nextManifest.UsageRows
+	nextState.RequestCursor = requestQueryCursor
+	nextState.UsageCursor = usageQueryCursor
+	nextState.UpdatedAt = time.Now().Unix()
+
+	if err := os.Rename(stagingRoot, finalRoot); err != nil {
+		return m.finishError(errors.New("CCH mirror snapshot publish failed"))
+	}
+	if err := m.saveManifest(nextManifest); err != nil {
+		return m.finishError(err)
+	}
+	if err := m.saveStateValue(nextState); err != nil {
+		return m.finishError(err)
+	}
 	m.stateMu.Lock()
-	m.state.RequestRows += requestRows
-	m.state.AttemptRows += attemptRows
-	m.state.UsageRows += usageRows
-	m.state.UpdatedAt = time.Now().Unix()
-	requestTotal, attemptTotal, usageTotal := m.state.RequestRows, m.state.AttemptRows, m.state.UsageRows
-	requestCursor, usageCursor = m.state.RequestCursor, m.state.UsageCursor
+	m.state = nextState
 	m.stateMu.Unlock()
-	if err := m.saveState(); err != nil { return m.finishError(err) }
 	m.mu.Lock()
-	m.status.RequestRows = requestTotal
-	m.status.AttemptRows = attemptTotal
-	m.status.UsageRows = usageTotal
-	m.status.RequestCursor = requestCursor
-	m.status.UsageCursor = usageCursor
+	m.status.RequestRows = nextState.RequestRows
+	m.status.AttemptRows = nextState.AttemptRows
+	m.status.UsageRows = nextState.UsageRows
+	m.status.RequestCursor = nextState.RequestCursor
+	m.status.UsageCursor = nextState.UsageCursor
 	m.status.DataAsOf = cutoff
 	m.mu.Unlock()
 	return nil
@@ -229,11 +252,60 @@ func (m *CCHMirror) finishError(err error) error {
 	return err
 }
 
+func cloneCCHMirrorState(state CCHMirrorState) CCHMirrorState {
+	state.RequestFiles = append([]string(nil), state.RequestFiles...)
+	state.AttemptFiles = append([]string(nil), state.AttemptFiles...)
+	state.UsageFiles = append([]string(nil), state.UsageFiles...)
+	return state
+}
+
+func appendCCHFile(files []string, path string) []string {
+	for _, existing := range files {
+		if existing == path { return files }
+	}
+	return append(files, path)
+}
+
+func (m *CCHMirror) loadManifest(state CCHMirrorState) (CCHMirrorManifest, error) {
+	data, err := os.ReadFile(filepath.Join(m.Root, "manifest.json"))
+	if err == nil {
+		var manifest CCHMirrorManifest
+		if err := json.Unmarshal(data, &manifest); err != nil || manifest.Version != cchMirrorManifestVersion {
+			return CCHMirrorManifest{}, errors.New("invalid CCH mirror manifest")
+		}
+		return manifest, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) { return CCHMirrorManifest{}, err }
+	return CCHMirrorManifest{
+		Version: cchMirrorManifestVersion,
+		Generation: "legacy",
+		RequestFiles: append([]string(nil), state.RequestFiles...),
+		AttemptFiles: append([]string(nil), state.AttemptFiles...),
+		UsageFiles: append([]string(nil), state.UsageFiles...),
+		RequestRows: state.RequestRows,
+		AttemptRows: state.AttemptRows,
+		UsageRows: state.UsageRows,
+		RequestCursor: state.RequestCursor,
+		UsageCursor: state.UsageCursor,
+	}, nil
+}
+
+func (m *CCHMirror) saveManifest(manifest CCHMirrorManifest) error {
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil { return err }
+	tmp := filepath.Join(m.Root, ".manifest.tmp")
+	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil { return err }
+	return os.Rename(tmp, filepath.Join(m.Root, "manifest.json"))
+}
+
 func (m *CCHMirror) saveState() error {
 	m.stateMu.RLock()
-	state := m.state
+	state := cloneCCHMirrorState(m.state)
 	m.stateMu.RUnlock()
-	state.Version = cchMirrorStateVersion
+	return m.saveStateValue(state)
+}
+
+func (m *CCHMirror) saveStateValue(state CCHMirrorState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil { return err }
 	tmp := filepath.Join(m.Root, ".state.tmp")
@@ -246,8 +318,11 @@ const cchAttemptParquetSchema = `source_site_id VARCHAR,cch_request_id VARCHAR,a
 const cchUsageParquetSchema = `source_site_id VARCHAR,request_id VARCHAR,cch_request_id VARCHAR,usage_ledger_id BIGINT,prompt_tokens BIGINT,completion_tokens BIGINT,cache_read_tokens BIGINT,cache_creation_tokens BIGINT,cache_creation_5m_tokens BIGINT,cache_creation_1h_tokens BIGINT,cost_usd DOUBLE,status_code INTEGER,is_success BOOLEAN,created_at BIGINT,updated_at BIGINT`
 
 func (m *CCHMirror) writeRequests(ctx context.Context, rows []CCHRequestFact) (string, error) {
-	rel := filepath.Join("requests", fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
-	return m.writeParquet(ctx, rel, cchRequestParquetSchema, func(stmt *sql.Stmt) error {
+	return m.writeRequestsAt(ctx, m.Root, "requests", rows)
+}
+func (m *CCHMirror) writeRequestsAt(ctx context.Context, root, dir string, rows []CCHRequestFact) (string, error) {
+	rel := filepath.Join(dir, fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
+	return rel, m.writeParquet(ctx, root, rel, cchRequestParquetSchema, func(stmt *sql.Stmt) error {
 		for _, r := range rows {
 			if _, err := stmt.ExecContext(ctx, r.SourceSite,r.SourceRowID,r.CCHRequestID,r.UpstreamRequestID,r.CreatedAt,r.UpdatedAt,intPtrValue(r.FinalStatusCode),r.ErrorMessage,r.Fake200Detected,r.Fake200Code,r.Fake200StatusInferred,r.Fake200Evidence,intPtrValue(r.EffectiveStatusCode),r.FallbackSucceeded,r.TerminalFailure,r.CostUSD,r.ProviderChainJSON); err != nil { return err }
 		}
@@ -255,8 +330,11 @@ func (m *CCHMirror) writeRequests(ctx context.Context, rows []CCHRequestFact) (s
 	})
 }
 func (m *CCHMirror) writeAttempts(ctx context.Context, rows []CCHProviderAttemptFact) (string, error) {
-	rel := filepath.Join("attempts", fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
-	return m.writeParquet(ctx, rel, cchAttemptParquetSchema, func(stmt *sql.Stmt) error {
+	return m.writeAttemptsAt(ctx, m.Root, "attempts", rows)
+}
+func (m *CCHMirror) writeAttemptsAt(ctx context.Context, root, dir string, rows []CCHProviderAttemptFact) (string, error) {
+	rel := filepath.Join(dir, fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
+	return rel, m.writeParquet(ctx, root, rel, cchAttemptParquetSchema, func(stmt *sql.Stmt) error {
 		for _, r := range rows {
 			if _, err := stmt.ExecContext(ctx, r.SourceSite,r.CCHRequestID,r.AttemptIndex,r.UpstreamRequestID,intPtrValue(r.StatusCode),r.StatusCodeInferred,r.Fake200Detected,r.Fake200Code,r.ErrorMessage,r.RetryReason,r.IsFinalAttempt); err != nil { return err }
 		}
@@ -264,8 +342,11 @@ func (m *CCHMirror) writeAttempts(ctx context.Context, rows []CCHProviderAttempt
 	})
 }
 func (m *CCHMirror) writeUsage(ctx context.Context, rows []CCHUsageFact) (string, error) {
-	rel := filepath.Join("usage", fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
-	return m.writeParquet(ctx, rel, cchUsageParquetSchema, func(stmt *sql.Stmt) error {
+	return m.writeUsageAt(ctx, m.Root, "usage", rows)
+}
+func (m *CCHMirror) writeUsageAt(ctx context.Context, root, dir string, rows []CCHUsageFact) (string, error) {
+	rel := filepath.Join(dir, fmt.Sprintf("%020d.parquet", time.Now().UnixNano()))
+	return rel, m.writeParquet(ctx, root, rel, cchUsageParquetSchema, func(stmt *sql.Stmt) error {
 		for _, r := range rows {
 			if _, err := stmt.ExecContext(ctx, r.SourceSite,r.RequestID,r.CCHRequestID,r.UsageLedgerID,r.PromptTokens,r.CompletionTokens,r.CacheReadTokens,r.CacheCreationTokens,r.CacheCreation5mTokens,r.CacheCreation1hTokens,r.CostUSD,intPtrValue(r.StatusCode),r.IsSuccess,r.CreatedAt,r.UpdatedAt); err != nil { return err }
 		}
@@ -276,8 +357,8 @@ func intPtrValue(value *int) any {
 	if value == nil { return nil }
 	return *value
 }
-func (m *CCHMirror) writeParquet(ctx context.Context, rel, schema string, insert func(*sql.Stmt) error) (string, error) {
-	abs := filepath.Join(m.Root, rel)
+func (m *CCHMirror) writeParquet(ctx context.Context, root, rel, schema string, insert func(*sql.Stmt) error) error {
+	abs := filepath.Join(root, rel)
 	tmp := abs + ".tmp"
 	if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil { return "", err }
 	_ = os.Remove(tmp)
