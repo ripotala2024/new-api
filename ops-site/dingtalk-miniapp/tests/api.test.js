@@ -7,6 +7,8 @@ let bindingState = '';
 let stored;
 let rejectNext = false;
 let sdkErrorNext = false;
+let socketClosedNext = false;
+let expectDT = false;
 let probeState = "expired";
 let rejectAlways = false;
 let requestCalls = 0;
@@ -43,6 +45,15 @@ let requestCalls = 0;
       assert.strictEqual(typeof opts.data, 'string', 'JSON body must be explicitly serialized');
       assert.doesNotThrow(() => JSON.parse(opts.data));
     }
+    if (expectDT) {
+      assert.strictEqual(opts.impl, 'dt');
+      expectDT = false;
+    }
+    if (socketClosedNext) {
+      socketClosedNext = false;
+      if (opts.method === 'GET') expectDT = true;
+      return opts.fail({ error: 12, errorMsg: 'socket is closed' });
+    }
     if (path === "/api/dingtalk/miniapp/session") {
       opts.success({ status: 200, data: { state: probeState } });
     } else if (sdkErrorNext) {
@@ -75,6 +86,16 @@ async function run() {
   assert.strictEqual(loginCalls, 1);
   assert.strictEqual(ui.can(result[2], 'errmon'), true);
   assert.strictEqual(ui.can(result[2], 'userbalance'), false);
+  let beforeSocket = requestCalls;
+  socketClosedNext = true;
+  assert.deepStrictEqual(await api.call('/one'), {ok: true});
+  assert.strictEqual(requestCalls - beforeSocket, 2, 'socket error retries a read once');
+  assert.strictEqual(authCalls, 1, 'transport recovery does not exchange an auth code');
+  assert.strictEqual(expectDT, false);
+  beforeSocket = requestCalls;
+  socketClosedNext = true;
+  await assert.rejects(api.call('/write', {method:'POST'}), e => e.sdkCode === 12);
+  assert.strictEqual(requestCalls - beforeSocket, 1, 'socket error must not replay a write');
 
   rejectNext = true;
   assert.deepStrictEqual(await api.call('/one'), { ok: true });

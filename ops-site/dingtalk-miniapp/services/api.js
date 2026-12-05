@@ -55,9 +55,17 @@ function storedSession() {
     try {
       const result = dd.getStorageSync({ key: TOKEN_KEY });
       session = result && result.data;
+      if (typeof session === 'string') {
+        try { session = JSON.parse(session); } catch (_) { session = null; }
+      }
     } catch (_) {}
   }
-  return session && session.scope === scope() && typeof session.token === 'string' ? session : null;
+  if (!session || session.scope !== scope() || typeof session.token !== 'string' ||
+      !session.token || !Number.isFinite(session.expiresAt)) return null;
+  // Restore once into native memory: subsequent resume checks must not depend
+  // on a temporarily unavailable storage bridge.
+  memorySession = session;
+  return session;
 }
 
 function saveSession(data) {
@@ -131,6 +139,7 @@ function request(path, options, token) {
     const timer = setTimeout(() => finish(reject, authError('network', 'network_timeout', '连接运管站超时，请重试。')), 17000);
     try { dd.httpRequest({
       url: base + path, method, data, headers, timeout: 15000, dataType: 'text',
+      ...(opts.transport === 'dt' ? { impl: 'dt' } : {}),
       success(res) {
         const status = Number(res.status || res.statusCode || 0);
         if (status < 200 || status >= 300) {
@@ -155,7 +164,14 @@ function request(path, options, token) {
           finish(reject, authError('network', 'http_status_unknown', '运管站返回异常 HTTP 状态，请检查登录诊断。', { sdkCode: 19 }));
           return;
         }
-        finish(reject, nativeError(error, 'network'));
+        const native = nativeError(error, 'network');
+        // DingTalk documents impl=dt for error 12 (socket is closed).
+        // Retry only reads and only once; never replay an auth code or write.
+        if ((method === 'GET' || method === 'HEAD') && native.sdkCode === 12 && opts.transport !== 'dt') {
+          finish(resolve, request(path, Object.assign({}, opts, { transport: 'dt' }), token));
+          return;
+        }
+        finish(reject, native);
       }
     }); } catch (_) {
       finish(reject, authError('network', 'sdk_exception', '钉钉网络接口调用异常，请检查客户端和可信域名。'));

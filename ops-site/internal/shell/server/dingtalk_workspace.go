@@ -49,21 +49,21 @@ const miniappReauthHTML = `<!doctype html>
 <script>
 (function(){
 var sent=false;
-function retry(){
+function retry(manual){
   try {
     if(window.dd&&typeof window.dd.postMessage==='function'){
-      window.dd.postMessage({type:'ops-reauth-v1'});
+      window.dd.postMessage({type:'ops-reauth-v1',manual:manual===true});
       sent=true;
-      document.getElementById('status').textContent='正在重新验证身份，请稍候。';
+      document.getElementById('status').textContent='正在恢复网页会话，请稍候。';
       return;
     }
   }catch(_){}
   document.getElementById('status').textContent='请关闭小程序后重新进入，系统会自动检查身份。';
 }
-document.getElementById('retry').onclick=retry;
+document.getElementById('retry').onclick=function(){retry(true)};
 var script=document.createElement('script');
 script.src='https://appx/web-view.min.js';
-script.onload=function(){if(!sent)retry()};
+script.onload=function(){if(!sent)retry(false)};
 script.onerror=function(){document.getElementById('status').textContent='请关闭小程序后重新进入，系统会自动检查身份。'};
 document.head.appendChild(script);
 })();

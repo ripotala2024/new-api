@@ -153,6 +153,12 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   // 150px height. Keep the embedded document scrollable and its cache intact.
   dingTalkMode=true
   const mobile=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true,hasTouch:true,ignoreHTTPSErrors:true})
+  await mobile.addInitScript(()=>{
+   if(window===window.top){
+    window.__opsBridgeMessages=[]
+    window.dd={postMessage:message=>window.__opsBridgeMessages.push(message)}
+   }
+  })
   page=await mobile.newPage()
   const mobileErrors=[]
   page.on('pageerror',e=>mobileErrors.push(e.message))
@@ -191,6 +197,8 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   }
   await page.goto(parentOrigin+'/app/?client=dingtalk#'+encodeURIComponent('/analytics/embed?page=overview'))
   let mobileOverview=await openMobile('overview')
+  await page.waitForFunction(()=>window.__opsBridgeMessages.some(message=>message.type==='ops-web-ready-v1'))
+  assert.ok(await page.evaluate(()=>window.__opsBridgeMessages.every(message=>Object.keys(message).length===1&&message.type==='ops-web-ready-v1')),'ready bridge must never contain credentials or business data')
   const mobileBoot=await mobileOverview.evaluate(()=>window.boot)
   assert.ok(await mobileOverview.evaluate(()=>document.documentElement.scrollHeight>window.innerHeight),'embedded analytics must scroll inside the full-height frame')
   await mobileOverview.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight))

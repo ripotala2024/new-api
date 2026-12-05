@@ -931,6 +931,21 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 	username, target, webToken, expiresAt, ok := s.opts.DingTalk.ConsumeWebSession(r.URL.Query().Get("code"))
 	if !ok {
 		if r.URL.Query().Get("client")=="dingtalk" {
+			// A native WebView may reload its original src after being suspended.
+			// A consumed/expired handoff is never a credential again. Only an
+			// independently valid, current scoped WebView cookie can resume it.
+			if ck,err:=r.Cookie(auth.CookieName);err==nil {
+				if user,valid:=s.opts.DingTalk.VerifyWebCookie(ck.Value);valid {
+					if _,_,enabled:=s.userPermMap(user);enabled {
+						check:=withVerifiedDingTalkUser(r,user)
+						s.opts.Logger.Info("dingtalk webview resume", "state","cookie_reused")
+						w.Header().Set("Location",shell.AppPath+"?client=dingtalk#"+url.PathEscape(s.miniappWorkspaceStart(check)))
+						w.WriteHeader(http.StatusFound)
+						return
+					}
+				}
+			}
+			s.opts.Logger.Info("dingtalk webview resume", "state","reauth_required")
 			http.Redirect(w,r,miniappReauthPath,http.StatusFound)
 			return
 		}
@@ -951,6 +966,20 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 		Name: auth.CookieName, Value: webToken, Path: "/",
 		// DingTalk always uses an HTTPS public endpoint, including when TLS terminates at WAF.
 		Expires: expiresAt, HttpOnly: true, Secure: strings.HasPrefix(webToken, "dt.") || r.TLS != nil, SameSite: http.SameSiteLaxMode,
+	}
+	// Max-Age avoids premature client-side expiry from mobile clock skew.
+	// It never extends the server-verified native session or key-rotation grace.
+	if strings.HasPrefix(webToken,"dt.") {
+		remaining:=int(time.Until(expiresAt)/time.Second)
+		if remaining<=0 {
+			if r.URL.Query().Get("client")=="dingtalk" {
+				http.Redirect(w,r,miniappReauthPath,http.StatusFound)
+			} else {
+				http.Error(w,"expired web session",http.StatusUnauthorized)
+			}
+			return
+		}
+		cookie.MaxAge=remaining
 	}
 	// 兑换时再次按当前权限检查目的页，防止发码后撤权。
 	check := r.Clone(r.Context())
