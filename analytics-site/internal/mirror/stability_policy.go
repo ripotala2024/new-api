@@ -75,8 +75,9 @@ func(s *Store) awaitResourceAdmission(ctx context.Context)(ResourceSample,error)
 // Immutable gate wiring before any worker/HTTP handler starts.
 func configureResourceStores(main,customer *Store,r *memoryRecovery){
  main.resourceManaged=true;main.recovery=r;main.resourceLane="admin"
+ main.governor=newResourceGovernor()
  if customer!=nil{
-  customer.resourceManaged=true;customer.recovery=r;customer.resourceLane="customer"
+  customer.resourceManaged=true;customer.recovery=r;customer.resourceLane="customer";customer.governor=main.governor
   if r.strategy==strategyStable{customer.gate=main.gate}
  }
 }

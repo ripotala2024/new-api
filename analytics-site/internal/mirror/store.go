@@ -50,6 +50,7 @@ type Store struct{
  resourceManaged bool // immutable after managed service startup
  recovery *memoryRecovery
  resourceLane string
+ governor *resourceGovernor // shared across managed stores; immutable after startup
  readCancel context.CancelCauseFunc // protected by engineMu
  jobMemory memoryObservation
 	mu sync.RWMutex
@@ -107,6 +108,10 @@ func(s *Store) Version(id string)(Manifest,error){
 func(s *Store) acquire(ctx context.Context)error{
 	s.waiting.Add(1);defer s.waiting.Add(-1)
  if s.stableResources(){s.recovery.waiters.Add(1);defer s.recovery.waiters.Add(-1)}
+ if s.governor!=nil{
+  if e:=s.governor.acquire(ctx,s.gate,taskFromContext(ctx,resourceControl));e!=nil{return e}
+  if e:=ctx.Err();e!=nil{s.release();return e};return nil
+ }
 	if e:=ctx.Err();e!=nil{return e}
 	select{
 	case s.gate<-struct{}{}:
@@ -120,6 +125,10 @@ func(s *Store) acquire(ctx context.Context)error{
 // Count scans are low-priority engine slices. Never join the normal waiter
 // queue: let already waiting reads/writes take the next available slot.
 func(s *Store) acquireCountSlice(ctx context.Context)error{
+ if s.governor!=nil{
+  if e:=s.governor.acquire(ctx,s.gate,taskFromContext(ctx,resourceCount));e!=nil{return e}
+  if e:=ctx.Err();e!=nil{s.release();return e};return nil
+ }
  ticker:=time.NewTicker(10*time.Millisecond);defer ticker.Stop()
  for{
   if e:=ctx.Err();e!=nil{return e}
@@ -136,7 +145,11 @@ func(s *Store) acquireCountSlice(ctx context.Context)error{
   select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}
  }
 }
-func(s *Store) release(){<-s.gate}
+func(s *Store) release(){<-s.gate;if s.governor!=nil{s.governor.signal()}}
+func(s *Store) tryAcquireIdle()bool{
+ if s.governor!=nil{return s.governor.tryIdle(s.gate)}
+ select{case s.gate<-struct{}{}:return true;default:return false}
+}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){
 	return s.dbBudget(ctx,s.Budget())
 }
@@ -182,6 +195,7 @@ func(s *Store) readCountSlice(ctx context.Context,fn func(context.Context,*sql.D
  return s.readWithAdmission(ctx,s.acquireCountSlice,logCountSliceTimeout,fn)
 }
 func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)error,slice time.Duration,fn func(context.Context,*sql.DB)error)(err error){
+ ctx=withResourceTask(ctx,s.readTask(ctx,slice>0))
  reportQueryPhase(ctx,"engine_wait",0,0)
  if err=admit(ctx);err!=nil{return fmt.Errorf("engine gate: %w",err)};defer s.release()
  if slice>0{
@@ -205,6 +219,7 @@ func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)
  }
  task:="read"
  if _,ok:=ctx.Value(exportReadKey{}).(bool);ok{b.Threads=1;task="export"}
+ b,releaseLease,err:=s.leaseEngine(ctx,b,true);if err!=nil{return err};defer releaseLease()
  start:=s.startEngineJob(task)
  s.setActiveBudget(b)
  var cancelRead context.CancelCauseFunc
@@ -284,6 +299,8 @@ func dropIncoming(ctx context.Context,db *sql.DB)error{
 }
 type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string; Timing *bulkPageTiming; AdaptiveCatchup *CatchupTuning; OnAdmitted func(EngineBudget)}
 func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
+ task:=resourceSync;if len(options)>0{task=resourceMaintenance}
+ ctx=withResourceTask(ctx,taskFromContext(ctx,task))
  gateStarted:=time.Now()
  if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
  if len(options)>0{recordBulkDuration(options[0].Timing,"gate",gateStarted)}
@@ -303,6 +320,10 @@ func(s *Store) applyWithCoverageHeld(ctx context.Context,batches map[string][]Ro
    opt.Budget,err=s.recovery.catchup.admit(time.Now(),*opt.AdaptiveCatchup,opt.Budget,sample);if err!=nil{return s.Current(),err}
   }else if len(options)==0{opt.Budget,err=strategyReadBudget(strategy,opt.Budget,sample);if err!=nil{return s.Current(),err}}
  }
+ task:=resourceSync;if len(options)>0{task=resourceMaintenance}
+ ctx=withResourceTask(ctx,taskFromContext(ctx,task))
+ var releaseLease func()
+ opt.Budget,releaseLease,err=s.leaseEngine(ctx,opt.Budget,len(options)==0);if err!=nil{return s.Current(),err};defer releaseLease()
 	start:=s.startEngineJob("write")
 	s.setActiveBudget(opt.Budget)
 	var db *sql.DB

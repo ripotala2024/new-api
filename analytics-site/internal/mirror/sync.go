@@ -182,6 +182,7 @@ func(s *Syncer) Once(ctx context.Context)(Manifest,error){
 // The same implementation is exercised with a bounded synthetic source in
 // tests. Only the real source and clock are selected by the public entry.
 func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(m Manifest,err error){
+ ctx=withResourceTask(ctx,resourceSync)
 	s.mu.Lock();if s.status.Running||s.status.Paused||s.status.PGMaintenanceHold{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
 	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;before:=s.beforeSync;s.status.CatchupTuning=nil;s.mu.Unlock()
  if before!=nil{before()}
@@ -215,7 +216,10 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
   // Bound raw bytes as well as rows; a round can buffer several kinds.
   ctx=context.WithValue(ctx,sourceBatchMBKey{},defaultSourceBatchMB)
  }else{
-  if s.Store.resourceManaged{level=memoryPressureLevel(resourceSample());if level>=4{return old,errResourcePressure}}
+  if s.Store.resourceManaged{
+   level=memoryPressureLevel(resourceSample());if level>=4{return old,errResourcePressure}
+   ctx=context.WithValue(ctx,sourceBatchMBKey{},defaultSourceBatchMB)
+  }
   batchSize=adaptiveSyncBatch(batchSize,level)
  }
  // Do not collect further pages while existing anonymous memory is already
@@ -231,6 +235,10 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
     tuning.MemoryMB=min(tuning.MemoryMB,256);if memoryPressureLevel(sample)>=1{tuning.MemoryMB=min(tuning.MemoryMB,192)}
     tuning.UpdatedAt=time.Now().Unix();s.setCatchupTuning(tuning)
    }
+  }else if s.Store.resourceManaged{
+   level=max(level,memoryPressureLevel(resourceSample()))
+   if level>=4{return errResourcePressure}
+   batchSize=adaptiveSyncBatch(batchSize,level)
   }
   return nil
  }
@@ -566,6 +574,8 @@ func finishBulkState(status *SyncStatus,cp *BulkCheckpoint,result string,stopReq
 
 func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
  s.mu.Lock();cp:=cloneBulkCheckpoint(s.bulkCheckpoint);budget:=s.bulkBudget;s.mu.Unlock()
+ // Authorized catch-up is a maintenance task; ordinary sync keeps priority.
+ ctx=withResourceTask(ctx,resourceMaintenance)
  total=cp.Rows
  recentTimings:=make([]bulkPageTiming,0,20)
  defer func(){
@@ -642,6 +652,10 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
        effective=min(effective,1000)
        if memoryPressureLevel(sample)>=1{effective=min(effective,500)}
       }
+     }else if s.Store.resourceManaged{
+      level:=memoryPressureLevel(resourceSample())
+      if level>=4{return false,errResourcePressure}
+      effective=adaptiveSyncBatch(effective,level)
      }
      gateWait:=time.Since(gateStarted)
      releaseAttempt:=func(){release();release=func(){}}

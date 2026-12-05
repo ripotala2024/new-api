@@ -42,13 +42,15 @@ func(s *Store) repairConsistencyDays(ctx context.Context,expected string,source 
   if e!=nil||dt.Format(time.DateOnly)!=d.Date||!kindValid(d.Kind)||!d.Covered||d.matches()||d.PGRows<=0||d.PGDuplicates!=0||len(d.SourceDigest)!=64||selected[key]{return Manifest{},errConsistencyUnsafe}
   selected[key]=true
  }
+ ctx=withResourceTask(ctx,resourceMaintenance)
  if e:=s.acquire(ctx);e!=nil{return Manifest{},e};defer s.release()
  prior:=s.Current()
  if prior.ID!=expected||prior.Bulk!=nil{return prior,errConsistencyChanged}
  for _,d:=range targets{dt,_:=time.ParseInLocation(time.DateOnly,d.Date,tz);if dt.Unix()<prior.CoverageStart||dt.Unix()+86400>prior.DataAsOf{return prior,errConsistencyChanged}}
  if e:=inventoryForBootstrap(ctx,source);e!=nil{return prior,e}
  if s.stableResources(){if _,e:=s.awaitResourceAdmission(ctx);e!=nil{return prior,e}}
- start:=s.startEngineJob("write");budget:=s.maintenanceBudget();s.setActiveBudget(budget)
+ budget,releaseLease,e:=s.leaseEngine(ctx,s.maintenanceBudget(),false);if e!=nil{return prior,e};defer releaseLease()
+ start:=s.startEngineJob("write");s.setActiveBudget(budget)
  var db *sql.DB
  defer func(){s.finishEngineJob(ctx,db,start,err)}()
  db,err=s.dbBudget(ctx,budget);if err!=nil{return prior,err}

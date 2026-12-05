@@ -131,7 +131,7 @@ func(s *Server) gcSweep(ctx context.Context,p *snapshotgc.Plan)(snapshotgc.Resul
 	if !s.gcEligible()||s.store.waiting.Load()>0||!s.syncer.mu.TryLock(){return empty,errSnapshotGCDeferred}
 	defer s.syncer.mu.Unlock()
 	if s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.syncer.activationPending||s.activationBlocked(){return empty,errSnapshotGCDeferred}
-	select{case s.store.gate<-struct{}{}:defer s.store.release();default:return empty,errSnapshotGCDeferred}
+	if !s.store.tryAcquireIdle(){return empty,errSnapshotGCDeferred};defer s.store.release()
 	// No publication or maintenance writer can now start. Do not block new
 	// HTTP admission during the scan; fence lease registration only for this
 	// bounded sweep and recompute roots. Any older new lease aborts the plan.
