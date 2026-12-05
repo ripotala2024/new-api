@@ -156,7 +156,7 @@ func embeddedRouteAllowed(r *http.Request)bool{
  parts:=strings.Split(strings.TrimPrefix(p,apiPrefix+"/"),"/")
  switch r.Method{
  case "GET":
-  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"||p==apiPrefix+"/bills"{return true}
+  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"||p==apiPrefix+"/traffic/trend"||p==apiPrefix+"/bills"{return true}
   if !strings.HasPrefix(p,apiPrefix+"/"){return false}
   return (len(parts)==3&&parts[0]=="queries"&&parts[1]!=""&&parts[2]!="")||
    (len(parts)==2&&parts[0]=="query-jobs"&&parts[1]!="")||
