@@ -90,6 +90,11 @@ try{
  const formula=await inspector.getByTestId('billing-formula').innerText()
  assert.ok(formula.includes(cny.format(728/500000*6.9)),formula)
  assert.match(formula,/728/)
+ assert.match(formula,/非缓存输入 80 tokens \/ 1M tokens × .*27\.600000/)
+ assert.match(formula,/输出 25 tokens \/ 1M tokens × .*110\.400000/)
+ assert.match(formula,/缓存读取 20 tokens \/ 1M tokens × .*2\.760000/)
+ assert.match(formula,/分组倍率 2/)
+ assert.match(formula,/实际扣费以日志记录额度为准/)
  assert.match(await inspector.innerText(),/记录额度与基础公式重算不同/)
  for(const heading of ['费用计算明细','Token 用量','请求信息','请求性能','模型与渠道']){
   await inspector.getByRole('heading',{name:heading,exact:true}).waitFor()

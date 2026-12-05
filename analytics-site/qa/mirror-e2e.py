@@ -60,7 +60,22 @@ def check():
         raise AssertionError("unauthenticated log export list succeeded")
     except urllib.error.HTTPError as exc:
         assert exc.code==401,exc.code
+    try:
+        request("/traffic/trend")
+        raise AssertionError("unauthenticated traffic request succeeded")
+    except urllib.error.HTTPError as exc:
+        assert exc.code==401,exc.code
     request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    # No dedicated New API HTTP origin or admin credential is configured.
+    # This is sourced directly from quota_data, not the mirror logs or snapshots.
+    traffic=request("/traffic/trend")
+    assert traffic["status"]=="ok",traffic
+    chart=traffic["data"]
+    assert len(chart["buckets"])==48 and chart["buckets"][-1]["partial"],chart
+    assert sum(b["total"] for b in chart["buckets"])==28,chart
+    assert sorted(b["total"] for b in chart["buckets"] if b["reported"])==[8,20],chart
+    assert sum(m["counts"][i] for m in chart["models"] if m["name"]=="traffic-a" for i in range(48))==25,chart
+    assert request("/traffic/trend")["data"]==chart
     status=request("/status")
     assert status["mode"]=="mirror" and status["redis_ok"],status
     assert status["settings"]["SyncIntervalSeconds"]==120

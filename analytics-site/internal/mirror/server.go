@@ -167,6 +167,7 @@ type Server struct {
 	storageMu sync.Mutex
 	lastStorage StorageInfo
  snapshotGC *snapshotGCController
+ traffic *trafficService
 	backups      backupGate
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
@@ -207,6 +208,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	s.jobs=NewQueryJobs()
  s.jobs.gcScope=store.beginGCScope
  s.snapshotGC=newSnapshotGCController(o.SnapshotGC)
+ if o.Mode=="mirror"{s.traffic=newTrafficService(o.Source)}
  if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {
@@ -372,6 +374,7 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/traffic/trend",s.auth(s.trafficTrend))
  m.HandleFunc("GET "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCAction))
  m.HandleFunc("GET "+apiPrefix+"/admin/resources/restart",s.auth(s.resourceRestartStatus))
