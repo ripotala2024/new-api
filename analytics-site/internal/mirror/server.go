@@ -172,6 +172,7 @@ type Server struct {
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
  pgMaint *pgMaintenance
+ errLogs *errorGovernance
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
@@ -224,6 +225,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
  }
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  if e:=s.initPGMaintenance();e!=nil{return nil,e}
+ if e:=s.initErrorGovernance();e!=nil{return nil,e}
  s.kube,err=newKubeConfigClient();if err!=nil{s.kubeError=err.Error()}
  s.routes(assets)
 	return s, nil
@@ -441,6 +443,11 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/cancel",s.auth(s.cancelPGMaintenance))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance",s.auth(s.errorGovernanceStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/clusters",s.auth(s.startErrorClusters))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/preview",s.auth(s.previewErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -1210,6 +1217,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
   if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
+  if waitErr:=s.waitErrorCleanup(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e
 	case e := <-errc:

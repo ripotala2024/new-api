@@ -43,6 +43,14 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - name: Build independent image with embedded Tailwind frontend
         run: docker build -t analytics-site:mirror-test analytics-site
+      - name: Verify error cleanup against a separate disposable PostgreSQL database
+        env:
+          ANALYTICS_TEST_ERROR_CLEANUP_DSN: postgres://fixture_admin:fixture-admin-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_error_cleanup_fixture?sslmode=disable
+          ANALYTICS_TEST_ERROR_CLEANUP_ACK: disposable-fixture
+        run: |
+          docker exec ${{ job.services.postgres.id }} createdb -U fixture_admin analytics_error_cleanup_fixture
+          docker build --target build -t analytics-site:cleanup-fixture-test analytics-site
+          docker run --rm --network host -e ANALYTICS_TEST_ERROR_CLEANUP_DSN -e ANALYTICS_TEST_ERROR_CLEANUP_ACK analytics-site:cleanup-fixture-test go test -mod=readonly ./internal/mirror -run '^TestErrorCleanupDisposableFixture$' -count=1 -v
       - name: Seed isolated synthetic PostgreSQL schema
         run: docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture < analytics-site/qa/mirror-fixture.sql
       - name: Start only isolated mirror service under 1C1GiB
