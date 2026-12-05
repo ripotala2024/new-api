@@ -103,6 +103,7 @@ jobs:
           npm install --prefix "$ANALYTICS_BROWSER_MODULE_DIR" --no-audit --no-fund --no-save playwright-core@1.56.1
           node --test analytics-site/qa/customer-api-browser.mjs
           node analytics-site/qa/error-governance-browser.mjs
+          node analytics-site/qa/warm-status-browser.mjs
           node --test analytics-site/qa/embed-local-browser.mjs
           node --test analytics-site/qa/bill-confirm-browser.mjs
           node --test analytics-site/qa/confirmation-dialog-browser.mjs
