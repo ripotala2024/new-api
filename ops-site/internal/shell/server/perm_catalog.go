@@ -571,6 +571,7 @@ func (s *Server) buildEffectivePermsForMe(perms map[string]string, full bool) ma
 		out["linked-sites"] = authz.LevelWrite
 		out["ops-sites"] = authz.LevelRead
 		out["admin"] = authz.LevelWrite
+		if s.opts.DingTalk.IsManaged() { out["dingtalk-admin"] = authz.LevelWrite }
 		return out
 	}
 

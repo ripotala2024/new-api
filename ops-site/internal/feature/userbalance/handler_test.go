@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
@@ -356,4 +357,63 @@ func TestOverviewExcludesDisabledTokens(t *testing.T) {
 
 	sum := body["stations"].([]any)[0].(map[string]any)
 	assert.Equal(t, float64(3), sum["token_count"], "汇总计数须与列表一致，排除禁用令牌")
+}
+
+func TestWatchSummaryReadsSavedResultsWithoutUpstream(t *testing.T) {
+	t.Setenv("OPS_USERBALANCE_POLL_SEC", "300")
+	f := newHandlerFixture(t, nil, []station.Station{{ID: "cn", Name: "中国站"}, {ID: "us", Name: "美国站"}})
+	ctx := context.Background()
+	now := time.Now().Unix()
+	for _, watch := range []Watch{
+		{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true, CreatedAt: now - 2000},
+		{StationID: "cn", Kind: KindToken, ObjectID: 2, Enabled: true, CreatedAt: now - 2000},
+		{StationID: "cn", Kind: KindUser, ObjectID: 3, Enabled: true, CreatedAt: now - 2000},
+		{StationID: "cn", Kind: KindUser, ObjectID: 4, Enabled: false, CreatedAt: now - 2000},
+		{StationID: "us", Kind: KindUser, ObjectID: 1, Enabled: true, CreatedAt: now - 2000},
+	} {
+		_, err := f.store.UpsertWatch(ctx, watch)
+		require.NoError(t, err)
+	}
+	for _, check := range []CheckResult{
+		{StationID: "cn", Kind: KindUser, ObjectID: 1, State: stateBelow, CheckedAt: now - 10},
+		{StationID: "cn", Kind: KindToken, ObjectID: 2, State: stateOK, CheckedAt: now - 1000},
+		{StationID: "cn", Kind: KindUser, ObjectID: 4, State: stateBelow, CheckedAt: now - 10},
+	} {
+		require.NoError(t, f.store.UpsertCheck(ctx, check))
+	}
+	require.NoError(t, f.store.UpsertAlertState(ctx, AlertState{
+		StationID: "cn", Kind: KindToken, ObjectID: 2, AlertType: AlertTypeExpiry,
+		FirstAt: now - 1000, LastAt: now - 1000, SentCount: 1, Detail: expirySoon,
+	}))
+	// UpsertWatch may set its own creation time; read the actual values and use checks
+	// after creation in the freshness test below.
+	watches, err := f.store.ListWatches(ctx, "cn")
+	require.NoError(t, err)
+	for _, watch := range watches {
+		if watch.ObjectID == 1 || watch.ObjectID == 2 {
+			checkedAt := now - 10
+			if watch.ObjectID == 2 {
+				checkedAt = now - 1000
+			}
+			// Preserve the historical watch's creation time explicitly in the fixture.
+			_, err := f.store.db.ExecContext(ctx, "UPDATE ub_watch SET created_at=? WHERE id=?", now-2000, watch.ID)
+			require.NoError(t, err)
+			require.Greater(t, checkedAt, now-2000)
+		}
+	}
+	code, body := doJSON(t, f.h.WatchSummary, http.MethodGet, "/api/watch-summary?station=cn", "")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "enabled_watches", body["scope"])
+	rows := body["stations"].([]any)
+	require.Len(t, rows, 1)
+	row := rows[0].(map[string]any)
+	assert.Equal(t, float64(2), row["watched_users"])
+	assert.Equal(t, float64(1), row["watched_tokens"])
+	assert.Equal(t, float64(1), row["below_count"])
+	assert.Equal(t, float64(1), row["expiry_count"])
+	assert.Equal(t, float64(1), row["unchecked_count"])
+	assert.Equal(t, float64(1), row["stale_count"])
+	assert.Equal(t, float64(now-10), row["latest_checked_at"])
+	code, _ = doJSON(t, f.h.WatchSummary, http.MethodGet, "/api/watch-summary?station=ghost", "")
+	require.Equal(t, http.StatusBadRequest, code)
 }

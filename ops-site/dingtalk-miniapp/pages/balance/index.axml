@@ -1,11 +1,18 @@
 <view class="page">
-  <view class="hero"><view class="hero-title">余额</view><view class="hero-subtitle">运营站点余额监控</view></view>
-  <view class="card" a:if="{{loading}}"><view class="muted">加载中…</view></view>
-  <view class="card" a:for="{{stations}}" a:for-item="item" a:key="station_id">
-    <view class="card-title">{{item.station_name}}</view>
-    <view class="card-meta">用户 {{item.user_count || 0}} · 令牌 {{item.token_count || 0}}</view>
-    <view class="card-meta">额度告警 {{item.below_count || 0}} · 临期 {{item.expiring_count || 0}}</view>
+  <view class="hero"><view class="hero-title">余额监控</view><view class="hero-subtitle">渠道余额与用户巡检</view></view>
+  <view class="tabs" a:if="{{tabs.length}}">
+    <view class="tab {{active === tab.id ? 'active' : ''}}" a:for="{{tabs}}" a:for-item="tab" a:key="id" data-id="{{tab.id}}" onTap="selectTab">{{tab.name}}</view>
   </view>
-  <view class="card" a:if="{{!loading && !stations.length}}"><view class="muted">暂无余额监控数据</view></view>
+  <view class="card" a:if="{{note}}"><view class="muted">{{note}}</view></view>
+  <view class="card" a:if="{{loading}}"><view class="muted">加载中…</view></view>
+  <view class="card" a:if="{{denied && !error}}"><view class="muted">当前账号没有余额监控权限</view></view>
+  <view class="card" a:for="{{items}}" a:for-item="item" a:key="id">
+    <view class="card-title">{{item.title}}</view>
+    <view class="balance-value {{item.danger ? 'error' : ''}}">{{item.balance}}</view>
+    <view class="card-meta">{{item.detail}}</view><view class="badge {{item.danger ? 'badge-danger' : ''}}">{{item.state}}</view>
+    <view class="card-meta">最近采集：{{item.time}}</view>
+  </view>
+  <view class="card" a:if="{{!loading && !error && !denied && !items.length}}"><view class="muted">暂无监控数据</view></view>
+  <view class="button secondary" a:if="{{webPath && !denied}}" onTap="openWeb">打开完整余额工作区</view>
   <view class="card" a:if="{{error}}"><view class="error">{{error}}</view><view class="button" onTap="reload">重试</view></view>
 </view>

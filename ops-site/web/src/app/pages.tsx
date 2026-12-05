@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { AdminPage } from '../features/admin/AdminPage'
+import { DingTalkAdminPage } from '../features/admin/DingTalkAdminPage'
 import { AlertPage } from '../features/alert/AlertPage'
 import { AnalyticsEmbedPage } from '../features/analytics/AnalyticsEmbedPage'
 import { BenchmarkPage } from '../features/benchmark/BenchmarkPage'
@@ -72,6 +73,7 @@ export const nativePages: NativePage[] = [
   { navId: 'sqltpl', matches: (path) => path === '/f/sqltpl/', render: () => <SqlTplPage /> },
   { navId: 'alert', matches: (path) => path === '/f/alert/', render: () => <AlertPage /> },
   { navId: 'admin', matches: (path) => path === '/admin/', render: () => <AdminPage /> },
+  { navId: 'dingtalk-admin', matches: (path) => path === '/admin/dingtalk', render: () => <DingTalkAdminPage /> },
 ]
 
 export function findNativePage(path: string, navId?: string) {

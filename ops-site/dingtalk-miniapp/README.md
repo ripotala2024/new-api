@@ -15,6 +15,7 @@ ding -v
 
 ```bash
 npm run lint
+npm test
 npm run dev
 npm run preview
 npm run upload
@@ -54,8 +55,8 @@ cp .env.example .env
 
 - `OPS_DINGTALK_CLIENT_ID`
 - `OPS_DINGTALK_CLIENT_SECRET`
-- `OPS_DINGTALK_USER_MAP`
-- `OPS_DINGTALK_SESSION_KEY`
+- `OPS_DINGTALK_USER_MAP`（仅首次初始化的历史映射建议，不自动授权）
+- `OPS_DINGTALK_SESSION_KEY`（新版托管模式不再使用，服务端在线生成独立密钥）
 
 服务端配置示例见 `ops-site/.env.example`。
 
@@ -63,17 +64,47 @@ cp .env.example .env
 
 ## Web 管理台
 
-复杂配置通过原生 `web-view` 页面进入。小程序先调用 `/api/dingtalk/miniapp/web-session`，服务端签发一次性短时 handoff code，再建立普通 Web Cookie 后跳转到 `/app/`，不会把长期 Bearer Session 放进 Web 地址。
+复杂配置通过原生 `web-view` 页面进入。小程序先调用 `/api/dingtalk/miniapp/web-session?target=...`，服务端按当前 RBAC 校验并将目标 SPA 页面绑定到一次性短时 handoff code，再建立普通 Web Cookie 后跳转到 `/app/#...`，不会把长期 Bearer Session 放进 Web 地址。
 
 需要在钉钉开放平台安全中心配置：
 
 - ops-site API HTTPS 域名
 - Webview 可信域名
 
-## 页面
+## V0.2 页面与权限
 
-- 首页，用户、权限、站点和待处理告警摘要
-- 告警，报错事件列表和详情入口
-- 余额，用户余额监控摘要
-- 渠道，站点与高频运维入口
-- 系统，当前身份、权限和 Web 管理台入口
+- 首页：当前可见的动态入口、报错/延迟预警计数与监控名单余额摘要；经营总览通过分析站 WebView 进入。
+- 监控：报错监控、延迟预警、扣费异常，按子功能独立权限展示，支持站点筛选及分页。详情和处置进入对应 Web 工作区。
+- 余额：渠道余额（最近采集记录）与用户余额（启用巡检名单最近快照，非全量），无需在首页主动拉取主站全量用户和令牌。
+- 渠道：按运营站点查询渠道状态、最近一小时错误数/错误率，支持搜索和分批显示；写操作仍在 Web 中完成。
+- 更多：根据新版导航及细粒度权限展示分析站、测试、运维、关联系统等全部已授权入口。
+- 底部原生 Tab 固定，未授权 Tab 显示无权限，不请求未授权业务数据。
+
+`bootstrap` 统一使用新版 SPA 导航与有效权限；移动端请求带 `X-Ops-Miniapp: 1`，无效会话返回 JSON 401，不进入 HTML 登录页。客户端对只读请求自动重新免登一次，不重放写请求。Web handoff 一次性有效且目标由服务端授权。
+
+发布前必须先部署兼容 V0.2 的 ops-site 后端。使用真实企业授权码验证钉钉 Android/iOS 免登、账号未映射、角色撤权、续期、受限角色、WebView 跳转、可信域名与 Cookie。K8S 示例 Secret 已预留免登配置；不得提交任何真实凭据或把发布 token 包入小程序运行时资源。现有一次性 Web handoff 保存在单实例进程内；多副本需共享状态或可靠的粘性路由，不在本版本范围内。
+
+`npm run lint` 仅检查 JavaScript 语法；`npm test` 执行 mock SDK 回归，二者均不替代官方 CLI 预览、正式编译或真机验证。
+
+### 企业内部应用免登
+
+V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并缓存企业应用 accessToken，再调用 `/topapi/v2/user/getuserinfo` 换取企业成员 userid/unionid。首次免登由服务端验证企业身份后自动生成待审批申请；超级管理员在 Web 运管站「系统与运维 → 钉钉应用管理」选择已启用的运管账号并审批。历史映射仅作为建议，不自动授权。默认 API 地址分别为 `https://api.dingtalk.com` 和 `https://oapi.dingtalk.com`。不将企业应用密钥或 accessToken 下发小程序。真实应用权限、企业授权与设备 SDK 行为必须在预览中验证。
+
+### 在线审批及会话安全
+
+- 管理员在 Web 运管站「系统与运维 → 钉钉应用管理」配置 AppKey / AppSecret、免登开关和 1–24 小时会话有效期。首次启动从旧环境变量导入应用凭据；此后以本地 `data/dingtalk.db` 为准，历史映射只作为审批建议。请备份数据库与现有 `OPS_SECRET_KEY`。独立密钥由服务端安全随机生成，配置及密钥使用由 `OPS_SECRET_KEY` 域隔离派生的 AES-GCM 密钥加密，不返回明文。
+- 首次真实钉钉免登验证后创建唯一待审批申请。未审批、拒绝、撤销的用户没有业务 session；管理员可重新开放申请，需再次审批。绑定仅允许有效的普通运管账号，不允许绑定环境变量超级管理员。同一运管账号只允许一个生效绑定。
+- 解绑/撤销、账号停用/删除会作废旧绑定世代，原生 Bearer、未消费 handoff 与由其建立的运管站 WebView Cookie 均无法继续访问；恢复账号不会自动恢复钉钉授权。已加载的外部系统独立会话仍遵循各系统自身的会话管理，需要另外撤销。
+- 密钥可在线平滑轮换（最多保留一个旧密钥，过渡期不超过 120 分钟）或强制轮换（立即作废旧会话）；不影响普通 Web 账号 Cookie。修改应用配置也会强制换钥，换 AppKey 清空原绑定以重新审批。运管站 WebView 会话受原生会话最大有效期约束，不会通过 keepalive 转成永久普通 Cookie。
+- 管理操作及申请事件写入本地事务审计；管理页展示最近 50 条，关键动作同时写入现有运管审计。当前生产部署为单实例；多副本共享状态、企业通讯录离职事件订阅与跨站会话注销另行评估。首次发布前必须完成真实钉钉预览和离职撤权测试。
+
+### GitHub Actions 自动构建
+
+在仓库 Settings → Secrets and variables → Actions 中配置四个独立 Secrets：
+`DINGTALK_API_BASE_URL`、`DINGTALK_CORP_ID`、`DINGTALK_MINI_APP_ID`、`DINGTALK_API_TOKEN`。
+无需将服务端 AppSecret 或签名密钥配置到 GitHub。
+
+- 合并 main 后，相关代码变更自动触发 **Ops DingTalk release** 预览构建；亦可在 Actions 手动选择 preview。
+- 测试确认后，手动选择 main、operation=upload 并勾选 confirm_upload；上传只是生成钉钉开放平台版本，员工正式可见仍由管理员在钉钉后台发布。
+- 发布工作流固定 CLI 1.0.10、Node 20，并只在 main 上读取 Secrets。构建使用独立临时目录，复制运行时文件，发布 Token 只通过 CLI 参数传递，不写入小程序源码或配置包；不上传原始 CLI 日志或整个工作目录。
+- 预览链接或上传版本号以 Actions Summary 的真实 CLI 成功结果为准；CLI 返回 0 但缺少成功结果时仍判定失败。实际 CLI 兼容性及首次真实发布需要验证。

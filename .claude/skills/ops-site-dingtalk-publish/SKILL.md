@@ -51,7 +51,7 @@ Required values are:
 - `DINGTALK_MINI_APP_ID`
 - `DINGTALK_API_TOKEN`
 
-The wrapper temporarily generates the JSON metadata required by the DingTalk CLI and a runtime `app.js`, then restores and removes them. Those generated files are not project configuration and must never be committed.
+For preview/upload, the wrapper stages only runtime files in a disposable project and passes the CLI token as an argument; it never writes a publishing token into the staged project. Local dev/lint temporarily generate and restore metadata. Those generated files must never be committed. GitHub Actions uses four repository secrets only on main, previews on relevant main pushes and requires explicit manual confirmation for upload.
 
 ## Preflight rules
 
