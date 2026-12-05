@@ -61,8 +61,14 @@ try{
   records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,receipt_skipped:10,scanned:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
+ await page.route(base+'/overview',route=>route.fulfill({json:{available:true,coverage_start:now-7*86400,data_as_of:now,snapshot_id:'local-snapshot',view:{id:'overview-1',state:'ready',start:now-3600,end:now,bucket_seconds:300,total:700,unknown:0,missing_fingerprint:0,distribution:[{code:'503',count:700}],buckets:[{stamp:Math.floor((now-60)/300)*300,code:'503',count:700}],slices_done:1,slices_total:1}}}))
+ await page.route(base+'/alerts',route=>route.fulfill({json:{available:true,health:'disabled',rules:[],events:[]}}))
  await page.goto(origin)
- await page.locator('aside').getByRole('button',{name:'错误日志治理',exact:true}).click()
+ await page.locator('aside').getByRole('button',{name:'错误归因',exact:true}).click()
+ await page.getByRole('tab',{name:'错误概览',exact:true}).waitFor()
+ await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
+ await page.getByRole('img',{name:'按时间分桶的错误日志数量趋势图'}).waitFor()
+ await page.getByRole('tab',{name:'指纹分析',exact:true}).click()
  await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
  const scan=page.getByRole('button',{name:'本地统计错误',exact:true})
  await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='本地统计错误'&&!b.disabled))
@@ -103,9 +109,10 @@ try{
  const auditLong=page.locator('.error-governance table:not(.eg-clusters) tbody tr').filter({hasText:longFingerprint}).getByText(longFingerprint,{exact:true})
  await auditLong.waitFor();await assertFingerprintWrapped(auditLong)
  assert.deepEqual(requests[3],['preview',{cluster_id:'job-1',fingerprint:fp,start:cluster.start,end:cluster.end}])
+ assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
+ await page.getByRole('tab',{name:'指纹分析',exact:true}).click()
  assert.equal(await page.getByLabel('强制重新核验（仅在 PG 数据恢复等情况下使用，将重置当前数据源的本地回执）').isChecked(),false)
  assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
- assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.deepEqual(errors,[])
  // A per-fingerprint rule is disabled by default, and enabling requires explicit authorization.
  await target.getByRole('button',{name:'定时清理',exact:true}).click()
@@ -125,7 +132,7 @@ try{
  // Reopen as the root-only embedded page, retaining the server-side plan.
  embeddedMode=true
  await page.goto(origin+'/?embed=1&page=error-governance&frame=fixture-frame#skey=fixture-ticket')
- await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
+ await page.getByRole('tab',{name:'清理管理',exact:true}).click()
  await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
  assert.equal(await page.locator('aside').count(),0)
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
