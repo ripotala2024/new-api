@@ -17,11 +17,11 @@ page.on('pageerror',e=>errors.push(e.message))
 try{
  await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:'admin',mode:'demo'}}))
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
- await page.route(base,route=>route.fulfill({json:{available:true,write_enabled:true,cluster_source:'postgresql',now,text_enabled:false,cluster,records}}))
+ await page.route(base,route=>route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records}}))
  await page.route(base+'/clusters',route=>{
   const body=route.request().postDataJSON()
   requests.push(['cluster',body])
-  cluster={id:'job-1',state:'running',start:body.start,end:body.end,scan_stamp:body.start+3600,scanned:1000,total:700,groups:1,batches:1,rate:900,last_ms:110,batch_size:body.batch_size,interval_ms:body.interval_ms,items:[]}
+  cluster={id:'job-1',state:'running',start:body.start,end:body.end,scan_stamp:body.start,slices_done:1,slices_total:4,backfill:body.backfill,scanned:1000,total:700,groups:1,batches:1,rate:900,last_ms:110,batch_size:body.batch_size,interval_ms:body.interval_ms,items:[]}
   return route.fulfill({status:202,json:cluster})
  })
  await page.route(base+'/clusters/control',route=>{
@@ -34,21 +34,22 @@ try{
  await page.route(base+'/preview',route=>{
   const body=route.request().postDataJSON()
   requests.push(['preview',body])
-  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now}]
+  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
  await page.goto(origin)
  await page.locator('aside').getByRole('button',{name:'错误日志治理',exact:true}).click()
- await page.getByRole('heading',{name:'PG 现存错误聚类',exact:true}).waitFor()
- const scan=page.getByRole('button',{name:'统计 PG 错误',exact:true})
- await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='统计 PG 错误'&&!b.disabled))
+ await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
+ const scan=page.getByRole('button',{name:'本地统计错误',exact:true})
+ await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='本地统计错误'&&!b.disabled))
  assert.equal(await page.getByText('正文归档未开启，无法聚类',{exact:false}).count(),0)
  await scan.click()
- await page.getByRole('progressbar',{name:'PG 扫描时间范围进度（估算）'}).waitFor()
+ await page.getByRole('progressbar',{name:'本地 DuckDB 分片进度'}).waitFor()
  assert.equal(requests[0][0],'cluster')
  assert.equal(requests[0][1].end-requests[0][1].start,86400)
  assert.equal(requests[0][1].batch_size,1000)
  assert.equal(requests[0][1].interval_ms,1000)
+ assert.equal(requests[0][1].backfill,false,'normal statistics must not read PG')
  assert.equal(await scan.isDisabled(),true)
  await page.getByRole('button',{name:'暂停统计（本批结束后）',exact:true}).click()
  await page.getByText('手动暂停',{exact:true}).waitFor()
@@ -56,8 +57,9 @@ try{
  await page.getByRole('button',{name:'继续统计',exact:true}).click()
  await page.getByRole('button',{name:'暂停统计（本批结束后）',exact:true}).waitFor()
  assert.equal(requests[2][1].action,'resume')
- cluster={...cluster,state:'ready',scan_stamp:cluster.end,finished_at:now,missing:0,items:[{fingerprint:fp,count:700,status:'503',first:cluster.start,last:cluster.end-1,cleanable:true},{fingerprint:'[REDACTED]',count:1,status:'401',first:cluster.start,last:cluster.end-1,cleanable:false}]}
+ cluster={...cluster,state:'ready',slices_done:4,scan_stamp:cluster.end,finished_at:now,missing:2,legacy_missing:2,items:[{fingerprint:fp,count:700,status:'503',first:cluster.start,last:cluster.end-1,cleanable:true},{fingerprint:'[REDACTED]',count:1,status:'401',first:cluster.start,last:cluster.end-1,cleanable:false}]}
  await page.getByRole('button',{name:'刷新状态',exact:true}).click()
+ await page.getByText('还有 2 条历史错误尚未提取指纹。',{exact:false}).waitFor()
  const target=page.getByRole('row').filter({hasText:fp})
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).waitFor()
  assert.equal(await page.getByRole('row').filter({hasText:'[REDACTED]'}).getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
@@ -67,5 +69,5 @@ try{
  assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.deepEqual(errors,[])
- console.log('PASS PG error governance without archive text; scan progress, pause/resume, fresh selection, read-only preview')
+ console.log('PASS local DuckDB error governance without archive text; scan progress, pause/resume, explicit backfill hint, read-only preview')
 }finally{await browser.close()}
