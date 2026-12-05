@@ -320,7 +320,9 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
   // session, even if the browser happens to possess both credentials.
   if embeddedRequested(r){
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
-   if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
+   if s.embeddedErrorGovernance(r){
+    if !embeddedErrorGovernanceRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
   }else if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
 			fail(w, 403, "ACTION_HEADER_REQUIRED")
@@ -368,7 +370,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/embed/ticket",s.issueEmbed)
  m.HandleFunc("POST "+apiPrefix+"/embed/session",s.exchangeEmbed)
 	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
-  role:="admin";if embeddedRequested(r){role="embed-readonly";if embeddedBillWrite(s,r){role="embed-bill-write"}}
+  role:="admin";if embeddedRequested(r){c,_:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now());role=embedRole(c)}
 		writeJSON(w, 200, map[string]string{"role": role, "mode": s.opt.Mode})
 	}))
 	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {
