@@ -7,16 +7,19 @@
 .error-governance table td{line-height:1.55}
 /* Reserve the metadata and operation columns; the fingerprint gets the
    remaining space and can wrap even inside an unbroken request/item ID. */
-.error-governance .eg-clusters th:nth-child(2){width:76px}
-.error-governance .eg-clusters th:nth-child(3){width:112px}
-.error-governance .eg-clusters th:nth-child(4){width:164px}
-.error-governance .eg-clusters th:nth-child(5){width:152px}
+.error-governance .eg-clusters{min-width:980px}
+.error-governance .eg-clusters th:nth-child(2){width:80px}
+.error-governance .eg-clusters th:nth-child(3){width:120px}
+.error-governance .eg-clusters th:nth-child(4){width:176px}
+.error-governance .eg-clusters th:nth-child(5){width:330px}
+.error-governance .eg-clusters td{padding:9px 14px;vertical-align:middle}
 .error-governance .eg-clusters td:first-child,
 .error-governance table:not(.eg-clusters) td:nth-last-child(5){
  min-width:0;max-width:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal
 }
-.error-governance .eg-clusters td:last-child button{display:block;max-width:100%;white-space:normal;margin-bottom:6px}
-.error-governance .eg-clusters td:last-child p{white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.error-governance .eg-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.error-governance .eg-actions button{display:inline-flex;flex:0 0 auto;max-width:100%;white-space:nowrap;padding:6px 10px;font-size:12px;line-height:1.4}
+.error-governance .eg-actions p{flex-basis:100%;margin:0;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 /* Audit has six columns in the manual UI, seven with scheduled cleanup.
    Its fingerprint is always the fifth column counting from the right. */
 .error-governance table:not(.eg-clusters){min-width:820px}

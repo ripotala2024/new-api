@@ -220,8 +220,11 @@ func(s *Server) runErrorAutoScheduler(ctx context.Context){
 
 func(s *Server) tickErrorAutoScheduler(ctx context.Context,now int64){
  g:=s.errLogs
- if g==nil||s.store==nil||!s.opt.PGMaintenance.Enabled{return}
+ if g==nil||s.store==nil{return}
  g.mu.Lock();defer g.mu.Unlock()
+ // Expire history even if automatic cleanup or PG writes are disabled.
+ if e:=g.pruneCleanupAuditLocked(now);e!=nil{g.broken=true;return}
+ if !s.opt.PGMaintenance.Enabled{return}
  if ctx.Err()!=nil||g.broken||g.autoRulesBroken||g.cancel!=nil||g.clusterCancel!=nil{return}
  idx:=g.autoRuleDue(now);if idx<0{return}
  if len(g.records)>0&&g.records[0].State=="ready"{

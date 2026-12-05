@@ -79,16 +79,21 @@ const errorAttributionCode="CASE WHEN status_code BETWEEN 100 AND 599 THEN CAST(
 // type/code/fingerprint predicates, even when a correction moved the event
 // within the same day. Neither path contacts PG or creates a second engine.
 func(s *Store) errorAttributionRelation(m Manifest,d logDayRange,parts,bucket int)string{
+ return s.errorAttributionRelationWithProjection(m,d,parts,bucket,"created_at,type,status_code,detail")
+}
+// Projection is exclusively composed from fixed server-side column names.
+func(s *Store) errorAttributionRelationWithProjection(m Manifest,d logDayRange,parts,bucket int,projection string)string{
  paths:=[]string{}
  for _,f:=range m.Files{
   k,dd,ok:=pathKindDay(f.Path)
   if ok&&k=="common"&&dd>=day(d.start)&&dd<=day(d.end-1){paths=append(paths,quote(filepath.Join(s.Root,f.Path)))}
  }
- if len(paths)==0{return "(SELECT created_at,type,status_code,detail FROM ("+emptyRelation()+"))"}
+ if len(paths)==0{return "(SELECT "+projection+" FROM ("+emptyRelation()+"))"}
  files:="read_parquet(["+strings.Join(paths,",")+"])"
  predicate:=bucketPredicate("site,source_id",parts,bucket)
  candidates:=fmt.Sprintf("SELECT DISTINCT site,source_id FROM %s WHERE %s AND created_at >= %d AND created_at < %d",files,predicate,d.start,d.end)
- return "(SELECT p.created_at,p.type,p.status_code,p.detail FROM "+files+" p INNER JOIN ("+candidates+") k USING(site,source_id) QUALIFY row_number() OVER(PARTITION BY p.site,p.source_id ORDER BY p.revision DESC,p.id DESC)=1)"
+ columns:=strings.Split(projection,",");for i:=range columns{columns[i]="p."+columns[i]}
+ return "(SELECT "+strings.Join(columns,",")+" FROM "+files+" p INNER JOIN ("+candidates+") k USING(site,source_id) QUALIFY row_number() OVER(PARTITION BY p.site,p.source_id ORDER BY p.revision DESC,p.id DESC)=1)"
 }
 
 type errorAttributionKey struct{ Stamp int64; Code string }

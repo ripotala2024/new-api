@@ -69,9 +69,8 @@ func TestErrorAutoRulesPersistAndInterruptedRunFailsClosed(t *testing.T){
  require.False(t,restarted.autoRules[0].Enabled)
  require.Equal(t,"ERROR_AUTO_RESTART_REVIEW",restarted.autoRules[0].LastReason)
  require.Equal(t,-1,restarted.autoRuleDue(time.Now().Unix()+86400))
- for i:=0;i<errorCleanupManualRetention;i++{restarted.prependCleanupRecord(errorCleanupRecord{ID:strings.Repeat("a",32)})}
- for i:=0;i<errorCleanupAutoRetention+10;i++{restarted.prependCleanupRecord(errorCleanupRecord{RuleID:r.ID})}
- require.Len(t,restarted.records,errorCleanupManualRetention+errorCleanupAutoRetention)
+ for i:=0;i<200;i++{restarted.prependCleanupRecord(errorCleanupRecord{RuleID:r.ID})}
+ require.Len(t,restarted.records,1,"current progress journal is independent of audit history")
 }
 
 func TestErrorAutoCollectsOnlyLocalExactFingerprintWithoutPG(t *testing.T){

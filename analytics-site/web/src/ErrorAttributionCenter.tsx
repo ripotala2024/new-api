@@ -17,7 +17,7 @@ const date=(v:number,short=false)=>v>0?new Date(v*1000).toLocaleString('zh-CN',{
 const asInput=(v:number)=>new Date((v+8*3600)*1000).toISOString().slice(0,16)
 const fromInput=(v:string)=>Math.floor(Date.parse(v+'+08:00')/1000)
 const field='min-w-0 rounded-lg border border-line bg-white px-3 py-2 text-sm'
-const errors:Obj={ERROR_ATTRIBUTION_BUSY:'已有统计任务，请等待或取消',ERROR_ATTRIBUTION_FAILED:'本地统计失败或达到资源预算，请缩小区间后重试',ERROR_ATTRIBUTION_TOO_MANY_BUCKETS:'统计维度过多，请缩小区间',ERROR_CLUSTER_NOT_COVERED:'区间超出完整本地快照，请检查同步范围',ERROR_GOVERNANCE_INVALID_WINDOW:'请选择有效时间范围（最多 31 天）',ERROR_ALERT_RULE_INVALID:'规则参数或目标无效',ERROR_ALERT_RULE_LIMIT:'最多保存 32 条告警规则',ERROR_ALERT_RULE_NOT_FOUND:'规则不存在，请刷新',ERROR_ALERT_STORAGE:'告警存储异常，已停止告警',ERROR_ALERT_UNAVAILABLE:'告警不可用，请检查数据源'}
+const errors:Obj={ERROR_DRILLDOWN_CHANGED:'图表统计已变化，请重新查询概览后下钻',ERROR_DRILLDOWN_INVALID:'下钻范围无效，请重新选择',SNAPSHOT_EXPIRED:'原统计快照已过期，请重新查询概览',QUERY_RESULT_LIMIT:'归因组数超过安全预算，请选择更短的时间段',QUERY_QUEUE_FULL:'查询队列已满，请稍后重试',QUERY_JOB_EXPIRED:'下钻任务已过期，请重新选择',ERROR_ATTRIBUTION_BUSY:'已有统计任务，请等待或取消',ERROR_ATTRIBUTION_FAILED:'本地统计失败或达到资源预算，请缩小区间后重试',ERROR_ATTRIBUTION_TOO_MANY_BUCKETS:'统计维度过多，请缩小区间',ERROR_CLUSTER_NOT_COVERED:'区间超出完整本地快照，请检查同步范围',ERROR_GOVERNANCE_INVALID_WINDOW:'请选择有效时间范围（最多 31 天）',ERROR_ALERT_RULE_INVALID:'规则参数或目标无效',ERROR_ALERT_RULE_LIMIT:'最多保存 32 条告警规则',ERROR_ALERT_RULE_NOT_FOUND:'规则不存在，请刷新',ERROR_ALERT_STORAGE:'告警存储异常，已停止告警',ERROR_ALERT_UNAVAILABLE:'告警不可用，请检查数据源'}
 const message=(e:any)=>errors[e?.code]||errors[e?.message]||e?.message||'请求失败'
 function Notice({children}:any){return <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{children}</div>}
 function groups(v:Overview){
@@ -48,9 +48,52 @@ function Distribution({view,selected,onSelect,onAlert,Panel,Btn}:any){
   </div>
  </Panel>
 }
-function Trend({view,selected,onSelect,Panel,Btn}:any){
+
+type DrillRequest={overview_id:string,snapshot_id:string,code:string,start:number,end:number}
+function ErrorDrilldown({request,api,post,Panel,Btn,onClose,active}:any){
+ const [job,setJob]=useState<Obj|null>(null),[result,setResult]=useState<Obj|null>(null),[error,setError]=useState('')
+ useEffect(()=>{
+  if(!active)return
+  let disposed=false,timer:ReturnType<typeof setTimeout>|undefined,jobID='',waiter='',released=false
+  const controller=new AbortController()
+  function release(){
+   if(released||!jobID||!waiter)return
+   released=true
+   void api(root+'/drilldown/'+jobID+'/release',{method:'POST',body:JSON.stringify({waiter_id:waiter}),keepalive:true}).catch(()=>{})
+  }
+  async function poll(next:Obj){
+   if(disposed){release();return}
+   setJob(next)
+   if(next.state==='success'){
+    const v=next.result
+    if(!v||v.snapshot_id!==request.snapshot_id||v.overview_id!==request.overview_id||v.code!==request.code||v.start!==request.start||v.end!==request.end){setError('下钻结果与所选图表范围不一致，请重新查询');return}
+    setResult(v);return
+   }
+   if(next.state==='failed'||next.state==='canceled'){setError(next.state==='canceled'?'下钻已取消':errors[next.error]||'下钻计算失败，请缩小时间范围后重试');return}
+   timer=setTimeout(async()=>{try{await poll(await api(root+'/drilldown/'+jobID+'?waiter_id='+encodeURIComponent(waiter),{signal:controller.signal}))}catch(e){if(!disposed)setError(message(e));release()}},900)
+  }
+  setJob(null);setResult(null);setError('')
+  // Do not abort creation before the waiter is returned. Release only this
+  // page's waiter even if the user switches tabs while creation is pending.
+  void post(root+'/drilldown',request).then((next:Obj)=>{jobID=next.id||'';waiter=next.waiter_id||'';if(disposed){release();return}if(!jobID||!waiter)throw Error('下钻任务不可用');return poll(next)}).catch((e:any)=>{if(!disposed)setError(message(e));release()})
+  return()=>{disposed=true;controller.abort();if(timer)clearTimeout(timer);release()}
+ },[active,request])
+ const isRunning=!result&&!error
+ return <Panel title="错误来源下钻" extra={<Btn onClick={onClose}>{isRunning?'取消下钻':'关闭下钻'}</Btn>}>
+  <div className="space-y-3 p-4" data-testid="error-drilldown">
+   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm"><strong>{request.code?label(request.code):'全部状态码'}</strong><span className="text-muted">{date(request.start)} — {date(request.end)}（北京时间，结束不含）</span>{result&&<strong>{number(result.total)} 条错误日志</strong>}</div>
+   {error&&<Notice>{error}</Notice>}
+   {isRunning&&<div className="space-y-2"><p role="status" className="text-sm text-muted">{job?.state==='queued'?'等待本地查询资源':'正在按分片汇总用户、令牌、渠道'}{job?.total>0?' · '+job.done+' / '+job.total:''}</p>{job?.total>0&&<progress className="h-3 w-full accent-teal-600" aria-label="错误来源下钻进度" value={job.done||0} max={job.total}/>}</div>}
+   {result&&<><p className="text-xs text-muted">与所选趋势使用同一快照及错误码口径。每个维度独立统计，不能相加；按站点和数字 ID 归组，缺少 ID 的记录归为未归属。每个维度展示前100组及其他次数，不显示令牌密钥。</p>
+    <div className="grid min-w-0 gap-3 xl:grid-cols-3">{[['users','用户'],['tokens','令牌'],['channels','渠道']].map(([key,title])=>{const group=result[key];return <section key={key} className="min-w-0 rounded-lg border border-line"><header className="flex items-center justify-between gap-2 border-b border-line p-3 text-sm"><strong>{title}</strong><span className="text-xs text-muted">{number(group.groups)} 组</span></header><div className="max-h-[420px] overflow-auto"><table className="w-full table-fixed"><thead><tr><th className="w-[58%]">{title} / ID</th><th>次数</th><th>占比</th></tr></thead><tbody>{group.items.map((v:Obj)=><tr key={v.site+':'+v.id}><td style={{whiteSpace:'normal',overflowWrap:'anywhere'}}><strong>{v.id==='0'?'未归属':v.name||title+' #'+v.id}</strong><div className="text-xs text-muted">{v.site||'—'} · ID {v.id}</div></td><td className="num">{number(v.count)}</td><td>{result.total?(v.count/result.total*100).toFixed(1):'0.0'}%</td></tr>)}{group.other>0&&<tr><td>其他组</td><td className="num">{number(group.other)}</td><td>{(group.other/result.total*100).toFixed(1)}%</td></tr>}</tbody></table>{!group.items.length&&<p className="p-3 text-sm text-muted">没有匹配的错误日志</p>}</div></section>})}</div></>}
+  </div>
+ </Panel>
+}
+
+function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
  const [mode,setMode]=useState<'bar'|'line'>('bar')
- const entries=selected?[{code:selected,count:0,color:colors[0]}]:groups(view)
+ const legend=groups(view)
+ const entries=selected?[{code:selected,count:0,color:legend.find(g=>g.code===selected)?.color||colors[0]}]:legend
  const keys=new Set(entries.map(g=>g.code))
  const step=view.bucket_seconds||60,first=Math.floor(view.start/step)*step
  const n=Math.max(0,Math.ceil((view.end-first)/step))
@@ -66,30 +109,38 @@ function Trend({view,selected,onSelect,Panel,Btn}:any){
  const W=920,H=286,L=70,R=20,T=16,B=48,PW=W-L-R,PH=H-T-B,dx=PW/Math.max(1,n)
  const x=(i:number)=>L+(i+.5)*dx,y=(v:number)=>T+PH-v/max*PH
  const ticks=Array.from({length:Math.min(6,n)},(_,j)=>Math.round(j*Math.max(0,n-1)/Math.max(1,Math.min(6,n)-1)))
- const interval=(i:number)=>date(Math.max(view.start,first+i*step),true)+' — '+date(Math.min(view.end,first+(i+1)*step),true)
+ const bounds=(i:number)=>({start:Math.max(view.start,first+i*step),end:Math.min(view.end,first+(i+1)*step)})
+ const interval=(i:number)=>date(bounds(i).start,true)+' — '+date(bounds(i).end,true)
+ const drill=(i:number,code:string)=>{if(code!==other)onDrill(code,bounds(i).start,bounds(i).end)}
+ const interact=(i:number,code:string,count:number)=>code===other?{}:{role:'button',tabIndex:0,'aria-label':interval(i)+' '+label(code)+' '+number(count)+' 条，查看来源',className:'cursor-pointer hover:opacity-75',onClick:()=>drill(i,code),onKeyDown:(e:React.KeyboardEvent)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();drill(i,code)}}}
  const peaks=[...totals.keys()].sort((a,b)=>totals[b]-totals[a]).slice(0,3).filter(i=>totals[i]>0)
  return <Panel title="错误数量趋势" extra={<div className="flex gap-2"><Btn primary={mode==='bar'} onClick={()=>setMode('bar')}>柱状</Btn><Btn primary={mode==='line'} onClick={()=>setMode('line')}>折线</Btn></div>}>
   <div className="min-w-0 space-y-3 p-4">
-   <div className="flex flex-wrap items-center gap-2 text-sm"><label className="flex items-center gap-2">状态码<select className={field} value={selected} onChange={e=>onSelect(e.target.value)}><option value="">全部状态码</option>{view.distribution.map((g:CodeCount)=><option key={g.code} value={g.code}>{label(g.code)}</option>)}</select></label><span className="text-xs text-muted">每个桶 {step/60} 分钟 · 北京时间 · 边缘可能是不完整桶</span></div>
+   <div className="flex flex-wrap items-center gap-2 text-sm"><label className="flex items-center gap-2">状态码<select className={field} value={selected} onChange={e=>onSelect(e.target.value)}><option value="">全部状态码</option>{view.distribution.map((g:CodeCount)=><option key={g.code} value={g.code}>{label(g.code)}</option>)}</select></label><Btn onClick={()=>onDrill(selected,view.start,view.end)}>查看当前范围来源</Btn><span className="text-xs text-muted">每个桶 {step/60} 分钟 · 北京时间 · 点击柱体、数据点或峰值时段下钻</span></div>
+   <div className="flex flex-wrap gap-1.5" aria-label="趋势状态码快捷筛选"><Btn primary={!selected} onClick={()=>onSelect('')}>全部</Btn>{view.distribution.map((g:CodeCount)=><Btn key={g.code} primary={selected===g.code} onClick={()=>onSelect(g.code)}>{label(g.code)}</Btn>)}</div>
    <div className="overflow-x-auto"><svg viewBox={'0 0 '+W+' '+H} className="w-full min-w-[620px]" role="img" aria-label="按时间分桶的错误日志数量趋势图">
     {[0,.25,.5,.75,1].map(t=><g key={t}><line x1={L} x2={W-R} y1={y(t*max)} y2={y(t*max)} stroke="#e2e8f0"/><text x={L-9} y={y(t*max)+4} fontSize="11" fill="#64748b" textAnchor="end">{number(Math.round(t*max))}</text></g>)}
-    {mode==='bar'?totals.map((_,i)=>{let stack=0;return <g key={i}>{entries.map(g=>{const v=series.get(g.code)?.[i]||0,top=stack+v,yy=y(top),height=y(stack)-yy;stack=top;return v>0?<rect key={g.code} x={x(i)-dx*.36} y={yy} width={Math.max(.7,dx*.72)} height={height} fill={g.color}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></rect>:null})}</g>}):entries.map(g=>{const a=series.get(g.code)||[];return <g key={g.code}><polyline points={a.map((v,i)=>x(i)+','+y(v)).join(' ')} fill="none" stroke={g.color} strokeWidth="2"/>{a.map((v,i)=>v>0?<circle key={i} cx={x(i)} cy={y(v)} r={n>200?1.5:3} fill={g.color}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></circle>:null)}</g>})}
+    {mode==='bar'?totals.map((_,i)=>{let stack=0;return <g key={i}>{entries.map(g=>{const v=series.get(g.code)?.[i]||0,top=stack+v,yy=y(top),height=y(stack)-yy;stack=top;return v>0?<rect key={g.code} x={x(i)-dx*.36} y={yy} width={Math.max(.7,dx*.72)} height={height} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></rect>:null})}</g>}):entries.map(g=>{const a=series.get(g.code)||[];return <g key={g.code}><polyline points={a.map((v,i)=>x(i)+','+y(v)).join(' ')} fill="none" stroke={g.color} strokeWidth="2"/>{a.map((v,i)=>v>0?<circle key={i} cx={x(i)} cy={y(v)} r={n>200?2:4} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></circle>:null)}</g>})}
     {ticks.map((i,j)=><text key={j} x={x(i)} y={H-18} textAnchor={j===0?'start':j===ticks.length-1?'end':'middle'} fill="#64748b" fontSize="11">{date(Math.max(view.start,first+i*step),true)}</text>)}
    </svg></div>
-   <div className="flex flex-wrap gap-3 text-xs">{entries.map(g=><span key={g.code} className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</span>)}</div>
-   {!!peaks.length&&<div className="rounded-lg bg-slate-50 p-3 text-sm"><strong>峰值时段</strong><div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">{peaks.map(i=><span key={i}>{interval(i)} <strong className="text-slate-800">{number(totals[i])} 条</strong></span>)}</div></div>}
+   <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="趋势图例">{legend.map(g=>g.code===other?<span key={g.code} className="inline-flex items-center gap-1 px-2 py-1 text-muted"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</span>:<button type="button" key={g.code} aria-pressed={selected===g.code} className={"inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 hover:bg-slate-50 "+(selected===g.code?"border-accent bg-teal-50 font-medium":selected?"opacity-50":"")} onClick={()=>onSelect(selected===g.code?"":g.code)}><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</button>)}</div>
+   {!!peaks.length&&<div className="rounded-lg bg-slate-50 p-3 text-sm"><strong>峰值时段</strong><div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">{peaks.map(i=><button type="button" key={i} className="rounded border border-line bg-white px-2 py-1 hover:text-accent" onClick={()=>drill(i,selected)}>{interval(i)} <strong className="text-slate-800">{number(totals[i])} 条</strong> · 查看来源</button>)}</div></div>}
   </div>
  </Panel>
 }
 function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerprints}:any){
  const [status,setStatus]=useState<Obj|null>(null),[start,setStart]=useState(''),[end,setEnd]=useState('')
  const [selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
+ const [preset,setPreset]=useState<number|null>(1440),[waitingDefault,setWaitingDefault]=useState(false)
+ const [requested,setRequested]=useState<{start:number,end:number}|null>(null)
+ const [drillRequest,setDrillRequest]=useState<DrillRequest|null>(null)
+ const selectCode=(code:string)=>{setSelected(code);setDrillRequest(null)}
  const initialized=useRef(false),inFlight=useRef(false),live=useRef(active);live.current=active
  const view=status?.view as Overview|undefined
  function range(data:Obj,minutes=1440){const to=Math.floor((data.data_as_of||0)/60)*60;return {from:Math.max(to-minutes*60,Math.ceil((data.coverage_start||0)/60)*60),to}}
  async function submit(from:number,to:number){
   if(!live.current||inFlight.current||from<=0||to<=from)return
-  inFlight.current=true;setBusy(true);setError('');setSelected('')
+  inFlight.current=true;initialized.current=true;setRequested({start:from,end:to});setWaitingDefault(false);setBusy(true);setError('');setSelected('');setDrillRequest(null)
   try{const next=await post(root+'/overview',{start:from,end:to});if(live.current)setStatus(old=>({...old,view:next}))}catch(e){if(live.current)setError(message(e))}
   finally{inFlight.current=false;setBusy(false)}
  }
@@ -101,8 +152,17 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
     const data=await api(root+'/overview');if(disposed)return
     setStatus(data)
     if(!initialized.current&&data.available&&data.data_as_of>0){
-     const v=data.view,def=range(data),from=v?.start||def.from,to=v?.end||def.to
-     if(from>0&&to>from){initialized.current=true;setStart(asInput(from));setEnd(asInput(to));if(v?.state==='idle')void submit(from,to)}
+     const v=data.view,def=range(data),from=def.from,to=def.to
+     if(from>0&&to>from){
+      setStart(asInput(from));setEnd(asInput(to));setRequested({start:from,end:to});setPreset(1440)
+      const same=v?.start===from&&v?.end===to
+      // The last server job is shared across sessions. It is not this
+      // visitor's preferred time range. Never cancel another active job.
+      if(v?.state==='running'&&!same){setWaitingDefault(true)}else{
+       initialized.current=true;setWaitingDefault(false)
+       if(!(same&&(v.state==='running'||v.state==='ready'&&v.snapshot_id===data.snapshot_id)))void submit(from,to)
+      }
+     }
     }
    }catch(e){if(!disposed)setError(message(e))}
    finally{if(!disposed)timer=setTimeout(load,2500)}
@@ -111,16 +171,18 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
  },[active,refreshToken])
  const valid=!!status?.available&&!!start&&!!end&&fromInput(start)>=(status?.coverage_start||0)&&fromInput(end)<=(status?.data_as_of||0)&&fromInput(end)>fromInput(start)&&fromInput(end)-fromInput(start)<=31*86400
  const running=view?.state==='running'
- const choose=(minutes:number)=>{if(!status)return;const {from,to}=range(status,minutes);if(from>0&&to>from){setStart(asInput(from));setEnd(asInput(to));void submit(from,to)}}
- const actual=view?.state==='ready'
+ const choose=(minutes:number)=>{if(!status)return;const {from,to}=range(status,minutes);if(from>0&&to>from){setPreset(minutes);setStart(asInput(from));setEnd(asInput(to));void submit(from,to)}}
+ const actual=view?.state==='ready'&&!!requested&&view.start===requested.start&&view.end===requested.end
+ const openDrill=(code:string,from:number,to:number)=>{if(!view?.id||!view.snapshot_id)return;setDrillRequest({overview_id:view.id,snapshot_id:view.snapshot_id,code,start:from,end:to})}
  return <div className="min-w-0 space-y-4">
   {error&&<Notice>{error} <button className="ml-2 underline" onClick={()=>setError('')}>关闭</button></Notice>}
   <Panel title="统计时间范围">
    <div className="space-y-3 p-4">
-    <div className="flex flex-wrap gap-2">{[[60,'最近1小时'],[360,'最近6小时'],[1440,'最近24小时'],[10080,'最近7天'],[43200,'最近30天']].map(([m,t])=><Btn key={m} disabled={busy||running||!status?.available} onClick={()=>choose(Number(m))}>{t}</Btn>)}</div>
-    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>setStart(e.target.value)}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
+    <div className="flex flex-wrap gap-2">{[[60,'最近1小时'],[360,'最近6小时'],[1440,'最近24小时'],[10080,'最近7天'],[43200,'最近30天']].map(([m,t])=><Btn key={m} primary={preset===m} disabled={busy||running||!status?.available} onClick={()=>choose(Number(m))}>{t}</Btn>)}</div>
+    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>{setPreset(null);setStart(e.target.value)}}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>{setPreset(null);setEnd(e.target.value)}}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
     <p className="text-xs text-muted">可用范围：{date(status?.coverage_start)} — {date(status?.data_as_of)}。按本地已同步快照统计，不扫描生产 PG。</p>
     {status&&!status.available&&<p className="text-sm text-muted">当前分析站未提供错误归因统计。</p>}
+    {waitingDefault&&<p role="status" className="text-xs text-muted">已有统计任务正在运行，结束后将自动查询最新同步水位之前的最近24小时。</p>}
     {running&&<div className="space-y-1"><span className="text-xs text-muted">本地统计分片 {number(view.slices_done)} / {number(view.slices_total)}</span><progress aria-label="错误概览统计进度" className="h-3 w-full accent-teal-600" value={view.slices_done||0} max={view.slices_total||1}/></div>}
     {view?.state==='failed'&&<Notice>{errors[view.error||'']||'统计失败，请缩小范围后重试'}</Notice>}
    </div>
@@ -128,8 +190,9 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
   {actual&&<>
    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[['错误日志总数',view.total],['状态码种类',view.distribution.length],['未知状态码',view.unknown],['缺少指纹',view.missing_fingerprint]].map(([k,v])=><div key={String(k)} className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">{k}</div><strong className="mt-2 block text-xl tabular-nums">{number(v)}</strong></div>)}</div>
    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted"><span>统计范围：{date(view.start)} — {date(view.end)}；口径为 type=5 错误日志条数，不是去重失败请求数。</span><Btn onClick={()=>onFingerprints(view.start,view.end)}>查看错误指纹</Btn></div>
-   <Distribution view={view} selected={selected} onSelect={setSelected} onAlert={onAlert} Panel={Panel} Btn={Btn}/>
-   <Trend view={view} selected={selected} onSelect={setSelected} Panel={Panel} Btn={Btn}/>
+   <Distribution view={view} selected={selected} onSelect={selectCode} onAlert={onAlert} Panel={Panel} Btn={Btn}/>
+   <Trend view={view} selected={selected} onSelect={selectCode} onDrill={openDrill} Panel={Panel} Btn={Btn}/>
+   {drillRequest&&drillRequest.overview_id===view.id&&<ErrorDrilldown key={JSON.stringify(drillRequest)} request={drillRequest} api={api} post={post} Panel={Panel} Btn={Btn} active={active} onClose={()=>setDrillRequest(null)}/>}
   </>}
  </div>
 }

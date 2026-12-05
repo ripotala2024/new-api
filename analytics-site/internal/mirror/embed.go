@@ -175,10 +175,11 @@ func(s *Server) embeddedErrorGovernance(r *http.Request)bool{
  return ok&&c.Page==embedErrorGovernancePage
 }
 func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
+ if embeddedErrorDrilldownRouteAllowed(r){return true}
  p:=r.URL.Path
  switch r.Method{
  case http.MethodGet:
-  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"||p==apiPrefix+"/admin/error-governance/overview"||p==apiPrefix+"/admin/error-governance/alerts"
+  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"||p==apiPrefix+"/admin/error-governance/audit"||p==apiPrefix+"/admin/error-governance/overview"||p==apiPrefix+"/admin/error-governance/alerts"
  case http.MethodPost:
   switch p{
   case apiPrefix+"/admin/error-governance/clusters",apiPrefix+"/admin/error-governance/clusters/control",apiPrefix+"/admin/error-governance/preview",apiPrefix+"/admin/error-governance/start",apiPrefix+"/admin/error-governance/control",apiPrefix+"/admin/error-governance/rules",apiPrefix+"/admin/error-governance/overview",apiPrefix+"/admin/error-governance/overview/cancel",apiPrefix+"/admin/error-governance/alerts/rules":return true
