@@ -225,7 +225,7 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot)
   assert.equal(issued.length,beforeResize)
   await tabbar.getByRole('button',{name:'更多',exact:true}).click()
-  await page.getByTestId('ding-miniapp-more').getByRole('button',{name:'错误日志清理',exact:true}).click()
+  await page.getByTestId('ding-miniapp-more').getByRole('button',{name:/错误日志清理/}).click()
   await openMobile('error-governance')
   assert.equal(issued.at(-1).p,'error-governance')
   assert.deepEqual(mobileErrors,[])
