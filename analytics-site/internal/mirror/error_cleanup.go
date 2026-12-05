@@ -109,7 +109,7 @@ func (s *Server) initErrorGovernance()error{
  return nil
 }
 func (s *Server) errorGovernanceStatus(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{writeJSON(w,200,map[string]any{"available":false});return}
  g.mu.Lock();defer g.mu.Unlock()
@@ -130,7 +130,7 @@ func (s *Server) errorCleanupAdmission()error{
 func (s *Server) releaseErrorCleanup(){s.backups.release();s.pgHealthMu.Unlock()}
 
 func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{ClusterID string `json:"cluster_id"`;Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`}
@@ -148,7 +148,7 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
  var nonce [16]byte
  if _,e=rand.Read(nonce[:]);e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
- rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,Operator:"standalone_admin",Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
+ rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,Operator:s.errorGovernanceOperator(r),Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
  g.records=append([]errorCleanupRecord{rec},g.records...)
  if len(g.records)>30{g.records=g.records[:30]}
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
@@ -157,7 +157,7 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  writeJSON(w,202,rec)
 }
 func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil||!s.opt.PGMaintenance.Enabled{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
  var body struct{ID string `json:"id"`;Confirm string `json:"confirm"`;Count int64 `json:"count"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
@@ -178,7 +178,7 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  writeJSON(w,202,rec)
 }
 func (s *Server) controlErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs;if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{ID string `json:"id"`;Action string `json:"action"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
  if decode(w,r,&body)!=nil{fail(w,400,"ERROR_CLEANUP_INVALID_CONTROL");return}
