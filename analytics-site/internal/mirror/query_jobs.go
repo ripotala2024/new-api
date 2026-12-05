@@ -393,22 +393,32 @@ type WarmState struct{
  Preset string `json:"preset"`
  Overview *bool `json:"overview"`
  Ranking *bool `json:"ranking"`
+ OverviewWarming bool `json:"overview_warming"`
+ RankingWarming bool `json:"ranking_warming"`
+}
+func(r *WarmState) markWarming(active,overview,ranking string){
+ // A completed Redis result wins over an in-flight marker. A snapshot
+ // change must never label a different cache key as actively warming.
+ r.OverviewWarming=active!=""&&active==overview&&(r.Overview==nil||!*r.Overview)
+ r.RankingWarming=active!=""&&active==ranking&&(r.Ranking==nil||!*r.Ranking)
 }
 func(s *Server) preaggregateStatus(w http.ResponseWriter,r *http.Request){
  m:=s.store.Current()
  coverage:=derivedCoverage(m,m.CoverageStart,m.DataAsOf)
  hot:=[]WarmState{}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+ activeKey:=s.warmControl.activeWarmKey()
  for _,preset:=range warmPresets{
   row:=WarmState{Preset:preset}
   if q,e:=warmQuery(m,preset);e==nil{
    keys:=[]string{s.cache.key(adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape),s.cache.key(adminCacheQuery(m,q,bundleWarmShape),bundleWarmShape)}
    pipe:=s.cache.client.Pipeline();a:=pipe.Exists(ctx,keys[0]);b:=pipe.Exists(ctx,keys[1])
    if _,e=pipe.Exec(ctx);e==nil{x,y:=a.Val()>0,b.Val()>0;row.Overview=&x;row.Ranking=&y}
+   row.markWarming(activeKey,keys[0],keys[1])
   }
   hot=append(hot,row)
  }
- writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List(),"warm_policy":map[string]any{"auto_enabled":s.cache.Policy().AutoWarm,"days":s.cache.Policy().WarmDays,"history_ttl":s.cache.Policy().HistoryTTL,"rolling_ttl":s.cache.Policy().RollingTTL,"blocked_reason":s.autoWarmBlockReason(m),"history_deferred":s.autoCatchupLag(m)>=3600},"daily_warm":s.warmControl.view(),"auto_warm":s.warmControl.autoView()})
+ writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m,activeKey),"jobs":s.jobs.List(),"warm_policy":map[string]any{"auto_enabled":s.cache.Policy().AutoWarm,"days":s.cache.Policy().WarmDays,"history_ttl":s.cache.Policy().HistoryTTL,"rolling_ttl":s.cache.Policy().RollingTTL,"blocked_reason":s.autoWarmBlockReason(m),"history_deferred":s.autoCatchupLag(m)>=3600},"daily_warm":s.warmControl.view(),"auto_warm":s.warmControl.autoView()})
 }
 func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}

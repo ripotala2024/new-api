@@ -44,6 +44,20 @@ type dailyWarmControl struct{
  cancel context.CancelFunc
  generation uint64
  checkpointPath string
+ // Process-local execution marker for the exact Redis key, shared by
+ // manual, scheduled hot-window and complete-day warming.
+ activeKey string
+ activeContext context.Context
+ activeGeneration uint64
+}
+func(c *dailyWarmControl) beginActiveWarm(ctx context.Context,key string)func(){
+ c.mu.Lock();c.activeGeneration++;generation:=c.activeGeneration;c.activeKey=key;c.activeContext=ctx;c.mu.Unlock()
+ return func(){c.mu.Lock();defer c.mu.Unlock();if c.activeGeneration==generation{c.activeKey="";c.activeContext=nil}}
+}
+func(c *dailyWarmControl) activeWarmKey()string{
+ c.mu.Lock();defer c.mu.Unlock()
+ if c.activeContext==nil||c.activeContext.Err()!=nil{return ""}
+ return c.activeKey
 }
 func(c *dailyWarmControl)view()dailyWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.status}
 func(c *dailyWarmControl)autoView()autoWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.auto}
@@ -86,7 +100,13 @@ func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)(err 
  finish,e:=s.warmGuard.begin(time.Now(),warmTargetLabel(t));if e!=nil{return e}
  completed:=false
  defer func(){finish(completed,time.Now())}()
- err=s.cache.fillWarm(ctx,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
+ q:=adminCacheQuery(m,t.q,t.shape)
+ var finishActive func()
+ defer func(){if finishActive!=nil{finishActive()}}()
+ err=s.cache.fillWarm(ctx,q,t.shape,func(work context.Context)(any,error){
+  // fillWarm calls this only after a cache miss, with an admitted job.
+  // Keep the marker until computation and the Redis write both finish.
+  finishActive=s.warmControl.beginActiveWarm(work,s.cache.key(q,t.shape))
   switch t.shape{
   case overviewHistoryShape:return s.statisticsHistoryCached(work,m,t.q)
   case recentRateShape:return s.store.RecentRates(work,m,t.q)

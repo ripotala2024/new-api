@@ -97,8 +97,10 @@ func warmTargetsLimit(m Manifest,daily bool,limit int)[]warmTarget{
  qs:=historicalDayQueriesLimit(m,limit)
  if !daily{
   qs=nil
-  // 30d/60d rolling windows remain available on demand or manual warm.
-  for _,preset:=range []string{"today","yesterday","7d"}{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
+  // Keep the automatic targets identical to the visible hot-window table.
+  // The existing round-robin, single worker, resource gate and backoff
+  // still apply. WarmDays controls complete historical days only.
+  for _,preset:=range warmPresets{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
  }
  for i,q:=range qs{
   out=append(out,warmTarget{q,overviewHistoryShape})
@@ -148,19 +150,21 @@ func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,curs
  }
  return false
 }
-func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
+func(s *Server) warmDailyStatus(ctx context.Context,m Manifest,activeKey string)[]WarmState{
  days:=allHistoricalDayQueries(m)
  result:=make([]WarmState,len(days))
  pipe:=s.cache.client.Pipeline()
- type stateReader struct{overview,rank func()int64}
+ type stateReader struct{overview,rank func()int64;overviewKey,rankKey string}
  readers:=make([]stateReader,len(days));idx:=warmDayManifestIndex(m)
  for i,q:=range days{
   result[i].Preset=day(q.Start)
-  a:=pipe.Exists(ctx,s.cache.key(indexedWarmQuery(m,warmTarget{q,overviewHistoryShape},idx),overviewHistoryShape))
-  b:=pipe.Exists(ctx,s.cache.key(indexedWarmQuery(m,warmTarget{q,bundleWarmShape},idx),bundleWarmShape))
-  readers[i]=stateReader{a.Val,b.Val}
+  overviewKey:=s.cache.key(indexedWarmQuery(m,warmTarget{q,overviewHistoryShape},idx),overviewHistoryShape)
+  rankKey:=s.cache.key(indexedWarmQuery(m,warmTarget{q,bundleWarmShape},idx),bundleWarmShape)
+  a:=pipe.Exists(ctx,overviewKey);b:=pipe.Exists(ctx,rankKey)
+  readers[i]=stateReader{a.Val,b.Val,overviewKey,rankKey}
  }
  if len(days)>0{if _,e:=pipe.Exec(ctx);e==nil{for i,rd:=range readers{x,y:=rd.overview()>0,rd.rank()>0;result[i].Overview=&x;result[i].Ranking=&y}}}
+ for i,rd:=range readers{result[i].markWarming(activeKey,rd.overviewKey,rd.rankKey)}
  return result
 }
 

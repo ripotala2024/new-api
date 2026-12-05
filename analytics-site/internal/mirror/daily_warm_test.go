@@ -65,3 +65,49 @@ func TestAutoWarmFailureBackoffAndVisibility(t *testing.T){
  c.autoResult("key","day",nil)
  if c.autoCooling("key"){t.Fatal("successful retry did not clear cooldown")}
 }
+
+func TestAutoWarmCoversEveryVisibleHotWindow(t *testing.T){
+ end:=time.Date(2026,11,30,12,0,0,0,tz).Unix()
+ m:=Manifest{Manifest:snapshot.Manifest{ID:"fixture",SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai"},CoverageStart:todayStart(time.Unix(end,0))-89*86400,DataAsOf:end}
+ // Historical-day limit must not disable hotspot warming, even at zero.
+ targets:=warmTargetsLimit(m,false,0)
+ if len(targets)!=11{t.Fatalf("expected five windows x two shapes plus one recent rate, got %d",len(targets))}
+ c:=&ResultCache{prefix:"test:"}
+ keys:=map[string]bool{}
+ for _,target:=range targets{keys[c.key(adminCacheQuery(m,target.q,target.shape),target.shape)]=true}
+ for _,preset:=range []string{"today","yesterday","7d","30d","60d"}{
+  q,e:=warmQuery(m,preset);if e!=nil{t.Fatal(e)}
+  for _,shape:=range []string{overviewHistoryShape,bundleWarmShape}{
+   if !keys[c.key(adminCacheQuery(m,q,shape),shape)]{t.Fatalf("missing automatic cache key for %s / %s",preset,shape)}
+  }
+ }
+ if len(warmTargetsLimit(m,true,0))!=0{t.Fatal("zero days should still disable complete-day warm")}
+}
+
+func TestWarmCellOnlyShowsExactActiveUncachedKey(t *testing.T){
+ var control dailyWarmControl
+ ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ cold,hot:=false,true
+ stop:=control.beginActiveWarm(ctx,"30d-overview")
+ r:=WarmState{Overview:&cold,Ranking:&cold}
+ r.markWarming(control.activeWarmKey(),"30d-overview","30d-ranking")
+ if !r.OverviewWarming||r.RankingWarming{t.Fatal("wrong warming shape")}
+ r.markWarming(control.activeWarmKey(),"new-30d-overview","30d-ranking")
+ if r.OverviewWarming||r.RankingWarming{t.Fatal("old snapshot mislabeled as current")}
+ r.Overview=&hot
+ r.markWarming(control.activeWarmKey(),"30d-overview","30d-ranking")
+ if r.OverviewWarming{t.Fatal("valid cache must win over running marker")}
+ r.Overview=&cold
+ stop()
+ r.markWarming(control.activeWarmKey(),"30d-overview","30d-ranking")
+ if r.OverviewWarming||r.RankingWarming{t.Fatal("finished warm still active")}
+ stopOld:=control.beginActiveWarm(ctx,"old")
+ stopNew:=control.beginActiveWarm(ctx,"30d-ranking")
+ stopOld()
+ r.markWarming(control.activeWarmKey(),"30d-overview","30d-ranking")
+ if r.OverviewWarming||!r.RankingWarming{t.Fatal("stale completion cleared the new target")}
+ cancel()
+ if control.activeWarmKey()!=""{t.Fatal("preempted warm still active")}
+ stopNew()
+ if control.activeWarmKey()!=""{t.Fatal("active key not cleared")}
+}
