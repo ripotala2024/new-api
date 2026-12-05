@@ -143,6 +143,19 @@ func TestManagedDingTalkApprovalAndHTTPRevocation(t *testing.T) {
 	for _,c:=range startWithOverview.Result().Cookies(){if c.Name==auth.CookieName{workspaceCookie=c}}
 	require.NotNil(t,workspaceCookie)
 	require.True(t,workspaceCookie.HttpOnly && workspaceCookie.Secure)
+	require.Positive(t,workspaceCookie.MaxAge)
+	require.LessOrEqual(t,workspaceCookie.MaxAge,12*60*60)
+	// A suspended native view can reload the already-consumed original src.
+	// The current cookie alone authorizes recovery, never the old handoff.
+	for _,path:=range []string{workspaceURL,"/api/dingtalk/miniapp/web-login?client=dingtalk&code=expired-or-unknown"} {
+		resumed:=req(http.MethodGet,path,nil,workspaceCookie,"")
+		require.Equal(t,http.StatusFound,resumed.Code)
+		require.Equal(t,startWithOverview.Header().Get("Location"),resumed.Header().Get("Location"))
+		require.Empty(t,resumed.Header().Get("Set-Cookie"),"resume must not extend the session or issue a new credential")
+	}
+	require.Equal(t,miniappReauthPath,req(http.MethodGet,workspaceURL,nil,employeeCookie,"").Header().Get("Location"),"ordinary cookie must not resume a DingTalk session")
+	forged:=&http.Cookie{Name:auth.CookieName,Value:"dt.invalid"}
+	require.Equal(t,miniappReauthPath,req(http.MethodGet,workspaceURL,nil,forged,"").Header().Get("Location"))
 	profile:=meFor(workspaceCookie,"")
 	require.Equal(t,true,profile["is_dingtalk_webview"])
 	require.Equal(t,"测试员工",profile["real_name"])
@@ -177,6 +190,9 @@ func TestManagedDingTalkApprovalAndHTTPRevocation(t *testing.T) {
 	require.Equal(t,http.StatusUnauthorized,req(http.MethodGet,"/api/session/keepalive",nil,webCookie,"").Code)
 	require.Equal(t,http.StatusUnauthorized,req(http.MethodGet,"/api/me",nil,workspaceCookie,"").Code)
 	require.Equal(t,miniappReauthPath,req(http.MethodGet,"/app/?client=dingtalk",nil,workspaceCookie,"").Header().Get("Location"))
+	revokedResume:=req(http.MethodGet,workspaceURL,nil,workspaceCookie,"")
+	require.Equal(t,miniappReauthPath,revokedResume.Header().Get("Location"))
+	require.Empty(t,revokedResume.Header().Get("Set-Cookie"))
 	require.Equal(t,http.StatusUnauthorized,req(http.MethodGet,unusedHandoff,nil,nil,"").Code)
 	require.Equal(t,http.StatusOK,req(http.MethodPost,"/admin/api/users/status",map[string]any{"id":employee.ID,"status":1},rootCookie,"").Code)
 	require.Equal(t,"blocked",login()["state"])

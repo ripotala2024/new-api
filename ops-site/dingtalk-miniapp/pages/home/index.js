@@ -72,7 +72,12 @@ Page({
     this._awaitingReady = false;
     this._webToken = '';
     this._queuedRecovery = null;
-    this.setData(Object.assign({ url: '' }, ui.authView(error)));
+    const state = ui.authView(error);
+    if (error && error.reason === 'webview_recovery_required') {
+      state.authTitle = '网页暂未恢复';
+      state.authButton = '重新加载工作台';
+    }
+    this.setData(Object.assign({ url: '' }, state));
   },
   reload() {
     if (this._flight) return this._flight;
