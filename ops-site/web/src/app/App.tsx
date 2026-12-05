@@ -175,6 +175,7 @@ export function App() {
         return
       }
       if (!navResp.ok) throw new Error(`导航接口返回 ${navResp.status}`)
+      if (isDingTalkWorkspace() && !meResp.ok) throw new Error(`身份信息接口返回 ${meResp.status}`)
       const navData = (await navResp.json()) as NavGroup[]
       const meData = meResp.ok ? ((await meResp.json()) as MeInfo) : null
       if (isDingTalkWorkspace() && !meData?.is_dingtalk_webview) {
@@ -382,7 +383,7 @@ export function App() {
                     {linkedSites.map(site => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
                   </select>
                 )}
-                <Btn icon="refresh" size="sm" onClick={refreshContent} title="刷新当前页面" />
+                <Btn icon="refresh" size="sm" onClick={refreshContent} title="刷新当前页面" ariaLabel="刷新当前页面" />
               </div>
             )}
 
