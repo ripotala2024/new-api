@@ -26,6 +26,7 @@ const pageTitles: Record<AnalyticsPageKey, string> = {
   rank: '分类排行',
   bills: '账单中心',
   logs: '日志查询',
+  'error-governance': '错误日志清理',
 }
 
 const STORAGE_KEY = 'ops.analytics.selectedStation'
@@ -48,12 +49,12 @@ function writeSavedStation(id: string) {
 }
 
 function parsePageKey(raw: string | null): AnalyticsPageKey {
-  if (raw === 'rank' || raw === 'bills' || raw === 'logs') return raw
+  if (raw === 'rank' || raw === 'bills' || raw === 'logs' || raw === 'error-governance') return raw
   return 'overview'
 }
 
 export function AnalyticsEmbedPage({ route, active = true }: { route: Route; active?: boolean }) {
-  const { navigate, levelOf, refreshToken, miniapp } = useApp()
+  const { navigate, levelOf, refreshToken, miniapp, me } = useApp()
   const canConfigOperate = Boolean(levelOf('datasource-operate'))
   const page = parsePageKey(route.query.get('page'))
   const title = pageTitles[page]
@@ -87,7 +88,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
     return `/analytics/embed?${params.toString()}`
   }, [canEmbed, effectiveStation, page])
 
-  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => Boolean(levelOf('analytics-' + p)) })
+  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => p==='error-governance' ? me?.is_super_admin===true && levelOf('analytics-error-governance')==='write' : Boolean(levelOf('analytics-' + p)) })
   const current = pool.activeFrame
   const frameLoading = pool.checking && !current || current?.state === 'loading' && !current.loadedAt || current?.state === 'expired'
 
