@@ -223,9 +223,11 @@ func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, pa
 	if !ok || canonical.String() != target || strings.TrimSpace(st.SK) == "" || st.UID <= 0 {
 		return ticket, &analyticsTicketError{Code: "LOCAL_CREDENTIAL_INVALID", Detail: "运营站点管理员 SK / UID 或分析站 HTTPS 地址无效"}
 	}
-	body := map[string]any{"page": page, "parent_origin": parent}
-	if page == "bills" && billWrite { body["bill_write"] = true }
-	raw, _ := json.Marshal(body)
+	ticketRequest := map[string]any{"page": page, "parent_origin": parent}
+	if page == "bills" && billWrite {
+		ticketRequest["bill_write"] = true
+	}
+	raw, _ := json.Marshal(ticketRequest)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target+"/api/analytics/v1/embed/ticket", bytes.NewReader(raw))
 	if err != nil {
 		return ticket, &analyticsTicketError{Code: "REQUEST_BUILD_FAILED", Detail: "构造换票请求失败"}
