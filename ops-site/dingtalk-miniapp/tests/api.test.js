@@ -5,6 +5,8 @@ let authCalls = 0;
 let loginCalls = 0;
 let stored;
 let rejectNext = false;
+let sdkErrorNext = false;
+let probeState = "expired";
 let rejectAlways = false;
 let requestCalls = 0;
 let navigation;
@@ -28,7 +30,12 @@ global.dd = {
     }
     requestCalls++;
     assert.ok(opts.headers.Authorization);
-    if (rejectAlways || rejectNext) {
+    if (path === "/api/dingtalk/miniapp/session") {
+      opts.success({ status: 200, data: { state: probeState } });
+    } else if (sdkErrorNext) {
+      sdkErrorNext = false;
+      opts.fail({ error: 19, errorMessage: "HTTP error" });
+    } else if (rejectAlways || rejectNext) {
       rejectNext = false;
       opts.success({ status: 401, data: { code: 'session_expired', error: 'expired' } });
     } else if (path === '/forbidden') {
@@ -74,6 +81,16 @@ async function run() {
   await assert.rejects(api.call('/one'), e => e.code === 401);
   assert.strictEqual(requestCalls - before, 2, 'only one automatic retry');
   assert.strictEqual(stored, null);
+  rejectAlways = false;
+  await api.call('/one');
+  const authBeforeProbe = authCalls;
+  sdkErrorNext = true;
+  assert.deepStrictEqual(await api.call('/one'), { ok: true });
+  assert.strictEqual(authCalls, authBeforeProbe + 1, 'status-only probe should renew an expired session');
+  probeState = 'valid';
+  sdkErrorNext = true;
+  await assert.rejects(api.call('/one'), e => e.reason === 'http_status_unknown');
+  assert.strictEqual(authCalls, authBeforeProbe + 1, 'generic business error must not refresh a valid session');
   console.log('DingTalk session, permissions, JSON and handoff regression checks passed');
 }
 

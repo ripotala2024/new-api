@@ -13,7 +13,7 @@
     <view class="card-meta">错误数 {{item.errors}} · 错误率 {{item.rate}}</view>
   </view>
   <view class="card" a:if="{{!loading && !error && !denied && !items.length}}"><view class="muted">暂无匹配渠道</view></view>
-  <view class="button secondary" a:if="{{!loading && items.length < total}}" onTap="more">加载更多（{{items.length}} / {{total}}）</view>
+  <view class="button secondary" a:if="{{!loading && total > items.length}}" onTap="more">加载更多（{{items.length}} / {{total}}）</view>
   <view class="button secondary" a:if="{{stationNames.length && !denied}}" onTap="openWeb">进入完整渠道管理</view>
   <view class="card" a:if="{{error}}"><view class="error">{{error}}</view><view class="button" onTap="reload">重试</view></view>
 </view>

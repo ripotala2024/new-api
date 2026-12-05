@@ -72,7 +72,7 @@ function request(path, options, token) {
   if (token) headers.Authorization = 'Bearer ' + token;
   return new Promise((resolve, reject) => {
     dd.httpRequest({
-      url: base + path, method: opts.method || 'GET', data: opts.data || {}, headers, timeout: 15000,
+      url: base + path, method: opts.method || 'GET', data: opts.data || {}, headers, timeout: 15000, dataType: 'text',
       success(res) {
         const status = Number(res.status || res.statusCode || 0);
         if (status < 200 || status >= 300) {
@@ -91,6 +91,10 @@ function request(path, options, token) {
         const status = Number(error && (error.status || error.statusCode) || response.status || response.statusCode || 0);
         if (status >= 400) {
           reject(httpError(status, error.data || response.data));
+          return;
+        }
+        if (Number(error && error.error) === 19) {
+          reject({ code: 0, reason: 'http_status_unknown', message: '请求失败，请重试' });
           return;
         }
         reject({ code: 0, message: error && error.errorMessage || '网络异常，请重试' });
@@ -137,18 +141,27 @@ function ensureSession() {
   return session && session.expiresAt > Date.now() + 30000 ? Promise.resolve(session.token) : login();
 }
 
+function classifyError(error, token) {
+  if (error.reason !== 'http_status_unknown') return Promise.resolve(error);
+  return request('/api/dingtalk/miniapp/session', {}, token).then(result => {
+    if (result.state === 'expired') return httpError(401, {});
+    if (result.state === 'forbidden') return httpError(403, {});
+    return error;
+  }, () => error);
+}
+
 function call(path, options) {
   const method = (options && options.method || 'GET').toUpperCase();
-  return ensureSession().then(token => request(path, options, token).catch(error => {
+  return ensureSession().then(token => request(path, options, token).catch(error => classifyError(error, token).then(error => {
     if (error.code !== 401) throw error;
     clearToken(token);
     // Never automatically repeat a potentially non-idempotent business operation.
     if (method !== 'GET' && method !== 'HEAD') throw error;
-    return ensureSession().then(next => request(path, options, next).catch(lastError => {
+    return ensureSession().then(next => request(path, options, next).catch(lastError => classifyError(lastError, next).then(lastError => {
       if (lastError.code === 401) clearToken(next);
       throw lastError;
-    }));
-  }));
+    })));
+  })));
 }
 
 function bootstrap() {

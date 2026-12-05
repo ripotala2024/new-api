@@ -85,3 +85,7 @@ cp .env.example .env
 发布前必须先部署兼容 V0.2 的 ops-site 后端。使用真实企业授权码验证钉钉 Android/iOS 免登、账号未映射、角色撤权、续期、受限角色、WebView 跳转、可信域名与 Cookie。K8S 示例 Secret 已预留免登配置；不得提交任何真实凭据或把发布 token 包入小程序运行时资源。现有一次性 Web handoff 保存在单实例进程内；多副本需共享状态或可靠的粘性路由，不在本版本范围内。
 
 `npm run lint` 仅检查 JavaScript 语法；`npm test` 执行 mock SDK 回归，二者均不替代官方 CLI 预览、正式编译或真机验证。
+
+### 企业内部应用免登
+
+V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并缓存企业应用 accessToken，再调用 `/topapi/v2/user/getuserinfo` 换取企业成员 userid/unionid。`OPS_DINGTALK_USER_MAP` 使用真实 userid 或 unionid 绑定运管账号；两者同时配置时必须指向同一账号。默认 API 地址分别为 `https://api.dingtalk.com` 和 `https://oapi.dingtalk.com`。不将企业应用密钥或 accessToken 下发小程序。真实应用权限、企业授权与设备 SDK 行为必须在预览中验证。

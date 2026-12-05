@@ -19,11 +19,11 @@ import (
 
 func TestDingTalkWebHandoffEstablishesCookie(t *testing.T) {
 	upstreamMux := http.NewServeMux()
-	upstreamMux.HandleFunc("/v1.0/oauth2/userAccessToken", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "access-token"})
+	upstreamMux.HandleFunc("/v1.0/oauth2/accessToken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "access-token", "expireIn": 7200})
 	})
-	upstreamMux.HandleFunc("/v1.0/contact/users/me", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"unionId": "union-1"})
+	upstreamMux.HandleFunc("/topapi/v2/user/getuserinfo", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "result": map[string]string{"userid": "user-1", "unionid": "union-1"}})
 	})
 	upstream := httptest.NewServer(upstreamMux)
 	defer upstream.Close()
@@ -31,7 +31,7 @@ func TestDingTalkWebHandoffEstablishesCookie(t *testing.T) {
 	dingAuth, err := dingtalk.New(dingtalk.Config{
 		ClientID:     "client",
 		ClientSecret:  "secret",
-		APIBaseURL:   upstream.URL,
+		APIBaseURL: upstream.URL, UserInfoBaseURL: upstream.URL,
 		SessionKey:   []byte("0123456789abcdef0123456789abcdef"),
 		UserMap:      map[string]string{"union-1": "ops"},
 		HTTPClient:   upstream.Client(),
@@ -89,16 +89,16 @@ func TestDingTalkMiniappFineGrainedNavigation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.CreateUser("mobile", "secret123", role))
 	upstreamMux := http.NewServeMux()
-	upstreamMux.HandleFunc("/v1.0/oauth2/userAccessToken", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": "access-token"})
+	upstreamMux.HandleFunc("/v1.0/oauth2/accessToken", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "access-token", "expireIn": 7200})
 	})
-	upstreamMux.HandleFunc("/v1.0/contact/users/me", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"unionId": "union-1"})
+	upstreamMux.HandleFunc("/topapi/v2/user/getuserinfo", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errcode": 0, "result": map[string]string{"userid": "user-1", "unionid": "union-1"}})
 	})
 	upstream := httptest.NewServer(upstreamMux)
 	defer upstream.Close()
 	ding, err := dingtalk.New(dingtalk.Config{
-		ClientID: "client", ClientSecret: "secret", APIBaseURL: upstream.URL,
+		ClientID: "client", ClientSecret: "secret", APIBaseURL: upstream.URL, UserInfoBaseURL: upstream.URL,
 		SessionKey: []byte("0123456789abcdef0123456789abcdef"),
 		UserMap: map[string]string{"union-1": "mobile"}, HTTPClient: upstream.Client(),
 	})

@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
+	"golang.org/x/time/rate"
 )
 
 //go:embed static/*
@@ -45,6 +46,7 @@ type Server struct {
 	jobs            []jobs.Job
 	nav             []navItem // 已挂载 feature 的导航项（按挂载顺序）
 	analyticsClient *http.Client
+	dingTalkLoginLimiter *rate.Limiter
 }
 
 // navItem 是侧栏/首页导航的一项（暴露给 /api/nav 与 /api/features）。
@@ -73,7 +75,7 @@ func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	s := &Server{opts: opts, mux: http.NewServeMux()}
+	s := &Server{opts: opts, mux: http.NewServeMux(), dingTalkLoginLimiter: rate.NewLimiter(5, 20)}
 
 	// 公开路由：登录、静态资源。
 	verify := func(u, p string) (string, bool) {
@@ -89,6 +91,7 @@ func New(opts Options) *Server {
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
 	// 钉钉小程序登录使用一次性 authCode 换取本地 Bearer Session。
 	s.mux.HandleFunc("POST /api/dingtalk/miniapp/login", s.handleDingTalkMiniAppLogin)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/session", s.handleDingTalkMiniAppSession)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/bootstrap", s.handleDingTalkMiniAppBootstrap)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-session", s.handleDingTalkMiniAppWebSession)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-login", s.handleDingTalkMiniAppWebLogin)
@@ -143,7 +146,7 @@ func (s *Server) gate() http.Handler {
 	protected := s.opts.Auth.Require(http.HandlerFunc(s.authzGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") ||
-			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/web-login" ||
+			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/session" || r.URL.Path == "/api/dingtalk/miniapp/web-login" ||
 			r.URL.Path == "/api/session/keepalive" {
 			s.mux.ServeHTTP(w, r)
 			return
@@ -700,6 +703,10 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 		miniappError(w, http.StatusBadRequest, "invalid_auth_code", "授权码无效")
 		return
 	}
+	if s.dingTalkLoginLimiter != nil && !s.dingTalkLoginLimiter.Allow() {
+		miniappError(w, http.StatusTooManyRequests, "rate_limited", "登录请求过多，请稍后重试")
+		return
+	}
 	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
 	if errors.Is(err, dingtalk.ErrUnmappedUser) {
 		miniappError(w, http.StatusForbidden, "unmapped_user", "钉钉账号尚未绑定运管账号")
@@ -714,6 +721,20 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, result)
+}
+
+// handleDingTalkMiniAppSession is a status-only probe for SDKs that mask HTTP error status.
+func (s *Server) handleDingTalkMiniAppSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	state := "expired"
+	if user := s.dingTalkUser(r); user != "" {
+		state = "valid"
+		if _, _, ok := s.userPermMap(user); !ok {
+			state = "forbidden"
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]string{"state": state})
 }
 
 // miniappNav adds individually authorized linked systems to the same SPA menu.

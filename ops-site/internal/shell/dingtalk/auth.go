@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 )
 
 const defaultAPIBaseURL = "https://api.dingtalk.com"
+const defaultUserInfoBaseURL = "https://oapi.dingtalk.com"
 
 var (
 	ErrNotConfigured = errors.New("dingtalk miniapp auth is not configured")
@@ -31,6 +33,7 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 	APIBaseURL   string
+	UserInfoBaseURL string
 	SessionKey   []byte
 	UserMap      map[string]string
 	SessionTTL   time.Duration
@@ -51,6 +54,10 @@ type Authenticator struct {
 	clientID     string
 	clientSecret string
 	apiBaseURL   string
+	userInfoBaseURL string
+	appTokenMu sync.Mutex
+	appToken string
+	appTokenExpiresAt time.Time
 	sessionKey   []byte
 	userMap      map[string]string
 	sessionTTL   time.Duration
@@ -102,6 +109,7 @@ func NewFromEnv(client *http.Client, fallbackSessionKey []byte) (*Authenticator,
 		ClientID:     clientID,
 		ClientSecret: clientSecret,
 		APIBaseURL:   envOr("OPS_DINGTALK_API_BASE_URL", defaultAPIBaseURL),
+		UserInfoBaseURL: envOr("OPS_DINGTALK_USERINFO_BASE_URL", defaultUserInfoBaseURL),
 		SessionKey:   sessionKey,
 		UserMap:      userMap,
 		SessionTTL:   12 * time.Hour,
@@ -117,6 +125,9 @@ func New(cfg Config) (*Authenticator, error) {
 	if cfg.APIBaseURL == "" {
 		cfg.APIBaseURL = defaultAPIBaseURL
 	}
+	if cfg.UserInfoBaseURL == "" {
+		cfg.UserInfoBaseURL = defaultUserInfoBaseURL
+	}
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = 12 * time.Hour
 	}
@@ -128,6 +139,7 @@ func New(cfg Config) (*Authenticator, error) {
 		clientID:     cfg.ClientID,
 		clientSecret: cfg.ClientSecret,
 		apiBaseURL:   strings.TrimRight(cfg.APIBaseURL, "/"),
+		userInfoBaseURL: strings.TrimRight(cfg.UserInfoBaseURL, "/"),
 		sessionKey:   append([]byte(nil), cfg.SessionKey...),
 		userMap:      cfg.UserMap,
 		sessionTTL:   cfg.SessionTTL,
@@ -135,7 +147,31 @@ func New(cfg Config) (*Authenticator, error) {
 	}, nil
 }
 
-// Login 使用一次性 authCode 换取钉钉用户身份，再签发本地 Bearer Session。
+// applicationAccessToken obtains and caches the enterprise application's token.
+func (a *Authenticator) applicationAccessToken(ctx context.Context) (string, error) {
+	a.appTokenMu.Lock()
+	defer a.appTokenMu.Unlock()
+	if a.appToken != "" && time.Now().Add(time.Minute).Before(a.appTokenExpiresAt) {
+		return a.appToken, nil
+	}
+	var result struct {
+		AccessToken string `json:"accessToken"`
+		ExpireIn int64 `json:"expireIn"`
+	}
+	if err := a.requestJSON(ctx, http.MethodPost, a.apiBaseURL+"/v1.0/oauth2/accessToken", map[string]string{
+		"appKey": a.clientID, "appSecret": a.clientSecret,
+	}, "", &result); err != nil {
+		return "", errors.New("dingtalk application token exchange failed")
+	}
+	if result.AccessToken == "" || result.ExpireIn <= 0 {
+		return "", errors.New("invalid dingtalk application token response")
+	}
+	a.appToken = result.AccessToken
+	a.appTokenExpiresAt = time.Now().Add(time.Duration(result.ExpireIn) * time.Second)
+	return a.appToken, nil
+}
+
+// Login exchanges the enterprise miniapp's one-time authCode for a corporate user identity.
 func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult, error) {
 	if a == nil {
 		return LoginResult{}, ErrNotConfigured
@@ -144,45 +180,50 @@ func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult
 	if authCode == "" {
 		return LoginResult{}, errors.New("auth_code is required")
 	}
-
-	var token struct {
-		AccessToken string `json:"accessToken"`
-	}
-	err := a.requestJSON(ctx, http.MethodPost, a.apiBaseURL+"/v1.0/oauth2/userAccessToken", map[string]string{
-		"clientId":     a.clientID,
-		"clientSecret": a.clientSecret,
-		"code":         authCode,
-		"grantType":    "authorization_code",
-	}, "", &token)
+	token, err := a.applicationAccessToken(ctx)
 	if err != nil {
-		return LoginResult{}, fmt.Errorf("exchange dingtalk auth code: %w", err)
+		return LoginResult{}, err
 	}
-	if token.AccessToken == "" {
-		return LoginResult{}, errors.New("dingtalk response did not include accessToken")
-	}
-
 	var info struct {
-		UserID    string `json:"userid"`
-		UnionID   string `json:"unionId"`
-		OpenID    string `json:"openId"`
-		Nick      string `json:"nick"`
-		AvatarURL string `json:"avatarUrl"`
+		ErrCode *int `json:"errcode"`
+		Result struct {
+			UserID string `json:"userid"`
+			UnionID string `json:"unionid"`
+		} `json:"result"`
 	}
-	if err := a.requestJSON(ctx, http.MethodGet, a.apiBaseURL+"/v1.0/contact/users/me", nil, token.AccessToken, &info); err != nil {
-		return LoginResult{}, fmt.Errorf("fetch dingtalk user info: %w", err)
+	query := url.Values{"access_token": {token}}
+	if err := a.requestJSON(ctx, http.MethodPost, a.userInfoBaseURL+"/topapi/v2/user/getuserinfo?"+query.Encode(),
+		map[string]string{"code": authCode}, "", &info); err != nil {
+		return LoginResult{}, errors.New("dingtalk corporate user exchange failed")
 	}
-
-	userID := firstNonEmpty(info.UserID, info.UnionID, info.OpenID)
-	username := a.userMap[userID]
+	if info.ErrCode == nil || *info.ErrCode != 0 {
+		if info.ErrCode != nil && (*info.ErrCode == 40014 || *info.ErrCode == 42001) {
+			a.appTokenMu.Lock()
+			if a.appToken == token {
+				a.appToken = ""
+			}
+			a.appTokenMu.Unlock()
+		}
+		return LoginResult{}, errors.New("dingtalk rejected the corporate auth code")
+	}
+	userID := strings.TrimSpace(info.Result.UserID)
+	unionID := strings.TrimSpace(info.Result.UnionID)
+	username, unionUsername := a.userMap[userID], a.userMap[unionID]
+	if username != "" && unionUsername != "" && username != unionUsername {
+		return LoginResult{}, ErrUnmappedUser
+	}
 	if username == "" {
-		return LoginResult{}, fmt.Errorf("%w: %s", ErrUnmappedUser, userID)
+		userID, username = unionID, unionUsername
+	}
+	if userID == "" || username == "" {
+		return LoginResult{}, ErrUnmappedUser
 	}
 	expiresAt := time.Now().Add(a.sessionTTL)
 	return LoginResult{
-		Token:     a.sign(username, userID, expiresAt),
+		Token: a.sign(username, userID, expiresAt),
 		ExpiresIn: int64(time.Until(expiresAt).Seconds()),
-		Username:  username,
-		UserID:    userID,
+		Username: username,
+		UserID: userID,
 	}, nil
 }
 
