@@ -145,7 +145,7 @@ func(s *Server) startErrorDrilldown(w http.ResponseWriter,r *http.Request){
  release:=s.store.beginGCScope(b.SnapshotID);defer release()
  m,e:=s.store.Version(b.SnapshotID)
  if e!=nil||m.ID!=b.SnapshotID||m.Bulk!=nil||b.Start<m.CoverageStart||b.End>m.DataAsOf{fail(w,409,"SNAPSHOT_EXPIRED");return}
- key:=fmt.Sprintf("error-drilldown:%s:%d:%d:%s",m.ID,b.Start,b.End,b.Code)
+ key:=fmt.Sprintf("error-drilldown:%s:%s:%d:%d:%s",m.ID,b.OverviewID,b.Start,b.End,b.Code)
  job,e:=s.jobs.StartWaiting(s.jobContext,key,errorDrillOperation,m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){
   if e:=s.waitAdminMaintenance(ctx);e!=nil{return nil,e}
   result,e:=s.store.errorAttributionDrill(ctx,m,b);if e!=nil{return nil,e}
