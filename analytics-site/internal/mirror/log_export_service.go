@@ -47,6 +47,9 @@ type LogExportJob struct {
 	CreatedAt int64 `json:"created_at"`
 	UpdatedAt int64 `json:"updated_at"`
 	ExpiresAt int64 `json:"expires_at,omitempty"`
+ ResumeVersion int `json:"resume_version,omitempty"`
+ SnapshotHash string `json:"snapshot_sha256,omitempty"`
+ Restarts int `json:"restarts,omitempty"`
 }
 type logExportJournal struct {
 	Version int `json:"version"`
@@ -100,21 +103,33 @@ func NewLogExportService(store *Store)(*LogExportService,error){
 	if json.Unmarshal(raw,&journal)!=nil||journal.Version!=1||len(journal.Jobs)>maxLogExportJobs{return nil,errLogExportJournal}
 	now:=time.Now().Unix()
 	changed:=false
+ recovering:=0
 	for _,j:=range journal.Jobs{
 		if !validLogExportID(j.ID)||!validLogExportQuery(j.Query,j.Currency)||j.Bytes<0||j.Bytes>maxLogExportBytes||j.Rows<0{return nil,errLogExportJournal}
 		if _,exists:=s.jobs[j.ID];exists{return nil,errLogExportJournal}
 		switch{
-		case logExportActive(j.State):
-			// Never guess that a partially generated file is complete. This
-			// phase persists task status, not resumable scan checkpoints.
-			if e=s.removeJobFiles(j.ID);e!=nil{return nil,e}
-			j.State,j.Phase,j.Error="canceled","done","LOG_EXPORT_INTERRUPTED"
-			j.Name,j.SHA256,j.Bytes="", "",0
-			j.UpdatedAt,j.ExpiresAt=now,now+int64(logExportRetention/time.Second)
-			changed=true
+  case logExportActive(j.State):
+   if j.ResumeVersion==logExportResumeVersion&&j.State!="canceling"&&validExportDigest(j.SnapshotHash)&&j.Restarts>=0&&j.Restarts<maxLogExportRestarts&&j.CreatedAt>0&&j.CreatedAt<=now&&now-j.CreatedAt<int64(logExportTimeout/time.Second){
+    recovering++
+    if recovering>1{return nil,errLogExportJournal}
+    j.State,j.Phase,j.Error="queued","recovering",""
+    j.Rows,j.Bytes,j.ExpiresAt=0,0,0
+    j.Name,j.SHA256="",""
+    j.Restarts++
+    j.UpdatedAt=now
+   }else{
+    if e=s.removeJobFiles(j.ID);e!=nil{return nil,e}
+    j.State,j.Phase,j.Error="canceled","done","LOG_EXPORT_INTERRUPTED"
+    j.Name,j.SHA256,j.Bytes="","",0
+    j.UpdatedAt,j.ExpiresAt=now,now+int64(logExportRetention/time.Second)
+   }
+   changed=true
 		case j.State=="succeeded":
 			digest,de:=hex.DecodeString(j.SHA256)
 			if !logExportFilename(j.Name)||de!=nil||len(digest)!=32||j.ExpiresAt<=0{return nil,errLogExportJournal}
+   if j.ResumeVersion==logExportResumeVersion{
+    if e=cleanLogExportAttempt(filepath.Join(s.root,j.ID),true);e!=nil{return nil,e}
+   }
 		case j.State=="failed"||j.State=="canceled":
 			if e=s.removeJobFiles(j.ID);e!=nil{return nil,e}
 		default:return nil,errLogExportJournal
@@ -200,15 +215,9 @@ func (s *LogExportService) Start(parent context.Context,m Manifest,q Query,c Cur
 	}
 	now:=time.Now().Unix()
 	if e:=s.pruneLocked(now);e!=nil{return LogExportJob{},e}
+ for _,j:=range s.jobs{if logExportActive(j.State){return LogExportJob{},errLogExportBusy}}
 	if len(s.jobs)>=maxLogExportJobs{return LogExportJob{},errLogExportFull}
-	var retained int64
-	for _,j:=range s.jobs{
-		if j.State=="succeeded"{
-			if retained>maxLogExportBytes-j.Bytes{return LogExportJob{},errLogExportFull}
-			retained+=j.Bytes
-		}
-	}
-	if retained>maxLogExportBytes-logExportPartBytes{return LogExportJob{},errLogExportFull}
+	retained,e:=s.retainedBytesLocked();if e!=nil{return LogExportJob{},e}
 	if e:=checkFree(s.root);e!=nil{return LogExportJob{},errSpillSpace}
 	var idBytes [12]byte
 	if _,e:=rand.Read(idBytes[:]);e!=nil{return LogExportJob{},e}
@@ -216,26 +225,65 @@ func (s *LogExportService) Start(parent context.Context,m Manifest,q Query,c Cur
 	q.Preset="custom"
 	// Copy the filter map so the detached job owns the submitted scope.
 	if q.Filters!=nil{filters:=make(map[string]string,len(q.Filters));for k,v:=range q.Filters{filters[k]=v};q.Filters=filters}
-	job:=LogExportJob{ID:id,Query:q,Currency:c,State:"queued",Phase:"queued",CreatedAt:now,UpdatedAt:now}
+	manifestHash,e:=exportFingerprint(m);if e!=nil{return LogExportJob{},e}
+ job:=LogExportJob{ID:id,Query:q,Currency:c,State:"queued",Phase:"queued",CreatedAt:now,UpdatedAt:now,ResumeVersion:logExportResumeVersion,SnapshotHash:manifestHash}
 	s.jobs[id]=job
 	if e:=s.saveLocked();e!=nil{delete(s.jobs,id);return LogExportJob{},e}
-	release:=s.store.beginGCScope(m.ID)
-	ctx,cancel:=context.WithTimeout(parent,logExportTimeout)
-	s.active,s.cancel,s.done=id,cancel,make(chan struct{})
-	done:=s.done
-	go func(){
-		defer func(){
-			release()
-			cancel()
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.active,s.cancel="",nil
-			close(done)
-		}()
-		s.run(ctx,m,job,retained)
-	}()
-	return job,nil
+ s.startWorkerLocked(parent,m,job,retained)
+ return job,nil
 }
+func(s *LogExportService)retainedBytesLocked()(int64,error){
+ var retained int64
+ for _,j:=range s.jobs{
+  if j.State=="succeeded"{
+   if j.Bytes<0||retained>maxLogExportBytes-j.Bytes{return 0,errLogExportFull}
+   retained+=j.Bytes
+  }
+ }
+ if retained>maxLogExportBytes-logExportPartBytes{return 0,errLogExportFull}
+ return retained,nil
+}
+
+// Called after resource stores are configured but before accepting requests
+// or launching snapshot GC. Acquire the lease before returning.
+func(s *LogExportService)ResumeInterrupted(parent context.Context,allow bool)error{
+ s.mu.Lock();defer s.mu.Unlock()
+ if s.closed||parent.Err()!=nil{return context.Canceled}
+ if s.broken{return errLogExportJournal}
+ if s.active!=""{return errLogExportBusy}
+ for id,j:=range s.jobs{
+  if j.State!="queued"||j.Phase!="recovering"{continue}
+  retained,e:=s.retainedBytesLocked()
+  if !allow||e!=nil{
+   if e=s.removeJobFiles(id);e!=nil{return e}
+   j.State,j.Phase,j.Error="failed","done","LOG_EXPORT_INTERRUPTED"
+   j.UpdatedAt=time.Now().Unix();j.ExpiresAt=j.UpdatedAt+int64(logExportRetention/time.Second)
+   s.jobs[id]=j
+   return s.saveLocked()
+  }
+  s.startWorkerLocked(parent,Manifest{},j,retained)
+  break
+ }
+ return nil
+}
+func(s *LogExportService)startWorkerLocked(parent context.Context,m Manifest,job LogExportJob,retained int64){
+ release:=s.store.beginGCScope(job.Query.SnapshotID)
+ ctx,cancel:=context.WithDeadline(parent,time.Unix(job.CreatedAt,0).Add(logExportTimeout))
+ s.active,s.cancel,s.done=job.ID,cancel,make(chan struct{})
+ done:=s.done
+ go func(){
+  defer func(){
+   release()
+   cancel()
+   s.mu.Lock()
+   defer s.mu.Unlock()
+   s.active,s.cancel="",nil
+   close(done)
+  }()
+  s.run(ctx,m,job,retained)
+ }()
+}
+
 
 func (s *LogExportService) Cancel(id string)(LogExportJob,error){
 	s.mu.Lock();defer s.mu.Unlock()
@@ -244,8 +292,9 @@ func (s *LogExportService) Cancel(id string)(LogExportJob,error){
 	if j.State!="canceling"{
 		j.State,j.Phase,j.UpdatedAt="canceling","canceling",time.Now().Unix()
 		s.jobs[id]=j
-		s.cancel()
-		if e:=s.saveLocked();e!=nil{return j,e}
+		e:=s.saveLocked()
+  s.cancel()
+  if e!=nil{return j,e}
 	}
 	return j,nil
 }
@@ -276,32 +325,57 @@ func (s *LogExportService) progress(id,phase string,rows int64){
 	s.jobs[id]=j
 }
 func (s *LogExportService) run(ctx context.Context,m Manifest,job LogExportJob,retained int64){
-	s.progress(job.ID,"scanning",0)
-	name,rows,size,digest,e:=s.generate(ctx,m,job,retained)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j:=s.jobs[job.ID]
-	j.Rows=rows
-	j.UpdatedAt=time.Now().Unix()
-	j.ExpiresAt=j.UpdatedAt+int64(logExportRetention/time.Second)
-	j.Phase="done"
-	if e==nil&&ctx.Err()==nil&&j.State!="canceling"&&!s.broken{
-		j.State,j.Name,j.Bytes,j.SHA256="succeeded",name,size,digest
-	}else{
-		if errors.Is(ctx.Err(),context.Canceled)||j.State=="canceling"{j.State,j.Error="canceled","LOG_EXPORT_CANCELED"
-		}else if errors.Is(ctx.Err(),context.DeadlineExceeded){j.State,j.Error="failed","LOG_EXPORT_TIMEOUT"
-		}else{j.State,j.Error="failed","EXPORT_BUDGET_OR_QUERY_FAILED"}
-		j.Name,j.Bytes,j.SHA256="",0,""
-		if e!=nil{log.Printf("analytics log export %s failed: %s (%T)",job.ID,queryError(e),e)}
-		if cleanup:=s.removeJobFiles(job.ID);cleanup!=nil{log.Printf("analytics log export %s cleanup failed: %v",job.ID,cleanup);s.broken=true}
-	}
-	s.jobs[job.ID]=j
-	if e=s.saveLocked();e!=nil{
-		// Do not expose a success if the journal did not commit reliably.
-		j.State,j.Phase,j.Error="failed","done","LOG_EXPORT_JOURNAL_FAILED"
-		j.Name,j.Bytes,j.SHA256="",0,""
-		s.jobs[j.ID]=j
-	}
+ var name,digest string
+ var rows,size int64
+ var e error
+ if m.ID==""{
+  s.progress(job.ID,"recovering",0)
+  m,e=s.store.loadPinnedLogManifest(ctx,job)
+ }
+ if e==nil{
+  s.progress(job.ID,"scanning",0)
+  name,rows,size,digest,e=s.generate(ctx,m,job,retained)
+ }
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ j:=s.jobs[job.ID]
+ j.Rows=rows
+ j.UpdatedAt=time.Now().Unix()
+ j.ExpiresAt=j.UpdatedAt+int64(logExportRetention/time.Second)
+ j.Phase="done"
+ // User cancellation is persisted before signaling. Process shutdown
+ // leaves the original job and committed scan receipts recoverable.
+ if errors.Is(ctx.Err(),context.Canceled)&&j.State!="canceling"&&j.ResumeVersion==logExportResumeVersion&&!s.broken{
+  j.State,j.Phase,j.Error="queued","recovering",""
+  j.Rows,j.Bytes,j.ExpiresAt=0,0,0
+  j.Name,j.SHA256="",""
+ }else if e==nil&&ctx.Err()==nil&&j.State!="canceling"&&!s.broken{
+  j.State,j.Name,j.Bytes,j.SHA256="succeeded",name,size,digest
+ }else{
+  switch{
+  case errors.Is(ctx.Err(),context.Canceled)||j.State=="canceling":j.State,j.Error="canceled","LOG_EXPORT_CANCELED"
+  case errors.Is(ctx.Err(),context.DeadlineExceeded):j.State,j.Error="failed","LOG_EXPORT_TIMEOUT"
+  case errors.Is(e,errLogExportSnapshot):j.State,j.Error="failed","LOG_EXPORT_SNAPSHOT_UNAVAILABLE"
+  case errors.Is(e,errExportCheckpoint):j.State,j.Error="failed","LOG_EXPORT_CHECKPOINT_INVALID"
+  default:j.State,j.Error="failed","EXPORT_BUDGET_OR_QUERY_FAILED"
+  }
+  j.Name,j.Bytes,j.SHA256="",0,""
+  if e!=nil{log.Printf("analytics log export %s failed: %s (%T)",job.ID,queryError(e),e)}
+  if cleanup:=s.removeJobFiles(job.ID);cleanup!=nil{log.Printf("analytics log export %s cleanup failed: %v",job.ID,cleanup);s.broken=true}
+ }
+ s.jobs[job.ID]=j
+ if e=s.saveLocked();e!=nil{
+  // Do not expose success if the journal did not commit reliably.
+  j.State,j.Phase,j.Error="failed","done","LOG_EXPORT_JOURNAL_FAILED"
+  j.Name,j.Bytes,j.SHA256="",0,""
+  s.jobs[job.ID]=j
+ }else if j.State=="succeeded"&&j.ResumeVersion==logExportResumeVersion{
+  // Only after terminal metadata commits can the receipts be discarded.
+  if cleanup:=cleanLogExportAttempt(filepath.Join(s.root,j.ID),true);cleanup!=nil{
+   s.broken=true
+   log.Printf("analytics log export %s committed checkpoint cleanup failed: %v",j.ID,cleanup)
+  }
+ }
 }
 
 type logExportWriter struct{
@@ -317,7 +391,9 @@ func(w logExportWriter)Write(p []byte)(int,error){
 
 func(s *LogExportService)generate(ctx context.Context,m Manifest,job LogExportJob,retained int64)(name string,rows,size int64,digest string,err error){
 	dir:=filepath.Join(s.root,job.ID)
-	if err=os.Mkdir(dir,0700);err!=nil{return}
+	if err=cleanLogExportAttempt(dir,false);err!=nil{return}
+ if err=syncBillDir(s.root);err!=nil{return}
+ if job.ResumeVersion==logExportResumeVersion{ctx=context.WithValue(ctx,exportCheckpointKey{},filepath.Join(dir,"scan"))}
 	budget:=&analyticsBillBudget{limit:maxLogExportBytes,used:retained}
 	// The existing partitioner spools at most one 64 MiB CSV part. Reserve
 	// it alongside sort runs and the final artifact in the same budget.

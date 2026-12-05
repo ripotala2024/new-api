@@ -60,6 +60,7 @@ func exportInitialParts(m Manifest, spec exportScanSpec, memoryMB int) int {
 type exportRun struct {
 	path string
 	rows, bytes int64
+	digest string
 }
 
 type exportRunSet struct {
@@ -71,8 +72,11 @@ type exportRunSet struct {
 
 func (s *exportRunSet) write(ctx context.Context, produce func(func(Record) error) error) (run exportRun, err error) {
 	s.next++
-	run.path=filepath.Join(s.dir,fmt.Sprintf("run-%06d.gob",s.next))
-	if err=checkFree(s.dir);err!=nil{return run,err}
+	return s.writePath(ctx,filepath.Join(s.dir,fmt.Sprintf("run-%06d.gob",s.next)),produce)
+}
+func (s *exportRunSet) writePath(ctx context.Context,path string,produce func(func(Record)error)error)(run exportRun,err error){
+	run.path=path
+	if err=checkFree(filepath.Dir(path));err!=nil{return run,err}
 	w,err:=newAnalyticsBillBudgetWriter(run.path,s.budget.limit,s.budget)
 	if err!=nil{return run,err}
 	ok:=false
@@ -87,7 +91,7 @@ func (s *exportRunSet) write(ctx context.Context, produce func(func(Record) erro
 	err=produce(func(r Record)error{
 		if e:=ctx.Err();e!=nil{return e}
 		if run.rows%1024==0 {
-			if e:=checkFree(s.dir);e!=nil{return e}
+			if e:=checkFree(filepath.Dir(path));e!=nil{return e}
 		}
 		// The selected schema consists only of nullable SQL scalar values.
 		// gob keeps int64 values exact (unlike a JSON float round trip).
@@ -97,7 +101,7 @@ func (s *exportRunSet) write(ctx context.Context, produce func(func(Record) erro
 	})
 	if err!=nil{return run,err}
 	if err=buf.Flush();err!=nil{return run,err}
-	run.bytes,_,err=w.finish()
+	run.bytes,run.digest,err=w.finish()
 	if err!=nil{return run,err}
 	s.held+=run.bytes
 	ok=true
@@ -200,19 +204,30 @@ func (s *Store) exportOrderedRows(ctx context.Context,m Manifest,spec exportScan
 	dir,err:=os.MkdirTemp(parent,".export-runs-")
 	if err!=nil{return err}
 	set:=&exportRunSet{dir:dir,budget:budget}
+	var cp *exportCheckpoint
 	defer func(){
 		_ = os.RemoveAll(dir)
-		budget.release(set.held)
+		// Keep completed persistent runs charged until the output is committed.
+		held:=set.held
+		if cp!=nil{held-=cp.held}
+		budget.release(held)
 	}()
 	b:=s.Budget()
 	if s.stableResources(){b.MemoryMB=min(b.MemoryMB,256)}
 	parts:=exportInitialParts(m,spec,b.MemoryMB)
+	if persistent,ok:=ctx.Value(exportCheckpointKey{}).(string);ok&&persistent!=""{
+		cp,err=openExportCheckpoint(ctx,persistent,m,spec,parts,budget)
+		if err!=nil{return err}
+		set.held=cp.held
+	}
 	runs:=make([]exportRun,0,parts)
-	err=compareSegments(ctx,parts,func(n,bucket int)error{
+	produce:=func(n,bucket int,path string)(exportRun,error){
 		var run exportRun
 		var err error
 		for attempt:=0;attempt<3;attempt++{
-			run,err=set.write(ctx,func(write func(Record)error)error{
+			writeRun:=set.write
+			if path!=""{writeRun=func(work context.Context,fn func(func(Record)error)error)(exportRun,error){return set.writePath(work,path,fn)}}
+			run,err=writeRun(ctx,func(write func(Record)error)error{
 				return s.ReadContext(context.WithValue(ctx,exportReadKey{},true),func(work context.Context,db *sql.DB)error{
 					base:=s.projectedRelation(m,"common",spec.start,spec.end,false,n,bucket,listColumns+",detail")
 					rows,e:=db.QueryContext(work,"SELECT "+listColumns+",detail FROM "+base+" WHERE "+spec.predicate+" ORDER BY "+spec.order(),spec.args...)
@@ -241,15 +256,21 @@ func (s *Store) exportOrderedRows(ctx context.Context,m Manifest,spec exportScan
 			if !errors.Is(err,errResourcePressure)||attempt==2{break}
 			timer:=time.NewTimer(2*time.Second)
 			select{
-			case <-ctx.Done():timer.Stop();return ctx.Err()
+			case <-ctx.Done():timer.Stop();return run,ctx.Err()
 			case <-timer.C:
 			}
 		}
-		if err!=nil{return err}
-		if run.rows==0{return set.remove(run)}
-		runs=append(runs,run)
-		return nil
-	})
+		return run,err
+	}
+	if cp!=nil{
+		runs,err=cp.scan(ctx,set,produce)
+	}else{
+		err=compareSegments(ctx,parts,func(n,bucket int)error{
+			run,e:=produce(n,bucket,"");if e!=nil{return e}
+			if run.rows==0{return set.remove(run)}
+			runs=append(runs,run);return nil
+		})
+	}
 	if err!=nil{return err}
 	// A dense or skewed window can generate many shards. Merge in bounded
 	// passes instead of keeping every input open at the same time.
@@ -263,7 +284,10 @@ func (s *Store) exportOrderedRows(ctx context.Context,m Manifest,spec exportScan
 			})
 			if e!=nil{return e}
 			next=append(next,run)
-			for _,old:=range group{if e=set.remove(old);e!=nil{return e}}
+			for _,old:=range group{
+				if cp!=nil&&filepath.Dir(old.path)==cp.dir{continue}
+				if e=set.remove(old);e!=nil{return e}
+			}
 		}
 		runs=next
 	}

@@ -5,8 +5,8 @@ import {formatBytes} from './ResourceDiagnostics'
 type Obj=Record<string,any>
 const active=(j:Obj)=>['queued','running','canceling'].includes(j.state)
 const stateNames:Obj={queued:'排队中',running:'生成中',canceling:'取消中',succeeded:'已完成',failed:'失败',canceled:'已取消'}
-const phaseNames:Obj={queued:'等待计算资源',scanning:'读取快照并执行分片计算',writing:'归并明细并生成文件',finalizing:'校验并发布文件',canceling:'等待取消',done:'已结束'}
-const errors:Obj={LOG_EXPORT_INTERRUPTED:'分析站重启，未完成的导出已取消，请重新提交。',LOG_EXPORT_CANCELED:'任务已取消。',LOG_EXPORT_TIMEOUT:'导出任务达到后台运行时限。',LOG_EXPORT_JOURNAL_FAILED:'任务记录无法可靠保存，请检查数据卷。',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败，请检查计算资源、磁盘空间或查询范围。'}
+const phaseNames:Obj={queued:'等待计算资源',recovering:'恢复原快照及已完成分片',scanning:'读取快照并执行分片计算',writing:'归并明细并生成文件',finalizing:'校验并发布文件',canceling:'等待取消',done:'已结束'}
+const errors:Obj={LOG_EXPORT_INTERRUPTED:'任务不满足自动恢复条件，请重新提交。',LOG_EXPORT_SNAPSHOT_UNAVAILABLE:'原快照已不可用或校验失败，未切换到其他快照。',LOG_EXPORT_CHECKPOINT_INVALID:'导出检查点校验失败，请重新提交。',LOG_EXPORT_CANCELED:'任务已取消。',LOG_EXPORT_TIMEOUT:'导出任务达到后台运行时限。',LOG_EXPORT_JOURNAL_FAILED:'任务记录无法可靠保存，请检查数据卷。',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败，请检查计算资源、磁盘空间或查询范围。'}
 const date=(s:number)=>s?new Date(s*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 
 export default function LogExportPanel({query,enabled,api,post,Panel,Btn,Badge,toast,reportError}:any){
@@ -51,11 +51,11 @@ export default function LogExportPanel({query,enabled,api,post,Panel,Btn,Badge,t
  }
  return <Panel title="日志导出任务" extra={<div className="flex flex-wrap gap-2"><Btn icon="refresh" onClick={()=>setRefresh(v=>v+1)}>刷新任务</Btn><Btn primary icon="download" disabled={!enabled||busy||jobs.some(active)} onClick={()=>void start()}>CSV 导出</Btn></div>}>
   <div data-testid="log-export-jobs" className="space-y-3 p-4 text-sm">
-   <p className="text-xs leading-5 text-muted">按已执行查询的快照和筛选条件生成。一次运行一个后台任务，页面刷新或切换不会取消任务；较大的结果自动打包 ZIP。文件保留 24 小时。</p>
+   <p className="text-xs leading-5 text-muted">按已执行查询的快照和筛选条件生成。一次运行一个后台任务，页面刷新或切换不会取消任务；较大的结果自动打包 ZIP。文件保留 24 小时。符合条件的任务在服务重启后自动复用已完成的计算分片。</p>
    {error&&<p role="alert" className="text-rose-700">{error}</p>}
    {!jobs.length&&!error&&<p className="py-3 text-center text-muted">暂无日志导出任务</p>}
    {jobs.map(j=><article key={j.id} className="rounded-lg border border-line p-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2"><Badge tone={j.state==='succeeded'?'good':j.state==='failed'?'bad':active(j)?'warn':'neutral'}>{stateNames[j.state]||j.state}</Badge><span className="font-medium">{date(j.created_at)}</span><span className="text-xs text-muted">{phaseNames[j.phase]||j.phase}</span></div><span className="break-all font-mono text-[11px] text-muted">{j.id}</span></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2"><Badge tone={j.state==='succeeded'?'good':j.state==='failed'?'bad':active(j)?'warn':'neutral'}>{stateNames[j.state]||j.state}</Badge><span className="font-medium">{date(j.created_at)}</span><span className="text-xs text-muted">{phaseNames[j.phase]||j.phase}{j.restarts>0?' · 已恢复 '+j.restarts+' 次':''}</span></div><span className="break-all font-mono text-[11px] text-muted">{j.id}</span></div>
     <p className="mt-2 break-all text-xs text-muted">{date(j.query?.start)} — {date(j.query?.end_exclusive)} · 快照 {j.query?.snapshot_id||'—'}</p>
     {Object.keys(j.query?.filters||{}).length>0&&<p className="mt-1 break-all text-xs text-muted">筛选：{Object.entries(j.query.filters).map(([k,v])=>k+'='+String(v)).join(' · ')}</p>}
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><div><span className="font-medium">{Number(j.rows||0).toLocaleString('zh-CN')} 行</span>{j.state==='succeeded'&&<span className="ml-2 text-muted">{formatBytes(j.bytes)} · 到期 {date(j.expires_at)}</span>}</div><div className="flex flex-wrap items-center gap-2">

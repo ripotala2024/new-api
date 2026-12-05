@@ -1176,6 +1176,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Bind before starting any background worker. The guard additionally
  // delays cache warming during startup; /healthz never acquires its lock.
  listener,e:=net.Listen("tcp",o.Listen);if e!=nil{return e}
+ if e=s.logExports.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
