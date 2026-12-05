@@ -222,8 +222,15 @@ func(s *Server) tickErrorAutoScheduler(ctx context.Context,now int64){
  g:=s.errLogs
  if g==nil||s.store==nil||!s.opt.PGMaintenance.Enabled{return}
  g.mu.Lock();defer g.mu.Unlock()
- if ctx.Err()!=nil||g.broken||g.autoRulesBroken||g.cancel!=nil||g.clusterCancel!=nil||len(g.records)>0&&g.records[0].State=="ready"{return}
+ if ctx.Err()!=nil||g.broken||g.autoRulesBroken||g.cancel!=nil||g.clusterCancel!=nil{return}
  idx:=g.autoRuleDue(now);if idx<0{return}
+ if len(g.records)>0&&g.records[0].State=="ready"{
+  // Manual confirmation has priority during its existing 30-minute validity.
+  // An abandoned expired plan must not permanently block enabled schedules.
+  rec:=&g.records[0];if rec.Ready<=0||now-rec.Ready<=1800{return}
+  rec.State="canceled";rec.Reason="ERROR_CLEANUP_REPREVIEW";rec.Finished=now
+  if e:=g.persistLocked();e!=nil{return};_ = os.Remove(errorPlanPath(g.dir,rec.ID))
+ }
  rule:=g.autoRules[idx]
  source,e:=s.opt.Source.Identity()
  if e!=nil||source!=rule.Source||validateActivationRoot(s.store.Root,source,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{
