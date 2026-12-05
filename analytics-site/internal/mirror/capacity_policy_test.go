@@ -80,3 +80,32 @@ func TestProcessCapacityDefaults(t *testing.T){
   require.Equal(t,tc.procs,procs)
  }
 }
+
+
+// The input's max must match the actual reservation rule, even after
+// switching from a local value to ConfigMap desired values.
+func TestRuntimeBudgetBoundsReflectCustomerReservation(t *testing.T){
+ fields:=[]runtimeFieldView{{runtimeField:runtimeFieldMap()["ANALYTICS_DUCKDB_MEMORY_MB"]},{runtimeField:runtimeFieldMap()["ANALYTICS_DUCKDB_THREADS"]}}
+ sample:=ResourceSample{MemoryMax:"2147483648",CPU:"200000 100000"}
+ values:=map[string]string{customerAPIEnabled:"1","ANALYTICS_SELF_RANKING_MEMORY_MB":"128"}
+ applyRuntimeBudgetBounds(fields,values,sample)
+ require.Equal(t,945,fields[0].Max)
+ require.Equal(t,2,fields[1].Max)
+ values["ANALYTICS_SELF_RANKING_MEMORY_MB"]="256"
+ applyRuntimeBudgetBounds(fields,values,sample)
+ require.Equal(t,817,fields[0].Max)
+ values[customerAPIEnabled]="0"
+ values["ANALYTICS_SELF_RANKING_ENABLED"]="1"
+ applyRuntimeBudgetBounds(fields,values,sample)
+ require.Equal(t,1073,fields[0].Max)
+ values[customerAPIEnabled]=""
+ applyRuntimeBudgetBounds(fields,values,sample)
+ require.Equal(t,817,fields[0].Max)
+ delete(values,"ANALYTICS_SELF_RANKING_ENABLED")
+ values["ANALYTICS_LOG_COMPAT_ENABLED"]="1"
+ applyRuntimeBudgetBounds(fields,values,sample)
+ require.Equal(t,1073,fields[0].Max)
+ applyRuntimeBudgetBounds(fields,map[string]string{customerAPIEnabled:"1"},ResourceSample{MemoryMax:"1073741824",CPU:"100000 100000"})
+ require.Equal(t,408,fields[0].Max)
+ require.Equal(t,1,fields[1].Max)
+}

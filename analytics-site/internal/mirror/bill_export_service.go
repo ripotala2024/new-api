@@ -3,8 +3,10 @@ package mirror
 import (
 	"context"
 	"errors"
-	"time"
+	"log"
+	"path/filepath"
 	"sync"
+	"time"
 )
 
 var errAnalyticsBillServiceClosed = errors.New("bill export service is shutting down")
@@ -49,6 +51,23 @@ func recoverAnalyticsBillJobs(jobs *AnalyticsBillJobStore) error {
  recovering:=0
  for _,job:=range jobs.List(){
   if job.State==analyticsBillStatePending||job.State==analyticsBillStateRunning{
+   // A complete publication receipt is a different operation from
+   // resuming generation. Do not expire it at the calculation deadline.
+   publication:=billPublicationPending(job)
+   if !publication&&billResumable(job)&&!job.CancelRequested{
+    exists,e:=realExportDir(filepath.Join(jobs.root,"exports","bills",job.ID))
+    if e!=nil{return e}
+    publication=exists
+   }
+   if publication{
+    recovering++
+    if recovering>1{return errBillResumeCheckpoint}
+    if e:=jobs.Update(job.ID,func(j *AnalyticsBillJob)error{
+     j.State,j.Phase,j.Error=analyticsBillStateRunning,"publication_pending",billPublicationRetryRequired
+     return nil
+    });e!=nil{return e}
+    continue
+   }
    if billResumable(job)&&!job.CancelRequested&&job.Restarts>=0&&job.Restarts<maxBillResumeRestarts&&job.CreatedAt>0&&job.CreatedAt<=now&&now-job.CreatedAt<int64(billResumeWindow/time.Second){
     recovering++
     if recovering>1{return errBillResumeCheckpoint}
@@ -86,6 +105,12 @@ func(s *AnalyticsBillService)CreateOrReusePinned(scope AnalyticsBillScope,m Mani
 // admission and GC start, after the normal resource governor is configured.
 func(s *AnalyticsBillService)ResumeInterrupted(ctx context.Context,allow bool)error{
  for _,job:=range s.Jobs.List(){
+  if billPublicationPending(job){
+   // No source data is read, even if the original snapshot has expired.
+   // On a pending root switch leave this receipt in its own data root.
+   if allow{if e:=s.RecoverPublication(job.ID);e!=nil{return e}}
+   continue
+  }
   if job.State!=analyticsBillStateRunning||job.Phase!="recovering"||!billResumable(job){continue}
   if !allow{
    if e:=s.Jobs.Finish(job.ID,analyticsBillStateFailed,"failed","RESTORE_RESTART_REQUIRED",nil);e!=nil{return e}
@@ -102,6 +127,12 @@ func(s *AnalyticsBillService)ResumeInterrupted(ctx context.Context,allow bool)er
 // must not cancel a durable export. The context argument remains for API
 // compatibility and is intentionally ignored.
 func (s *AnalyticsBillService) Start(_ context.Context, jobID string) error {
+ return s.startWorker(jobID,false)
+}
+func(s *AnalyticsBillService) RecoverPublication(id string)error{
+ return s.startWorker(id,true)
+}
+func(s *AnalyticsBillService) startWorker(jobID string,publicationOnly bool)error{
  s.mu.Lock()
  job, ok := s.Jobs.Get(jobID)
 	if !ok {
@@ -117,27 +148,60 @@ func (s *AnalyticsBillService) Start(_ context.Context, jobID string) error {
 		s.mu.Unlock()
 		return errAnalyticsBillServiceClosed
 	}
+ if publicationOnly&&!billPublicationPending(job){
+  s.mu.Unlock()
+  return ErrAnalyticsBillInvalid
+ }
 	if _, exists := s.running[jobID]; exists {
 		s.mu.Unlock()
+  if publicationOnly{return ErrAnalyticsBillBusy}
 		return nil
 	}
-	releaseSnapshot:=s.Runner.store.beginGCScope(job.Scope.SnapshotID)
-	var runCtx context.Context
+ if len(s.running)>0{s.mu.Unlock();return ErrAnalyticsBillBusy}
+ releaseSnapshot:=func(){}
+ var runCtx context.Context
  var cancel context.CancelFunc
- if billResumable(job){runCtx,cancel=context.WithDeadline(s.ctx,time.Unix(job.CreatedAt,0).Add(billResumeWindow))}else{runCtx,cancel=context.WithCancel(s.ctx)}
+ if publicationOnly{
+  runCtx,cancel=context.WithTimeout(s.ctx,billPublicationRecoveryTimeout)
+ }else{
+  releaseSnapshot=s.Runner.store.beginGCScope(job.Scope.SnapshotID)
+  if billResumable(job){runCtx,cancel=context.WithDeadline(s.ctx,time.Unix(job.CreatedAt,0).Add(billResumeWindow))}else{runCtx,cancel=context.WithCancel(s.ctx)}
+ }
 	s.running[jobID] = cancel
 	s.workers.Add(1)
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
-		defer releaseSnapshot()
 		defer func() {
+   releaseSnapshot()
 			cancel()
 			s.mu.Lock()
 			delete(s.running, jobID)
 			s.mu.Unlock()
 		}()
-		_ = s.Runner.Run(runCtx, jobID)
+  var err error
+  if publicationOnly{
+   err=s.Runner.RecoverPublication(runCtx,jobID)
+  }else{
+   err=s.Runner.Run(runCtx,jobID)
+   // One immediate receipt-only reconciliation if a transient publish
+   // error occurred. Do not retry the scan or reset its time budget.
+   if current,ok:=s.Jobs.Get(jobID);err!=nil&&ok&&billPublicationPending(current)&&s.ctx.Err()==nil{
+    retryCtx,stop:=context.WithTimeout(s.ctx,billPublicationRecoveryTimeout)
+    err=s.Runner.RecoverPublication(retryCtx,jobID)
+    stop()
+   }
+  }
+  if err!=nil{
+   log.Printf("analytics bill %s worker: %v",jobID,err)
+   if current,ok:=s.Jobs.Get(jobID);ok&&billPublicationPending(current){
+    if e:=s.Jobs.Update(jobID,func(j *AnalyticsBillJob)error{
+     if !billPublicationPending(*j){return ErrAnalyticsBillInvalid}
+     j.Phase,j.Error="publication_pending",billPublicationRetryRequired
+     return nil
+    });e!=nil{log.Printf("analytics bill %s publication recovery journal: %v",jobID,e)}
+   }
+  }
 	}()
 	return nil
 }
@@ -150,9 +214,10 @@ func (s *AnalyticsBillService) Cancel(jobID string) error {
  if job.State!=analyticsBillStatePending&&job.State!=analyticsBillStateRunning{return ErrAnalyticsBillInvalid}
  cancel:=s.running[jobID]
  if cancel==nil{
-  if job.State!=analyticsBillStatePending{return errors.New("bill export worker is not running")}
+  if billPublicationPending(job)||job.Phase=="publishing"||job.Phase=="publication_pending"{return ErrAnalyticsBillInvalid}
   if e:=s.Jobs.Update(jobID,func(j *AnalyticsBillJob)error{
-   if j.State!=analyticsBillStatePending{return ErrAnalyticsBillInvalid}
+   if j.State!=analyticsBillStatePending&&j.State!=analyticsBillStateRunning{return ErrAnalyticsBillInvalid}
+   if j.Phase=="publishing"||j.Phase=="publication_pending"{return ErrAnalyticsBillInvalid}
    j.CancelRequested=true
    j.State,j.Phase=analyticsBillStateCanceled,"canceled"
    return nil
@@ -162,13 +227,27 @@ func (s *AnalyticsBillService) Cancel(jobID string) error {
  // Cancellation and the transition to publishing use the same job-store
  // mutex. Once publishing is durable, cancel cannot undo an atomic rename.
  if e:=s.Jobs.Update(jobID,func(j *AnalyticsBillJob)error{
-  if isAnalyticsBillTerminal(j.State)||j.Phase=="publishing"{return ErrAnalyticsBillInvalid}
+  if isAnalyticsBillTerminal(j.State)||j.Phase=="publishing"||j.Phase=="publication_pending"{return ErrAnalyticsBillInvalid}
   j.CancelRequested=true
   j.Phase="canceling"
   return nil
  });e!=nil{return e}
  cancel()
  return nil
+}
+
+// The HTTP restart fence prevents concurrent admissions. A durable
+// publishing receipt with no worker is safe to reconcile on next startup.
+func(s *AnalyticsBillService) blocksRestart()bool{
+ if s==nil{return false}
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ if len(s.running)>0{return true}
+ for _,j:=range s.Jobs.List(){
+  if j.State!=analyticsBillStatePending&&j.State!=analyticsBillStateRunning{continue}
+  if !billPublicationPending(j){return true}
+ }
+ return false
 }
 
 // Close cancels in-flight exports during a server shutdown and waits for their

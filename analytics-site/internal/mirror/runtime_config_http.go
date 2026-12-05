@@ -52,10 +52,7 @@ func(c *runtimeConfig) hasPending()bool{return !equalRuntimeValues(c.active,c.ef
 func(c *runtimeConfig) view()map[string]any{
  values:=c.effective(c.state.Current.Values);active:=c.active
  fields:=[]runtimeFieldView{}
- memory,threads:=ordinaryBudgetCeiling(resourceSample(),0)
  for _,f:=range runtimeFields(){
-  // UI bounds are observational; candidate validation remains authoritative.
-  switch f.Key{case "ANALYTICS_DUCKDB_MEMORY_MB":f.Max=min(f.Max,memory);case "ANALYTICS_DUCKDB_THREADS":f.Max=min(f.Max,threads)}
   key:=f.Key;if retiredEmbedKey(key){continue};v,a:=values[key],active[key];pending:=v!=a
   _,saved:=c.state.Current.Values[key]
   legacy:=sharedCustomerAPIKey(key)!=""
@@ -74,9 +71,31 @@ func(c *runtimeConfig) view()map[string]any{
   if !f.Secret{row.Value=&v;row.ActiveValue=&a}
   fields=append(fields,row)
  }
+ applyRuntimeBudgetBounds(fields,values,resourceSample())
  history:=[]map[string]any{}
  for _,r:=range c.state.History{history=append(history,map[string]any{"version":r.Version,"at":r.At})}
  return map[string]any{"version":c.state.Current.Version,"active_version":c.activeVersion,"restart_required":c.hasPending(),"encrypted":len(c.key)==32,"broken":c.broken,"fields":fields,"history":history,"directory":c.dir}
+}
+// Use the effective saved configuration, including ConfigMap and legacy
+// switch semantics. The active engine limit remains separately observable
+// in /status. Recompute from the static schema instead of clamping a
+// previously narrowed field when a saved setting disables the peer.
+func applyRuntimeBudgetBounds(fields []runtimeFieldView,values map[string]string,sample ResourceSample){
+ peer:=0
+ enabled:=values[customerAPIEnabled]
+ if enabled==""{enabled=values["ANALYTICS_SELF_RANKING_ENABLED"]}
+ if enabled=="1"{
+  var e error
+  peer,e=envIntFrom(valueGetter(values),"ANALYTICS_SELF_RANKING_MEMORY_MB",128,128,512)
+  if e!=nil{peer=512} // invalid desired configuration must not advertise extra headroom
+ }
+ memory,threads:=ordinaryBudgetCeiling(sample,peer)
+ for i:=range fields{
+  switch fields[i].Key{
+  case "ANALYTICS_DUCKDB_MEMORY_MB":fields[i].Max=max(0,min(config.MaxDuckDBMemoryMB,memory))
+  case "ANALYTICS_DUCKDB_THREADS":fields[i].Max=min(4,threads)
+  }
+ }
 }
 func(c *runtimeConfig) diff(before,after map[string]string)[]runtimeConfigDiff{
  out:=[]runtimeConfigDiff{}
@@ -108,7 +127,7 @@ func(s *Server) validateRuntimeCandidate(values map[string]string)(Options,confi
   active,e:=s.opt.Source.Identity();if e!=nil||identity!=active{return o,cfg,errors.New("CONFIG_SOURCE_REBIND_REQUIRED")}
  }
  if o.SelfRanking.Enabled&&changedRuntimeKeys(c.active,values,customerAPIEnabled,"ANALYTICS_SELF_RANKING_ENABLED","ANALYTICS_SELF_RANKING_MEMORY_MB","ANALYTICS_DUCKDB_MEMORY_MB"){
-  ceiling,_:=budgetCeiling(resourceSample());if cfg.DuckDBMemoryMB+o.SelfRanking.Budget.MemoryMB>ceiling{return o,cfg,errors.New("combined DuckDB memory budget exceeds container admission ceiling")}
+  ceiling,_:=ordinaryBudgetCeiling(resourceSample(),o.SelfRanking.Budget.MemoryMB);if cfg.DuckDBMemoryMB>ceiling{return o,cfg,errors.New("combined DuckDB memory budget exceeds container admission ceiling")}
  }
  // Don't expose mutable endpoints that can forward browser credentials to
  // another origin without an explicit reviewed restart. URLs are fixed in

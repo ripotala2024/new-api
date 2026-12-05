@@ -54,7 +54,7 @@ function billSubject(scope?:Obj){
 }
 
 const billStates:Record<string,string>={pending:'排队中',running:'生成中',succeeded:'已完成',failed:'失败',canceled:'已取消',voided:'已作废'}
-const billPhases:Record<string,string>={recovering:'恢复已完成日期',starting:'准备计算',generating:'生成明细',archive:'生成完整 ZIP',excel:'生成 Excel',publishing:'提交账单',canceling:'取消中',published:'已发布',queued:'排队中'}
+const billPhases:Record<string,string>={recovering:'恢复已完成日期',starting:'准备计算',generating:'生成明细',archive:'生成完整 ZIP',excel:'生成 Excel',publishing:'提交账单',publication_pending:'等待恢复发布',canceling:'取消中',published:'已发布',queued:'排队中'}
 const billTone=(state:string)=>state==='succeeded'?'good':state==='failed'?'bad':state==='voided'||state==='canceled'?'warn':'neutral'
 const billDownloadable=(job:Obj)=>job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0
 const billMainFile=(artifact:Obj)=>artifact.kind==='archive'||artifact.kind==='excel'
@@ -204,6 +204,16 @@ export default function BillExportPanel({api,post,embedded=false,active=true,ref
   finally{setBusy(false)}
  }
 
+ async function recoverPublication(){
+  if(embedded||!job?.id||busy)return
+  setBusy(true)
+  try{
+   const next=await post('/bills/'+encodeURIComponent(job.id)+'/recover-publication',{})
+   setJob(next);await load()
+   toast('已提交发布回执校验，不会重新计算账单')
+  }catch(e:any){reportError(e.message)}finally{setBusy(false)}
+ }
+
  async function cancel(){
   if(embedded||!job?.id)return
   setBusy(true)
@@ -266,9 +276,9 @@ export default function BillExportPanel({api,post,embedded=false,active=true,ref
   {job&&<Panel title='当前账单任务' extra={<Badge tone={billTone(job.state)}>{billStates[job.state]||job.state}</Badge>}>
    <div className='flex flex-wrap items-center justify-between gap-3 p-5'>
     <div><div className='text-sm font-semibold'>{billSubject(job.scope)}</div><p className='mt-1 text-xs text-muted'>任务 <code>{job.id}</code> · {billPhases[job.phase]||job.phase||'—'} · {displayQuota(job.rows)} 行{job.current_date?' · '+job.current_date:''}{job.restarts>0?' · 已恢复 '+job.restarts+' 次':''}</p></div>
-    {billActive(job)?(embedded?<Badge tone='neutral'>后台生成中（只读）</Badge>:<Btn danger onClick={cancel} disabled={busy||job.phase==='publishing'||job.phase==='canceling'}>取消任务</Btn>):<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
+    {billActive(job)?(embedded?<Badge tone='neutral'>后台生成中（只读）</Badge>:<div className='flex flex-wrap gap-2'>{job.resume_version===1&&['publishing','publication_pending'].includes(job.phase)?<Btn primary onClick={recoverPublication} disabled={busy}>恢复发布</Btn>:<Btn danger onClick={cancel} disabled={busy||job.phase==='publishing'||job.phase==='canceling'}>取消任务</Btn>}</div>):<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
    </div>
-   {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</p>}
+   {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error==='BILL_PUBLICATION_RETRY_REQUIRED'?'成品发布尚未确认，请检查数据盘是否可写，再点击恢复发布。不会重新扫描或累计账单。':job.error}</p>}
   </Panel>}
   <Panel title='账单历史' extra={<Btn onClick={()=>void load()}>刷新</Btn>}>
    <div className='overflow-x-auto'><table className='min-w-[660px]'><thead><tr><th scope='col'>账期</th><th scope='col'>账单对象</th><th scope='col'>状态</th><th scope='col' className='text-right'>净消费（人民币）</th><th scope='col'>创建时间</th><th scope='col'>操作</th></tr></thead>

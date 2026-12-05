@@ -197,6 +197,18 @@ func (s *Server) cancelBill(w http.ResponseWriter, r *http.Request) {
 }
 
 
+// Standalone administrator only; embeddedRouteAllowed intentionally does
+// not whitelist this mutation. No preflight or source query is repeated.
+func(s *Server) recoverBillPublication(w http.ResponseWriter,r *http.Request){
+ id:=r.PathValue("id")
+ if err:=s.billService.RecoverPublication(id);err!=nil{
+  writeAnalyticsBillError(w,err,nil)
+  return
+ }
+ job,_:=s.billService.Jobs.Get(id)
+ writeJSON(w,http.StatusAccepted,billJobWithSubjectNames(s.store.Root,job))
+}
+
 func (s *Server) voidBill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.billService.Jobs.Void(id); err != nil {

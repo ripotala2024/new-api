@@ -391,6 +391,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/bills",s.auth(s.listBills))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}",s.auth(s.getBill))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/cancel",s.auth(s.cancelBill))
+ m.HandleFunc("POST "+apiPrefix+"/bills/{id}/recover-publication",s.auth(s.recoverBillPublication))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/void",s.auth(s.voidBill))
  m.HandleFunc("DELETE "+apiPrefix+"/bills/{id}",s.auth(s.deleteBill))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}/artifacts/{artifact}",s.auth(s.downloadBillArtifact))

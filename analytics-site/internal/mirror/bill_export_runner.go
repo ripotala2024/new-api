@@ -181,15 +181,8 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	// was updated. Never regenerate or overwrite it; verify its receipt.
 	if found,e:=realExportDir(finalDir);e!=nil{return fail(e)}else if found{
 		if !resumable{return fail(errors.New("bill export output already exists"))}
-		cp,_,_,e:=openBillResume(ctx,finalDir,job,start,end,&analyticsBillBudget{limit:r.maxBytes},true)
-		if e!=nil{return fail(e)}
-		if e=cp.verifyPublication(ctx);e!=nil{return fail(e)}
-		if e=r.beginBillPublication(job.ID);e!=nil{return fail(e)}
-		if e=syncBillDir(filepath.Dir(finalDir));e!=nil{return e}
-		if e=r.finishBillPublication(job.ID,cp.index.Totals,cp.index.Publication.Artifacts,cp.index.Publication.ExcelWarning);e!=nil{return e}
 		committed=true
-		if e=cleanupPublishedBillCheckpoint(root,job.ID);e!=nil{log.Printf("analytics bill %s checkpoint cleanup: %v",job.ID,e)}
-		return nil
+		return r.reconcilePublication(ctx,job)
 	}
 	var manifest Manifest
 	manifest,err=r.store.Version(job.Scope.SnapshotID)
@@ -324,8 +317,15 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	// After this boundary the rename/terminal journal must finish.
 	if err=ctx.Err();err!=nil{return fail(err)}
 	if err=r.beginBillPublication(job.ID);err!=nil{return fail(err)}
-	if err=os.Rename(stagingDir,finalDir);err!=nil{return fail(err)}
+	if err=os.Rename(stagingDir,finalDir);err!=nil{
+  if resumable{return err} // keep the complete staging receipt retryable
+  return fail(err)
+ }
 	committed=true
+ if err=syncBillDir(filepath.Dir(stagingDir));err!=nil{
+  if resumable{return err}
+  return fail(err)
+ }
 	if err=syncBillDir(filepath.Dir(finalDir));err!=nil{
 		if resumable{return err}
 		return fail(err)
@@ -499,7 +499,10 @@ func (r *AnalyticsBillRunner) fail(jobID string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		state = analyticsBillStateCanceled
 	}
-	_ = r.jobs.Finish(jobID, state, state, err.Error(), nil)
+	if e:=r.jobs.Finish(jobID,state,state,err.Error(),nil);e!=nil{
+  log.Printf("analytics bill %s terminal journal: %v",jobID,e)
+  return errors.Join(err,e)
+ }
 	return err
 }
 
@@ -522,7 +525,7 @@ func(r *AnalyticsBillRunner)beginBillPublication(id string)error{
 	return r.jobs.Update(id,func(j *AnalyticsBillJob)error{
 		if j.CancelRequested||j.State==analyticsBillStateCanceled{return context.Canceled}
 		if j.State!=analyticsBillStatePending&&j.State!=analyticsBillStateRunning{return ErrAnalyticsBillInvalid}
-		j.State,j.Phase=analyticsBillStateRunning,"publishing"
+		j.State,j.Phase,j.Error=analyticsBillStateRunning,"publishing",""
 		return nil
 	})
 }
