@@ -50,3 +50,61 @@ func TestRewindCCHCursorReopensSameSecondCorrection(t *testing.T) {
 		t.Fatalf("rewound cursor=%+v does not include same-second correction=%+v", rewound, corrected)
 	}
 }
+
+func TestCCHMirrorManifestPublishesOnlyCompleteGeneration(t *testing.T) {
+	m, err := NewCCHMirror(t.TempDir(), CCHSource{DSN:"postgres://readonly@127.0.0.1/cch", LocalSite:"cn"}, 10, 10*time.Second)
+	if err != nil { t.Fatal(err) }
+	status := 200
+	old := CCHRequestFact{SourceSite:"cn", SourceRowID:7, CCHRequestID:"cch-7", CreatedAt:1700000000, UpdatedAt:1700000010, FinalStatusCode:&status, EffectiveStatusCode:&status}
+	oldRel, err := m.writeRequests(context.Background(), []CCHRequestFact{old})
+	if err != nil { t.Fatal(err) }
+	oldCursor := CCHMirrorCursor{Stamp:1700000010, ID:7}
+	oldState := CCHMirrorState{Version:cchMirrorStateVersion, RequestFiles:[]string{oldRel}, RequestCursor:oldCursor}
+	oldManifest := CCHMirrorManifest{Version:cchMirrorManifestVersion, Generation:"legacy", RequestFiles:[]string{oldRel}, RequestCursor:oldCursor}
+	if err := m.saveManifest(oldManifest); err != nil { t.Fatal(err) }
+	staging := filepath.Join(m.Root, ".staging", "interrupted")
+	newer := old
+	newer.UpdatedAt = 1700000010
+	newRel, err := m.writeRequestsAt(context.Background(), staging, "requests", []CCHRequestFact{newer})
+	if err != nil { t.Fatal(err) }
+
+	loaded, err := m.loadManifest(oldState)
+	if err != nil { t.Fatal(err) }
+	if len(loaded.RequestFiles) != 1 || loaded.RequestFiles[0] != oldRel || loaded.RequestCursor != oldCursor {
+		t.Fatalf("interrupted staging changed published manifest: %+v", loaded)
+	}
+	db, err := sql.Open("duckdb", "")
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	var publishedRows int
+	if err := db.QueryRow("SELECT count(*) FROM read_parquet(?)", filepath.Join(m.Root, loaded.RequestFiles[0])).Scan(&publishedRows); err != nil { t.Fatal(err) }
+	if publishedRows != 1 { t.Fatalf("published rows=%d, want 1", publishedRows) }
+
+	finalRoot := filepath.Join(m.Root, "snapshots", "resumed")
+	if err := os.MkdirAll(filepath.Dir(finalRoot), 0700); err != nil { t.Fatal(err) }
+	if err := os.Rename(staging, finalRoot); err != nil { t.Fatal(err) }
+	newPublishedRel := filepath.Join("snapshots", "resumed", newRel)
+	resumed := oldManifest
+	resumed.Generation = "resumed"
+	resumed.RequestFiles = append(resumed.RequestFiles, newPublishedRel)
+	resumed.RequestCursor = CCHMirrorCursor{Stamp:1700000011, ID:8}
+	if err := m.saveManifest(resumed); err != nil { t.Fatal(err) }
+	loaded, err = m.loadManifest(oldState)
+	if err != nil { t.Fatal(err) }
+	if loaded.RequestCursor == oldCursor || len(loaded.RequestFiles) != 2 {
+		t.Fatalf("resumed manifest=%+v", loaded)
+	}
+
+	var dedupedRows int
+	query := `SELECT count(*) FROM (
+		SELECT source_site_id, source_row_id, updated_at,
+			row_number() OVER (PARTITION BY source_site_id, source_row_id ORDER BY updated_at DESC) AS rn
+		FROM (
+			SELECT source_site_id, source_row_id, updated_at FROM read_parquet(?)
+			UNION ALL
+			SELECT source_site_id, source_row_id, updated_at FROM read_parquet(?)
+		)
+	) WHERE rn = 1`
+	if err := db.QueryRow(query, filepath.Join(m.Root, oldRel), filepath.Join(m.Root, newPublishedRel)).Scan(&dedupedRows); err != nil { t.Fatal(err) }
+	if dedupedRows != 1 { t.Fatalf("deduped rows=%d, want 1", dedupedRows) }
+}
