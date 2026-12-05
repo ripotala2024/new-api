@@ -45,6 +45,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 				"db", db != nil, "stations", deps.Stations != nil, "upstream", deps.Upstream != nil)
 		}
 		r.Handle(http.MethodGet, "/api/overview", unavailable)
+		r.Handle(http.MethodGet, "/api/watch-summary", unavailable)
 		r.Handle(http.MethodGet, "/api/stations", unavailable)
 		r.Handle(http.MethodGet, "/api/watches", unavailable)
 		return
@@ -56,6 +57,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	h := NewHandler(store, deps.Stations, c, gate)
 
 	r.Handle(http.MethodGet, "/api/overview", h.Overview)
+	r.Handle(http.MethodGet, "/api/watch-summary", h.WatchSummary)
 	r.Handle(http.MethodGet, "/api/stations", h.Stations)
 	r.Handle(http.MethodPut, "/api/config", h.UpsertConfig)
 	r.Handle(http.MethodGet, "/api/watches", h.ListWatches)

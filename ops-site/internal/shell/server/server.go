@@ -716,13 +716,34 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, result)
 }
 
+// miniappNav adds individually authorized linked systems to the same SPA menu.
+func (s *Server) miniappNav(r *http.Request) []navItem {
+	items := s.shellNav(r)
+	if !s.hasMountedFeature("datasource") {
+		return items
+	}
+	for _, site := range s.listLinkedSitesSummary() {
+		if !site.Enabled || site.Category == "ops" {
+			continue
+		}
+		perm := linkedSitePermID(site.ID)
+		if s.requestHasPerm(r, perm, authz.LevelRead) {
+			items = append(items, navItem{
+				ID: perm, Title: site.Name, Path: "/f/datasource/view?id=" + strconv.FormatInt(site.ID, 10),
+				Level: authz.LevelRead,
+			})
+		}
+	}
+	return items
+}
+
 // miniappTargetAllowed accepts only visible SPA routes and explicitly authorized monitoring subpages.
 // Arbitrary URLs, proxy paths, APIs and raw redirect destinations are never accepted.
 func (s *Server) miniappTargetAllowed(r *http.Request, target string) bool {
 	if target == "" {
 		return true
 	}
-	for _, item := range s.shellNav(r) {
+	for _, item := range s.miniappNav(r) {
 		if item.Path == target {
 			return true
 		}
@@ -836,7 +857,7 @@ func (s *Server) handleDingTalkMiniAppBootstrap(w http.ResponseWriter, r *http.R
 	}
 	writeJSON(w, map[string]any{
 		"user": map[string]string{"username": user},
-		"features": s.shellNav(r),
+		"features": s.miniappNav(r),
 		"perms": s.buildEffectivePermsForMe(perms, full),
 		"stations": stations,
 	})
