@@ -158,6 +158,20 @@ func (s *Server) gate() http.Handler {
 // authzGate 在登录已通过后执行 RBAC 鉴权与审计写入。
 // Authz==nil 时退化为直接转发（旧行为）。
 func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
+	// 旧页面导航只进入 SPA；实际业务 API、代理与 iframe 仍经过原 RBAC 网关。
+	if target, ok := legacyNavigationTarget(r); ok {
+		if s.opts.Authz != nil && s.currentUser(r) != s.opts.AdminUser {
+			if _, _, userOK := s.userPermMap(s.currentUser(r)); !userOK {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusFound)
+		return
+	}
+
 	// Authz 未装配：直接放行（向后兼容旧测试与最小部署）。
 	if s.opts.Authz == nil {
 		s.mux.ServeHTTP(w, r)
