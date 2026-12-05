@@ -8,6 +8,42 @@ function config() {
   return app && app.globalData ? app.globalData : {};
 }
 
+function authError(stage, reason, message, extra) {
+  return Object.assign({ code: 0, stage, reason, message }, extra || {});
+}
+
+function nativeError(error, stage) {
+  const raw = error && (error.error !== undefined ? error.error : error.errorCode !== undefined ? error.errorCode : error.code);
+  const number = Number(raw);
+  const sdkCode = raw !== undefined && raw !== null && Number.isFinite(number) ? number : null;
+  const detail = String(error && (error.errorMessage || error.errorMsg || error.message) || '').slice(0, 160);
+  const denied = /无权|没有权限|未授权|forbidden|permission|denied/i.test(detail);
+  let message;
+  if (stage === 'auth_code') {
+    message = denied
+      ? '钉钉拒绝获取免登授权码。请检查当前企业、应用可见范围及预览成员权限。'
+      : '未能获取钉钉免登授权码，请确认在企业钉钉内打开应用。';
+  } else {
+    message = sdkCode === 4 || sdkCode === 11 || denied
+      ? '钉钉拒绝网络请求，请检查 HTTP 可信域名与应用版本是否生效。'
+      : sdkCode === 13 ? '请求运管站超时，请检查网络。'
+      : '无法连接运管站，请检查网络及 HTTPS 服务。';
+  }
+  return authError(stage, denied ? 'sdk_permission_denied' : 'sdk_failure', message,
+    { sdkCode, detail: detail.replace(/https?:\/\/\S+/gi, '[URL]') });
+}
+
+function corporateContext() {
+  const expected = String(config().corpId || '').trim();
+  // Official miniapp JSAPI exposes the active organization as a string property.
+  const actual = typeof dd.corpId === 'string' ? dd.corpId.trim() : '';
+  if (!expected || expected === '***') throw authError('auth_code', 'corp_config_missing', '小程序企业配置无效，请联系管理员重新构建。');
+  if (actual && actual !== expected) {
+    throw authError('auth_code', 'corp_mismatch', '当前钉钉组织与运管站所属企业不一致，请切换到正确企业后重新打开。');
+  }
+  return actual || expected;
+}
+
 function scope() {
   const c = config();
   return (c.apiBaseUrl || '').replace(/\/+$/, '') + '|' + (c.corpId || '');
@@ -62,9 +98,9 @@ function httpError(status, body) {
 
 function request(path, options, token) {
   const opts = options || {};
-  const base = (config().apiBaseUrl || '').replace(/\/+$/, '');
+  const base = (config().apiBaseUrl || '').trim().replace(/\/+$/, '');
   if (!/^https:\/\//.test(base) || typeof path !== 'string' || path[0] !== '/' || path[1] === '/') {
-    return Promise.reject({ code: 0, message: '服务地址配置无效' });
+    return Promise.reject(authError('network', 'invalid_base_url', '服务地址配置无效，请联系管理员。'));
   }
   const headers = Object.assign({
     'content-type': 'application/json', Accept: 'application/json', 'X-Ops-Miniapp': '1'
@@ -93,11 +129,11 @@ function request(path, options, token) {
           reject(httpError(status, error.data || response.data));
           return;
         }
-        if (Number(error && error.error) === 19) {
-          reject({ code: 0, reason: 'http_status_unknown', message: '请求失败，请重试' });
+        if (Number(error && (error.error !== undefined ? error.error : error.errorCode)) === 19) {
+          reject(authError('network', 'http_status_unknown', '运管站返回异常 HTTP 状态，请检查登录诊断。', { sdkCode: 19 }));
           return;
         }
-        reject({ code: 0, message: error && error.errorMessage || '网络异常，请重试' });
+        reject(nativeError(error, 'network'));
       }
     });
   });
@@ -106,30 +142,50 @@ function request(path, options, token) {
 function login() {
   if (loginFlight) return loginFlight;
   const attempt = new Promise((resolve, reject) => {
-    dd.getAuthCode({
-      corpId: config().corpId || '',
-      success(result) {
-        if (!result || !result.authCode) {
-          reject({ code: 0, message: '钉钉未返回授权码' });
-          return;
-        }
-        request('/api/dingtalk/miniapp/login', {
-          method: 'POST', data: { auth_code: result.authCode }
-        }).then(data => {
-          if (data && (data.state === 'pending' || data.state === 'blocked')) {
-            clearToken();
-            throw { code: 403, reason: data.state === 'pending' ? 'binding_pending' : 'binding_blocked',
-              message: data.message || (data.state === 'pending' ? '绑定申请已提交，请等待审批' : '绑定已被撤销或拒绝') };
-          }
-          const token = saveSession(data);
-          config().user = { username: data.username, dingtalkUserId: data.dingtalk_user_id };
-          resolve(token);
-        }).catch(reject);
-      },
-      fail(error) {
-        reject({ code: 0, message: error && error.errorMessage || '无法获取钉钉授权码' });
+    let corpId;
+    try { corpId = corporateContext(); } catch (error) { reject(error); return; }
+    if (typeof dd.getAuthCode !== 'function') {
+      reject(authError('auth_code', 'api_unavailable', '当前钉钉客户端不支持小程序免登，请升级客户端。'));
+      return;
+    }
+    let settled = false;
+    let timer;
+    const finishCode = (error, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) { reject(error); return; }
+      if (!result || typeof result.authCode !== 'string' || !result.authCode.trim()) {
+        reject(authError('auth_code', 'empty_auth_code', '钉钉未返回有效授权码，请重新免登。'));
+        return;
       }
-    });
+      // One-time code is consumed exactly once. Re-login always requests a fresh code.
+      request('/api/dingtalk/miniapp/login', {
+        method: 'POST', data: { auth_code: result.authCode }, headers: { 'X-Ops-Auth-Protocol': '3' }
+      }).then(data => {
+        if (data && (data.state === 'pending' || data.state === 'blocked')) {
+          clearToken();
+          throw authError('binding', data.state === 'pending' ? 'binding_pending' : 'binding_blocked',
+            data.message || (data.state === 'pending' ? '绑定申请已提交，请等待审批' : '绑定已被撤销或拒绝'), { code: 403 });
+        }
+        if (data && data.state === 'error') {
+          throw authError(data.stage || 'server_login', data.code || 'login_failed',
+            data.message || '运管站身份验证失败', { platformCode: data.platform_code });
+        }
+        const token = saveSession(data);
+        config().user = { username: data.username, dingtalkUserId: data.dingtalk_user_id };
+        resolve(token);
+      }).catch(error => reject(Object.assign({ stage: 'server_login' }, error)));
+    };
+    timer = setTimeout(() => finishCode(authError('auth_code', 'auth_timeout', '钉钉授权码获取超时，请重试。')), 15000);
+    try {
+      dd.getAuthCode({ corpId,
+        success(result) { finishCode(null, result); },
+        fail(error) { finishCode(nativeError(error, 'auth_code')); }
+      });
+    } catch (_) {
+      finishCode(authError('auth_code', 'sdk_exception', '钉钉免登接口调用异常，请检查客户端及应用配置。'));
+    }
   });
   loginFlight = attempt.then(token => {
     loginFlight = null;
@@ -142,6 +198,7 @@ function login() {
 }
 
 function ensureSession() {
+  try { corporateContext(); } catch (error) { clearToken(); return Promise.reject(error); }
   const session = storedSession();
   return session && session.expiresAt > Date.now() + 30000 ? Promise.resolve(session.token) : login();
 }
@@ -184,7 +241,7 @@ function bootstrap() {
   }, error => {
     bootstrapFlight = null;
     config().bootstrap = null;
-    throw error;
+    throw Object.assign({ stage: 'authorization_check' }, error);
   });
   return bootstrapFlight;
 }

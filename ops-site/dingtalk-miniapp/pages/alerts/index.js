@@ -30,12 +30,14 @@ function displayRow(id, item, stationName) {
 }
 
 Page({
-  data: { tabs: [], active: '', stations: [], stationNames: [], stationIndex: 0, stationId: '', stationName: '', items: [], total: 0, hasMore: false, page: 1, cursor: 0, loading: false, denied: false, error: '', webPath: '' },
+  data: { authReady: false, authState: 'checking', authTitle: '正在验证身份', authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', tabs: [], active: '', stations: [], stationNames: [], stationIndex: 0, stationId: '', stationName: '', items: [], total: 0, hasMore: false, page: 1, cursor: 0, loading: false, denied: false, error: '', webPath: '' },
   onShow() { return this.reload(); },
+  reauthenticate() { return ui.retryAuth(this); },
   onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
   reload() {
     const seq = ui.begin(this, { items: [], hasMore: false, total: 0, denied: false, tabs: [], stations: [], stationNames: [], webPath: '' });
-    return api.bootstrap().then(boot => {
+    return ui.authorize(this, seq).then(boot => {
+      if (!boot) return;
       const tabs = TABS.filter(tab => ui.can(boot, tab.id));
       if (!tabs.length) {
         ui.apply(this, seq, { loading: false, denied: true, active: '' });

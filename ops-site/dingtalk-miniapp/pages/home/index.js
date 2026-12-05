@@ -2,12 +2,14 @@ const api = require('../../services/api');
 const ui = require('../../services/workspace');
 
 Page({
-  data: { username: '', stationCount: '—', features: [], metrics: [], loading: false, denied: false, error: '' },
+  data: { authReady: false, authState: 'checking', authTitle: '正在验证身份', authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', username: '', stationCount: '—', features: [], metrics: [], loading: false, denied: false, error: '' },
   onShow() { return this.reload(); },
+  reauthenticate() { return ui.retryAuth(this); },
   onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
   reload() {
     const seq = ui.begin(this, { denied: false, features: [], metrics: [], username: '', stationCount: '—' });
-    return api.bootstrap().then(boot => {
+    return ui.authorize(this, seq).then(boot => {
+      if (!boot) return;
       if (!ui.apply(this, seq, {
         username: boot.user && boot.user.username || '',
         stationCount: boot.stations.length,

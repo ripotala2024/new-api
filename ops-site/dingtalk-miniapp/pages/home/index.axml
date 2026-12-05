@@ -1,4 +1,16 @@
-<view class="page">
+<view class="auth-entry" a:if="{{!authReady}}">
+  <view class="auth-panel">
+    <view class="auth-logo">运</view>
+    <view class="auth-brand">Token 运管平台</view>
+    <view class="auth-indicator {{authState}}">{{authState === 'checking' ? '正在验证' : authState === 'pending' ? '待审批' : authState === 'blocked' ? '已停用' : '未登录'}}</view>
+    <view class="auth-title">{{authTitle}}</view>
+    <view class="auth-message">{{authMessage}}</view>
+    <view class="auth-detail" a:if="{{authDetail}}">{{authDetail}}</view>
+    <view class="button" a:if="{{authState !== 'checking'}}" onTap="reauthenticate">{{authButton}}</view>
+    <view class="auth-footnote">身份验证与管理员授权通过后，才会显示工作台。</view>
+  </view>
+</view>
+<view class="page" a:if="{{authReady}}">
   <view class="hero">
     <view class="hero-title">Token 运管平台</view>
     <view class="hero-subtitle">{{username || '正在确认身份'}} · 运营站点 {{stationCount}}</view>

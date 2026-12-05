@@ -2,13 +2,15 @@ const api = require('../../services/api');
 const ui = require('../../services/workspace');
 
 Page({
-  data: { stations: [], stationNames: [], stationIndex: 0, stationId: '', stationName: '', items: [], total: 0, limit: 20, keyword: '', loading: false, denied: false, error: '' },
+  data: { authReady: false, authState: 'checking', authTitle: '正在验证身份', authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', stations: [], stationNames: [], stationIndex: 0, stationId: '', stationName: '', items: [], total: 0, limit: 20, keyword: '', loading: false, denied: false, error: '' },
   onShow() { return this.reload(); },
+  reauthenticate() { return ui.retryAuth(this); },
   onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
   reload() {
     const seq = ui.begin(this, { stations: [], stationNames: [], items: [], total: 0, denied: false });
     this._all = [];
-    return api.bootstrap().then(boot => {
+    return ui.authorize(this, seq).then(boot => {
+      if (!boot) return;
       if (!ui.can(boot, 'channel')) {
         ui.apply(this, seq, { loading: false, denied: true });
         return;
