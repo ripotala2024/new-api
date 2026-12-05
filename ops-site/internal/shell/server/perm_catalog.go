@@ -573,6 +573,7 @@ func (s *Server) buildEffectivePermsForMe(perms map[string]string, full bool) ma
 		out["linked-sites"] = authz.LevelWrite
 		out["ops-sites"] = authz.LevelRead
 		out["admin"] = authz.LevelWrite
+		out[permAnalyticsErrorGovernance] = authz.LevelWrite
 		if s.opts.DingTalk.IsManaged() { out["dingtalk-admin"] = authz.LevelWrite }
 		return out
 	}
@@ -584,7 +585,7 @@ func (s *Server) buildEffectivePermsForMe(perms map[string]string, full bool) ma
 	}
 	// 透传任何额外存储的非目录权限（兼容旧键或扩展测试键）。
 	for k, v := range perms {
-		if v != "" && out[k] == "" {
+		if k != permAnalyticsErrorGovernance && v != "" && out[k] == "" {
 			out[k] = v
 		}
 	}
