@@ -52,7 +52,6 @@ type Options struct {
  CatchupIO int64
  PGMaintenance pgMaintenanceConfig
  SnapshotGC snapshotGCConfig
- Traffic trafficConfig
  // Version is the build version of the executable, not an environment setting.
  Version string
 }
@@ -133,7 +132,6 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
  o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode);if err!=nil{return o,err}
  o.SnapshotGC,err=readSnapshotGCConfig(get);if err!=nil{return o,err}
- o.Traffic,err=readTrafficConfig(get,o.Mode);if err!=nil{return o,err}
  o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
  rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
@@ -209,7 +207,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	s.jobs=NewQueryJobs()
  s.jobs.gcScope=store.beginGCScope
  s.snapshotGC=newSnapshotGCController(o.SnapshotGC)
- s.traffic=newTrafficService(o.Traffic)
+ if o.Mode=="mirror"{s.traffic=newTrafficService(o.Source)}
  if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {

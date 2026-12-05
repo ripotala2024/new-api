@@ -50,10 +50,6 @@ data:
   ANALYTICS_CUSTOMER_API_ENABLED: "0" # 新版统一个人排行和 Request ID 兼容 API，明确关闭。
   ANALYTICS_CUSTOMER_API_AUTH_ORIGIN: "" # 仅启用对客 API 后填写同源 New API 的固定 HTTPS origin。
   ANALYTICS_CUSTOMER_API_SOURCE_FROM: "" # 已核验 PG 历史保留起点，YYYY-MM-DD，不能为空替代值。
-  ANALYTICS_TRAFFIC_ENABLED: "0" # 可在 Portal 配置并重启分析站
-  ANALYTICS_TRAFFIC_ORIGIN: "" # 可信同源主站 HTTPS Origin，仅部署层设置
-  ANALYTICS_TRAFFIC_ALLOW_HTTP: "0" # 受控内网 HTTP 明确设置 1
-  ANALYTICS_TRAFFIC_USER_ID: "" # 管理员 ID，不是模型令牌 ID
   ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS: "300" # 实时请求允许数据滞后秒数。
   ANALYTICS_SELF_RANKING_ENABLED: "0" # 旧版兼容开关，保留关闭；统一开关存在时优先用统一开关。
   ANALYTICS_SELF_RANKING_ACK: "" # 旧兼容路径启用前需隔离对账。

@@ -2,55 +2,34 @@ package mirror
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-)
 
-func TestTrafficConfig(t *testing.T) {
-	values := map[string]string{
-		"ANALYTICS_TRAFFIC_ENABLED":"1", "ANALYTICS_TRAFFIC_ORIGIN":"https://new-api.example",
-		"ANALYTICS_TRAFFIC_USER_ID":"42", "ANALYTICS_TRAFFIC_ACCESS_TOKEN":"fixture-token",
-	}
-	get := func(k string)string{return values[k]}
-	if c,e:=readTrafficConfig(get,"mirror");e!=nil||!c.enabled||c.userID!=42{t.Fatal("valid config rejected",e)}
-	if _,e:=readTrafficConfig(get,"demo");e==nil{t.Fatal("demo accepted production integration")}
-	for _,origin:=range []string{"http://new-api.example","https://user:pass@new-api.example","https://new-api.example/api","https://new-api.example/?q=1","https://new-api.example/#a"}{
-		values["ANALYTICS_TRAFFIC_ORIGIN"]=origin
-		if _,e:=readTrafficConfig(get,"mirror");e==nil{t.Fatal("unsafe origin accepted",origin)}
-	}
-	values["ANALYTICS_TRAFFIC_ENABLED"]="0"
-	if c,e:=readTrafficConfig(get,"mirror");e!=nil||c.enabled{t.Fatal("disabled config should not require credentials")}
-}
+	"github.com/jackc/pgx/v5/pgconn"
+)
 
 func TestTrafficCacheAndMissingHours(t *testing.T) {
 	now:=time.Unix(1800000123,0)
 	hour:=now.Unix()/3600*3600
 	var calls atomic.Int32
 	var failing atomic.Bool
-	up:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+	s:=&trafficService{fetch:func(_ context.Context,now time.Time)(*trafficSnapshot,error){
 		calls.Add(1)
-		if r.Method!="GET"||r.URL.Path!="/api/data/"||r.Header.Get("Authorization")!="Bearer fixture-token"||r.Header.Get("New-Api-User")!="42"{
-			t.Error("incorrect upstream request");w.WriteHeader(401);return
-		}
-		if failing.Load(){http.Error(w,"private upstream detail",500);return}
-		q:=r.URL.Query()
-		if q.Get("start_timestamp")!=strconv.FormatInt(hour-47*3600,10)||q.Get("default_time")!="hour"||q.Get("username")!=""{
-			t.Error("incorrect range/filter",q)
-		}
-		fmt.Fprintf(w,`{"success":true,"data":[{"model_name":"model-a","created_at":%d,"count":12},{"model_name":"model-b","created_at":%d,"count":5},{"model_name":"model-a","created_at":%d,"count":3}]}`,hour-7200,hour-7200,hour)
-	}))
-	defer up.Close()
-	s:=newTrafficService(trafficConfig{enabled:true,origin:up.URL,userID:42,token:"fixture-token"})
+		if failing.Load(){return nil,errTrafficUnavailable}
+		return buildTrafficSnapshot([]trafficRow{
+			{Model:"model-a",Timestamp:hour-7200,Count:12},
+			{Model:"model-b",Timestamp:hour-7200,Count:5},
+			{Model:"model-a",Timestamp:hour,Count:3},
+		},now.Unix(),hour-47*3600)
+	}}
 	a:=s.read(context.Background(),now)
 	if a.Status!="ok"||a.Data==nil||len(a.Data.Buckets)!=48||len(a.Data.Models)!=2{t.Fatalf("unexpected result: %+v",a)}
 	if a.Data.Buckets[45].Total!=17||!a.Data.Buckets[45].Reported||a.Data.Buckets[46].Reported||!a.Data.Buckets[47].Partial||a.Data.Buckets[47].Total!=3{t.Fatalf("incorrect bucket semantics: %+v",a.Data.Buckets[45:])}
 	if b:=s.read(context.Background(),now.Add(time.Minute));b.Data!=a.Data||calls.Load()!=1{t.Fatal("cache missed")}
+	if b:=s.maintenance();b.Status!="stale"||b.Data!=a.Data||b.Error!=errTrafficMaintenance.Error(){t.Fatal("maintenance must label cached data stale")}
 	failing.Store(true)
 	b:=s.read(context.Background(),now.Add(5*time.Minute))
 	if b.Status!="stale"||b.Data!=a.Data||b.Error!=errTrafficUnavailable.Error()||calls.Load()!=2{t.Fatalf("last good data lost: %+v",b)}
@@ -60,42 +39,28 @@ func TestTrafficCacheAndMissingHours(t *testing.T) {
 func TestTrafficTopModelsAndBounds(t *testing.T) {
 	start:=int64(360000)
 	rows:=[]trafficRow{}
-	for i:=0;i<15;i++{ts,n:=start,int64(i+1);rows=append(rows,trafficRow{Model:fmt.Sprintf("m%02d",i),Timestamp:&ts,Count:&n})}
+	for i:=0;i<15;i++{rows=append(rows,trafficRow{Model:fmt.Sprintf("m%02d",i),Timestamp:start,Count:int64(i+1)})}
 	out,e:=buildTrafficSnapshot(rows,start+47*3600,start)
 	if e!=nil||len(out.Models)!=13||!out.Models[12].Other||out.Models[12].Counts[0]!=6||out.Buckets[0].Total!=120{t.Fatalf("incorrect top models: %+v %v",out,e)}
-	n:=int64(-1);rows[0].Count=&n
+	rows[0].Count=-1
 	if _,e=buildTrafficSnapshot(rows,start+47*3600,start);e==nil{t.Fatal("negative count accepted")}
 }
 
-func TestTrafficNoRedirectOrOversize(t *testing.T) {
-	var followed atomic.Bool
-	dest:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){followed.Store(true)}))
-	defer dest.Close()
-	for _,kind:=range []string{"redirect","oversize","invalid"}{
-		t.Run(kind,func(t *testing.T){
-			up:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-				switch kind{
-				case "redirect":http.Redirect(w,r,dest.URL,http.StatusFound)
-				case "oversize":fmt.Fprint(w,strings.Repeat("x",trafficMaxBody+1))
-				default:fmt.Fprint(w,`{"success":true,"data":[{"model_name":"x","count":1}]}`)
-				}
-			}))
-			defer up.Close()
-			s:=newTrafficService(trafficConfig{enabled:true,origin:up.URL,userID:42,token:"fixture-token"})
-			if r:=s.read(context.Background(),time.Now());r.Status!="unavailable"||r.Data!=nil{t.Fatalf("unsafe response accepted: %+v",r)}
-		})
+func TestTrafficSourceErrorRedaction(t *testing.T) {
+	for _,test:=range []struct{code string;want error}{{"42501",errTrafficPermission},{"42P01",errTrafficSchema},{"42703",errTrafficSchema},{"57014",errTrafficUnavailable}}{
+		if got:=trafficSourceError(&pgconn.PgError{Code:test.code,Message:"private source details"});!errors.Is(got,test.want){t.Fatalf("unexpected error for %s: %v",test.code,got)}
 	}
-	if followed.Load(){t.Fatal("redirect followed")}
+	var disabled *trafficService
+	if r:=disabled.read(context.Background(),time.Now());r.Status!="disabled"{t.Fatal("demo mode must be disabled")}
 }
 
 func TestTrafficConcurrentRequests(t *testing.T) {
 	entered,release:=make(chan struct{}),make(chan struct{})
 	var calls atomic.Int32
-	up:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-		calls.Add(1);close(entered);<-release;fmt.Fprint(w,`{"success":true,"data":[]}`)
-	}))
-	defer up.Close()
-	s:=newTrafficService(trafficConfig{enabled:true,origin:up.URL,userID:42,token:"fixture-token"})
+	s:=&trafficService{fetch:func(_ context.Context,now time.Time)(*trafficSnapshot,error){
+		calls.Add(1);close(entered);<-release
+		return buildTrafficSnapshot(nil,now.Unix(),now.Unix()/3600*3600-47*3600)
+	}}
 	now:=time.Now()
 	done:=make(chan trafficResponse,1)
 	go func(){done<-s.read(context.Background(),now)}()

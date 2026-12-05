@@ -43,7 +43,19 @@ INSERT INTO midjourneys VALUES(1,(extract(epoch from now())::bigint-60)*1000,1,1
 INSERT INTO tasks VALUES(1,extract(epoch from now())::bigint-60,extract(epoch from now())::bigint-60,extract(epoch from now())::bigint-60,1,1,'task-fixture','fixture','generate','SUCCESS',3,'default','100%',0,0,'','{"origin_model_name":"fixture"}','{"key":"never-export-this-secret"}');
 ALTER TABLE logs ADD COLUMN usage_backfill_status varchar(16) DEFAULT '';
 UPDATE logs SET usage_backfill_status='warning' WHERE id=2;
+-- Native chart aggregates are deliberately different from the mirror log counts.
+CREATE TABLE public.quota_data (
+ id bigint PRIMARY KEY, model_name varchar(64), created_at bigint NOT NULL,
+ count bigint NOT NULL, user_id bigint
+);
+INSERT INTO public.quota_data VALUES
+ (1,'traffic-a',(extract(epoch from now())::bigint/3600-2)*3600,12,1),
+ (2,'traffic-a',(extract(epoch from now())::bigint/3600-2)*3600,5,2),
+ (3,'traffic-b',(extract(epoch from now())::bigint/3600-2)*3600,3,1),
+ (4,'traffic-a',(extract(epoch from now())::bigint/3600)*3600,8,1),
+ (5,'outside-window',(extract(epoch from now())::bigint/3600-50)*3600,999,1);
 CREATE ROLE analytics_reader LOGIN PASSWORD 'ci-reader-password-only';
 GRANT USAGE ON SCHEMA public TO analytics_reader;
 GRANT SELECT ON public.logs,public.login_logs,public.midjourneys,public.tasks,public.channels,public.users TO analytics_reader;
+GRANT SELECT (model_name, created_at, count) ON public.quota_data TO analytics_reader;
 ALTER ROLE analytics_reader SET default_transaction_read_only = on;

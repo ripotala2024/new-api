@@ -11,9 +11,11 @@ const fmt=(ts:number,opts:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('
 const stamp=(ts:number)=>fmt(ts,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
 const modelKey=(m:Model)=>m.other?'other':'model:'+m.name
 const errorText:Record<string,string>={
- TRAFFIC_UPSTREAM_AUTH_FAILED:'NewAPI 鉴权失败，请核对管理员访问令牌与用户 ID。',
- TRAFFIC_UPSTREAM_RESPONSE_INVALID:'NewAPI 响应格式异常或超出安全大小限制。',
- TRAFFIC_UPSTREAM_UNAVAILABLE:'暂时无法获取 NewAPI 统计，请检查主站及接口连通性。'
+ TRAFFIC_SOURCE_PERMISSION:'现有只读数据源没有 quota_data 三个统计字段的 SELECT 权限，请联系数据库管理员。',
+ TRAFFIC_SOURCE_SCHEMA:'当前 NewAPI 数据库缺少 quota_data 表或必需统计字段。',
+ TRAFFIC_SOURCE_DATA_INVALID:'NewAPI 聚合数据格式异常或超出安全大小限制。',
+ TRAFFIC_SOURCE_UNAVAILABLE:'暂时无法读取 NewAPI 原生统计，请检查现有 PostgreSQL 数据源。',
+ TRAFFIC_SOURCE_MAINTENANCE:'数据源正在维护，暂停流量统计读取。'
 }
 function axisTop(max:number){
  if(max<=1)return 1
@@ -54,7 +56,7 @@ export default function TrafficTrend({api,Panel,Btn}:{api:(path:string,opts?:Req
  const badge=error||result?.status==='stale'?'数据过期':result?.status==='unavailable'?'数据不可用':result?.status==='disabled'?'未启用':result?.status==='refreshing'||!result?'读取中':'已采集'
  const badgeClass=error||result?.status==='stale'||result?.status==='unavailable'?'bg-amber-50 text-amber-800':'bg-slate-100 text-slate-600'
  const extra=<div className="flex flex-wrap items-center gap-2"><span role="status" className={'rounded-md px-2 py-1 text-xs '+badgeClass}>{badge}</span><Btn icon="refresh" disabled={busy||!lifecycle.active} onClick={()=>setRevision(n=>n+1)}>刷新</Btn></div>
- if(!data)return <Panel title="模型调用趋势" extra={extra}><div className="px-5 py-8 text-center text-sm text-muted">{error||(result?.status==='disabled'?'尚未启用 NewAPI 流量接入。请在系统设置 → 业务流量中配置并重启分析站。':result?.status==='unavailable'?errorText[result.error||'']||'主站统计暂不可用。':'正在读取 NewAPI 的小时级模型调用统计…')}<p className="mt-2 text-xs">独立于镜像同步与历史查询，不占用 DuckDB 计算槽。</p></div></Panel>
+ if(!data)return <Panel title="模型调用趋势" extra={extra}><div className="px-5 py-8 text-center text-sm text-muted">{error||(result?.status==='disabled'?'当前模式不提供真实 NewAPI 流量统计。':result?.status==='unavailable'?errorText[result.error||'']||'主站统计暂不可用。':'正在读取 NewAPI 的小时级模型调用统计…')}<p className="mt-2 text-xs">独立于镜像同步与历史查询，不占用 DuckDB 计算槽。</p></div></Panel>
  const offset=Math.max(0,data.buckets.length-hours),buckets=data.buckets.slice(offset)
  const models=data.models.filter(m=>m.counts.slice(offset).some(n=>n>0))
  const activeSelected=models.some(m=>modelKey(m)===selected)?selected:''
@@ -74,7 +76,7 @@ export default function TrafficTrend({api,Panel,Btn}:{api:(path:string,opts?:Req
  return <Panel title="模型调用趋势" extra={extra}>
   <div className="space-y-4 px-4 py-4 sm:px-5" data-testid="traffic-trend">
    <div className="flex flex-wrap items-start justify-between gap-3">
-    <div className="text-xs leading-6 text-muted">数据源：NewAPI 原生消费统计 · 小时粒度 · 北京时间<br/>采集时间：<span className="num font-medium text-ink">{stamp(data.fetched_at)}</span>（非落库水位）</div>
+    <div className="text-xs leading-6 text-muted">数据源：同源 NewAPI 原生消费统计 · 小时粒度 · 北京时间<br/>采集时间：<span className="num font-medium text-ink">{stamp(data.fetched_at)}</span>（非落库水位）</div>
     <div role="group" aria-label="流量图时间范围" className="flex rounded-lg border border-line bg-slate-50 p-1">
      {[12,24,48].map(n=><button key={n} type="button" aria-pressed={hours===n} onClick={()=>{setHours(n);setHover(null)}} className={'rounded-md px-3 py-1.5 text-xs font-medium '+(hours===n?'bg-white text-accent shadow-sm':'text-muted hover:text-ink')}>{n}小时</button>)}
     </div>
@@ -110,14 +112,14 @@ export default function TrafficTrend({api,Panel,Btn}:{api:(path:string,opts?:Req
     </svg>
    </div>
    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
-    {models.map(m=><button key={modelKey(m)} type="button" aria-pressed={!activeSelected||activeSelected===modelKey(m)} onClick={()=>setSelected(activeSelected===modelKey(m)?'':modelKey(m))} className={'inline-flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-slate-100 '+(activeSelected&&activeSelected!==modelKey(m)?'opacity-40':'')}><span className="size-2.5 shrink-0 rounded-sm" style={{background:color(m)}}/><span className="break-all text-left">{m.name}{m.other?'（汇总）':''}</span></button>)}
+    {models.map(m=><button key={modelKey(m)} type="button" aria-pressed={!activeSelected||activeSelected===modelKey(m)} onClick={()=>setSelected(activeSelected===modelKey(m)?'':modelKey(m))} className={'inline-flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-slate-100 '+(activeSelected&&activeSelected!==modelKey(m)?'opacity-40':'')}><span className="size-2.5 shrink-0 rounded-sm" style={{background:color(m)}}/><span className="break-all text-left">{m.name||'未命名模型'}{m.other?'（汇总）':''}</span></button>)}
     {activeSelected&&<button type="button" className="text-accent underline" onClick={()=>setSelected('')}>显示全部</button>}
    </div>
    {focus&&<div className="rounded-lg border border-line px-3 py-2.5 text-xs" aria-live="polite">
     <div className="flex flex-wrap items-center gap-2 font-medium"><span>{stamp(focus.timestamp)}</span><span className="text-muted">·</span><span>{focus.reported?'总计 '+number(focus.total)+' 次':'无消费记录'}</span>{focus.partial&&<span className="rounded bg-amber-50 px-2 py-0.5 text-amber-800">当前小时 · 未完整</span>}</div>
-    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-muted">{models.filter(m=>m.counts[offset+focusIndex]>0).sort((a,b)=>b.counts[offset+focusIndex]-a.counts[offset+focusIndex]).map(m=><span key={modelKey(m)} className="break-all">{m.name} <b className="num text-ink">{number(m.counts[offset+focusIndex])}</b></span>)}</div>
+    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-muted">{models.filter(m=>m.counts[offset+focusIndex]>0).sort((a,b)=>b.counts[offset+focusIndex]-a.counts[offset+focusIndex]).map(m=><span key={modelKey(m)} className="break-all">{m.name||'未命名模型'} <b className="num text-ink">{number(m.counts[offset+focusIndex])}</b></span>)}</div>
    </div>}
-   <p className="text-xs leading-5 text-muted">黄色背景：当前小时尚未结束；底部虚线：主站未返回该小时消费记录，不等同于确认断流。主站默认约每5分钟落库，分析站最多每5分钟请求一次；按模型筛选仅改变图形，不改变全站合计。此图暂不自动判定故障或发送群告警。</p>
+   <p className="text-xs leading-5 text-muted">黄色背景：当前小时尚未结束；底部虚线：主站未返回该小时消费记录，不等同于确认断流。主站默认约每5分钟落库，分析站最多每5分钟读取一次聚合数据；按模型筛选仅改变图形，不改变全站合计。此图暂不自动判定故障或发送群告警。</p>
   </div>
  </Panel>
 }

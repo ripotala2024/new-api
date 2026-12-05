@@ -2,70 +2,31 @@ package mirror
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/url"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Read-only view of New API's existing quota_data endpoint. It intentionally
-// never uses the mirror Store, DuckDB, sync watermarks, or a browser-supplied URL.
+// Source-bound view of New API's existing hourly consumption aggregates.
 const (
 	trafficHours = 48
 	trafficTopModels = 12
-	trafficMaxBody = 2 << 20
+	trafficMaxBytes = 2 << 20
 	trafficMaxRows = 20000
-	trafficMaxCount int64 = 9007199254740991 // safe integer in the browser
-	trafficTTL = 5 * time.Minute
+	trafficMaxCount int64 = 9007199254740991
+	trafficTTL = 5*time.Minute
 	trafficRetry = time.Minute
 )
 
-type trafficConfig struct {
-	enabled bool
-	origin string
-	userID int64
-	token string
-}
-
-func readTrafficConfig(get func(string) string, mode string) (trafficConfig, error) {
-	var cfg trafficConfig
-	switch get("ANALYTICS_TRAFFIC_ENABLED") {
-	case "", "0":
-		return cfg, nil
-	case "1":
-		cfg.enabled = true
-	default:
-		return cfg, errors.New("invalid ANALYTICS_TRAFFIC_ENABLED")
-	}
-	if mode != "mirror" {
-		return cfg, errors.New("traffic integration requires mirror mode")
-	}
-	u, err := url.Parse(get("ANALYTICS_TRAFFIC_ORIGIN"))
-	if err != nil || u == nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && get("ANALYTICS_TRAFFIC_ALLOW_HTTP") == "1")) {
-		return cfg, errors.New("invalid ANALYTICS_TRAFFIC_ORIGIN: use a trusted HTTPS origin (HTTP requires explicit deployment opt-in)")
-	}
-	cfg.origin = strings.TrimSuffix(u.String(), "/")
-	cfg.userID, err = strconv.ParseInt(get("ANALYTICS_TRAFFIC_USER_ID"), 10, 64)
-	if err != nil || cfg.userID <= 0 {
-		return cfg, errors.New("invalid ANALYTICS_TRAFFIC_USER_ID")
-	}
-	cfg.token = get("ANALYTICS_TRAFFIC_ACCESS_TOKEN")
-	if cfg.token == "" || len(cfg.token) > 8192 || strings.ContainsAny(cfg.token, " \t\r\n\x00") {
-		return cfg, errors.New("invalid ANALYTICS_TRAFFIC_ACCESS_TOKEN: use the raw system access token")
-	}
-	return cfg, nil
-}
-
 type trafficRow struct {
-	Model string `json:"model_name"`
-	Timestamp *int64 `json:"created_at"`
-	Count *int64 `json:"count"`
+	Model string
+	Timestamp int64
+	Count int64
 }
 
 type trafficModel struct {
@@ -94,17 +55,18 @@ type trafficResponse struct {
 }
 
 var (
-	errTrafficUnavailable = errors.New("TRAFFIC_UPSTREAM_UNAVAILABLE")
-	errTrafficAuth = errors.New("TRAFFIC_UPSTREAM_AUTH_FAILED")
-	errTrafficInvalid = errors.New("TRAFFIC_UPSTREAM_RESPONSE_INVALID")
+	errTrafficUnavailable = errors.New("TRAFFIC_SOURCE_UNAVAILABLE")
+	errTrafficPermission = errors.New("TRAFFIC_SOURCE_PERMISSION")
+	errTrafficSchema = errors.New("TRAFFIC_SOURCE_SCHEMA")
+	errTrafficInvalid = errors.New("TRAFFIC_SOURCE_DATA_INVALID")
+	errTrafficMaintenance = errors.New("TRAFFIC_SOURCE_MAINTENANCE")
 )
 
 // One cached 48-hour result per process. All users and time-range choices
-// share it; only the first eligible request performs an upstream call.
+// share it; only the first eligible request performs a read-only source query.
 // Failed attempts never overwrite the last successful snapshot.
 type trafficService struct {
-	cfg trafficConfig
-	client *http.Client
+	fetch func(context.Context,time.Time)(*trafficSnapshot,error)
 	mu sync.Mutex
 	last *trafficSnapshot
 	lastAttempt time.Time
@@ -112,27 +74,18 @@ type trafficService struct {
 	inFlight bool
 }
 
-func newTrafficService(cfg trafficConfig) *trafficService {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil // do not implicitly forward an administrator credential to a proxy
-	transport.MaxIdleConns = 2
-	transport.MaxIdleConnsPerHost = 1
-	transport.MaxConnsPerHost = 1
-	transport.MaxResponseHeaderBytes = 64 << 10
-	return &trafficService{cfg: cfg, client: &http.Client{
-		Transport: transport,
-		Timeout: 8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+func newTrafficService(source Source) *trafficService {
+	return &trafficService{fetch: source.readTrafficSnapshot}
 }
 
 func (s *trafficService) read(ctx context.Context, now time.Time) trafficResponse {
-	if s == nil || !s.cfg.enabled {
+	if s == nil || s.fetch == nil {
 		return trafficResponse{Status: "disabled"}
 	}
 	s.mu.Lock()
 	if s.inFlight {
 		out := trafficResponse{Status: "refreshing", Data: s.last, Error: s.lastError}
+		if s.lastError != "" && s.last != nil { out.Status = "stale" }
 		s.mu.Unlock()
 		return out
 	}
@@ -170,41 +123,70 @@ func (s *trafficService) responseLocked() trafficResponse {
 	return trafficResponse{Status: status, Data: s.last, Error: s.lastError}
 }
 
-func (s *trafficService) fetch(ctx context.Context, now time.Time) (*trafficSnapshot, error) {
-	hour := now.Unix() / 3600 * 3600
-	start := hour - (trafficHours-1)*3600
-	q := url.Values{
-		"start_timestamp": {strconv.FormatInt(start, 10)},
-		"end_timestamp": {strconv.FormatInt(now.Unix(), 10)},
-		"default_time": {"hour"},
+// Query exactly the source of New API's native /api/data/ chart. We never
+// read admin credentials or logs, never use DuckDB, and never change the
+// source database. A narrowly granted SELECT on these three columns suffices.
+const trafficSourceSQL = `SELECT COALESCE(model_name,''), created_at, COALESCE(SUM(count),0)::bigint
+FROM public.quota_data
+WHERE created_at >= $1 AND created_at <= $2
+GROUP BY model_name, created_at
+LIMIT $3`
+
+func trafficSourceError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42501":
+			return errTrafficPermission
+		case "42P01", "42703":
+			return errTrafficSchema
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.origin+"/api/data/?"+q.Encode(), nil)
+	return errTrafficUnavailable
+}
+
+func (s Source) readTrafficSnapshot(ctx context.Context, now time.Time) (*trafficSnapshot,error) {
+	hour := now.Unix()/3600*3600
+	start := hour-(trafficHours-1)*3600
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, err := s.connect(ctx)
 	if err != nil { return nil, errTrafficUnavailable }
-	req.Header.Set("Authorization", "Bearer "+s.cfg.token)
-	req.Header.Set("New-Api-User", strconv.FormatInt(s.cfg.userID, 10))
-	req.Header.Set("Accept", "application/json")
-	res, err := s.client.Do(req)
-	if err != nil { return nil, errTrafficUnavailable }
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return nil, errTrafficAuth
+	defer func(){cleanup,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel();_ = conn.Close(cleanup)}()
+	tx,err:=conn.BeginTx(ctx,pgx.TxOptions{AccessMode:pgx.ReadOnly})
+	if err != nil { return nil, trafficSourceError(err) }
+	defer func(){cleanup,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel();_ = tx.Rollback(cleanup)}()
+	// Source.connect already enforces statement_timeout and lock_timeout.
+	// Keep this small periodic GROUP BY from using a large source work_mem
+	// or spawning parallel PostgreSQL workers.
+	if _,err=tx.Exec(ctx,"SET LOCAL work_mem = '4MB'");err!=nil{return nil,trafficSourceError(err)}
+	if _,err=tx.Exec(ctx,"SET LOCAL max_parallel_workers_per_gather = 0");err!=nil{return nil,trafficSourceError(err)}
+	rows,err:=tx.Query(ctx,trafficSourceSQL,start,now.Unix(),trafficMaxRows+1)
+	if err!=nil{return nil,trafficSourceError(err)}
+	defer rows.Close()
+	var result []trafficRow
+	var bytes int
+	for rows.Next(){
+		var row trafficRow
+		if err=rows.Scan(&row.Model,&row.Timestamp,&row.Count);err!=nil{return nil,trafficSourceError(err)}
+		bytes+=len(row.Model)+64
+		if len(result)>=trafficMaxRows||bytes>trafficMaxBytes{return nil,errTrafficInvalid}
+		result=append(result,row)
 	}
-	if res.StatusCode != http.StatusOK { return nil, errTrafficUnavailable }
-	raw, err := io.ReadAll(io.LimitReader(res.Body, trafficMaxBody+1))
-	if err != nil || len(raw) > trafficMaxBody { return nil, errTrafficInvalid }
-	var envelope struct {
-		Success bool `json:"success"`
-		Data json.RawMessage `json:"data"`
-	}
-	if json.Unmarshal(raw, &envelope) != nil || len(envelope.Data) == 0 {
-		return nil, errTrafficInvalid
-	}
-	if !envelope.Success { return nil, errTrafficUnavailable }
-	var rows []trafficRow
-	if json.Unmarshal(envelope.Data, &rows) != nil || len(rows) > trafficMaxRows {
-		return nil, errTrafficInvalid
-	}
-	return buildTrafficSnapshot(rows, now.Unix(), start)
+	rows.Close()
+	if err=rows.Err();err!=nil{return nil,trafficSourceError(err)}
+	if err=tx.Commit(ctx);err!=nil{return nil,trafficSourceError(err)}
+	return buildTrafficSnapshot(result,now.Unix(),start)
+}
+
+// Never present the last cached result as fresh during source maintenance.
+func (s *trafficService) maintenance() trafficResponse {
+	if s==nil{return trafficResponse{Status:"disabled"}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	status:="unavailable"
+	if s.last!=nil{status="stale"}
+	return trafficResponse{Status:status,Error:errTrafficMaintenance.Error(),Data:s.last}
 }
 
 func buildTrafficSnapshot(rows []trafficRow, now, start int64) (*trafficSnapshot, error) {
@@ -215,16 +197,16 @@ func buildTrafficSnapshot(rows []trafficRow, now, start int64) (*trafficSnapshot
 	totals := make(map[string]int64)
 	var grandTotal int64
 	for _, row := range rows {
-		if row.Timestamp == nil || row.Count == nil || row.Model == "" || len(row.Model) > 1024 ||
-			*row.Timestamp < start || *row.Timestamp >= start+trafficHours*3600 || (*row.Timestamp-start)%3600 != 0 ||
-			*row.Count < 0 || *row.Count > trafficMaxCount-grandTotal {
+		if len(row.Model) > 1024 ||
+			row.Timestamp < start || row.Timestamp >= start+trafficHours*3600 || (row.Timestamp-start)%3600 != 0 ||
+			row.Count < 0 || row.Count > trafficMaxCount-grandTotal {
 			return nil, errTrafficInvalid
 		}
-		i := int((*row.Timestamp-start)/3600)
+		i := int((row.Timestamp-start)/3600)
 		out.Buckets[i].Reported = true
-		out.Buckets[i].Total += *row.Count
-		grandTotal += *row.Count
-		totals[row.Model] += *row.Count
+		out.Buckets[i].Total += row.Count
+		grandTotal += row.Count
+		totals[row.Model] += row.Count
 	}
 	names := make([]string, 0, len(totals))
 	for name := range totals { names = append(names, name) }
@@ -246,12 +228,13 @@ func buildTrafficSnapshot(rows []trafficRow, now, start int64) (*trafficSnapshot
 	for _, row := range rows {
 		i, ok := index[row.Model]
 		if !ok { i = otherIndex }
-		out.Models[i].Counts[int((*row.Timestamp-start)/3600)] += *row.Count
+		out.Models[i].Counts[int((row.Timestamp-start)/3600)] += row.Count
 	}
 	return out, nil
 }
 
 func (s *Server) trafficTrend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.syncer!=nil&&s.syncer.Status().PGMaintenanceHold{writeJSON(w,http.StatusOK,s.traffic.maintenance());return}
 	writeJSON(w, http.StatusOK, s.traffic.read(r.Context(), time.Now()))
 }

@@ -78,12 +78,6 @@ spec:
             secretKeyRef:
               name: analytics-site-mirror # render:secret
               key: ANALYTICS_CONFIG_MASTER_KEY
-        - name: ANALYTICS_TRAFFIC_ACCESS_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: analytics-site-mirror # render:secret
-              key: ANALYTICS_TRAFFIC_ACCESS_TOKEN
-              optional: true
         - name: ANALYTICS_BACKUP_S3_ACCESS_KEY
           valueFrom:
             secretKeyRef:

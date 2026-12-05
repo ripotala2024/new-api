@@ -134,7 +134,7 @@ func(s *Server) testRuntimeConnection(ctx context.Context,o Options,group string
   }
  case "embed":
   return testEmbedConfig(ctx,o)
- case "api","auth","resources","sync","display","traffic":
+ case "api","auth","resources","sync","display":
   // Existing parsers validate syntax/limits, not actual upstream user
   // authentication or iframe behavior. Never send credentials to probe auth.
   return nil
