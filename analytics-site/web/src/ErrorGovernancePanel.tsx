@@ -52,7 +52,7 @@ function Progress({value,total,label}:{value:number,total:number,label:string}){
  return <div className="space-y-1.5"><div className="flex justify-between gap-2 text-sm"><span>{label}</span><strong className="num">{percent.toFixed(1)}%</strong></div>
  <progress aria-label={label} className="h-3 w-full accent-teal-600" max={100} value={percent}/></div>
 }
-export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
+export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,refreshToken=0}:any){
  const [view,setView]=useState<Obj|null>(null)
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
@@ -69,7 +69,7 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
  const lastTask=useRef('')
  const loading=useRef(false)
  async function refresh(){
-  if(loading.current)return
+  if(!active||loading.current)return
   loading.current=true
   try{
    const data=await api(root)
@@ -88,9 +88,9 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn}:any){
   }catch(e){setError(message(e))}
   finally{loading.current=false}
  }
- useEffect(()=>{void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[])
+ useEffect(()=>{if(!active){setConfirm('');return}void refresh();const t=window.setInterval(()=>{if(!document.hidden)void refresh()},2000);return()=>window.clearInterval(t)},[active,refreshToken])
  async function act(path:string,body:Obj){
-  if(busy)return
+  if(!active||busy)return
   setBusy(true);setError('')
   try{await post(root+path,body);await refresh()}catch(e){setError(message(e))}finally{setBusy(false)}
  }
