@@ -58,7 +58,7 @@ try{
  await page.route(base+'/preview',route=>{
   const body=route.request().postDataJSON()
   requests.push(['preview',body])
-  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
+  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,receipt_skipped:10,scanned:700,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
  await page.goto(origin)
@@ -99,9 +99,11 @@ try{
  assert.equal(await page.getByRole('row').filter({hasText:'[REDACTED]'}).getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).click()
  await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
+ await page.getByText('历史候选 710 条 · 回执跳过 10 条 · 本次 PG 核验 700 条',{exact:true}).waitFor()
  const auditLong=page.locator('.error-governance table:not(.eg-clusters) tbody tr').filter({hasText:longFingerprint}).getByText(longFingerprint,{exact:true})
  await auditLong.waitFor();await assertFingerprintWrapped(auditLong)
  assert.deepEqual(requests[3],['preview',{cluster_id:'job-1',fingerprint:fp,start:cluster.start,end:cluster.end}])
+ assert.equal(await page.getByLabel('强制重新核验（仅在 PG 数据恢复等情况下使用，将重置当前数据源的本地回执）').isChecked(),false)
  assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.deepEqual(errors,[])
