@@ -143,6 +143,7 @@ func New(opts Options) *Server {
 		s.mountAdmin()
 	}
 
+	s.registerErrorAttributionDelivery()
 	s.handler = s.gate()
 	return s
 }
@@ -654,7 +655,7 @@ func (s *Server) shellNav(r *http.Request) []navItem {
 
 	// Error cleanup is a production mutation, not a role-delegatable log query.
 	if full {
-		nav = append(nav, navItem{ID: permAnalyticsErrorGovernance, Title: "错误日志清理", Path: "/analytics/embed?page=error-governance", Level: authz.LevelWrite})
+		nav = append(nav, navItem{ID: permAnalyticsErrorGovernance, Title: "错误归因", Path: "/analytics/embed?page=error-governance", Level: authz.LevelWrite})
 	}
 
 	// 监测站入口：与数据源设置解耦，按 probe-intelligence / probe-availability 独立授权（兼容旧 datasource）。
