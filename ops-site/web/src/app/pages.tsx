@@ -51,6 +51,7 @@ export const nativePages: NativePage[] = [
   { navId: 'analytics-rank', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-bills', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-logs', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
+  { navId: 'analytics-error-governance', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   {
     navId: 'error-monitor',
     matches: (path) => path === '/f/errmon/' || path === '/f/errmon/detail' || path === '/f/latmon/' || path === '/f/billingalert/',

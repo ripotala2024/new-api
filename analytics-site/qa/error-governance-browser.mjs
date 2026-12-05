@@ -10,14 +10,30 @@ const page=await browser.newPage({viewport:{width:1440,height:1000}})
 const origin=process.env.ANALYTICS_E2E_URL||'http://127.0.0.1:3004'
 const base='**/api/analytics/v1/admin/error-governance'
 const fp='status_code=503, No available providers'
+const longFingerprint='status_code=400, The encrypted content for item cmp_'+ '0123456789abcdef'.repeat(16) + ' could not be verified. Reason: encrypted content could not be decrypted or parsed.'
 const now=Math.floor(Date.now()/1000)-60
 const errors=[],requests=[]
-let cluster={state:'idle'},records=[]
+async function assertFingerprintWrapped(cell){
+ const result=await cell.evaluate(el=>{
+  const bounds=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el)
+  const fragments=[...range.getClientRects()].filter(r=>r.width>0)
+  return {whiteSpace:getComputedStyle(el).whiteSpace,within:fragments.every(r=>r.left>=bounds.left-2&&r.right<=bounds.right+2),lines:fragments.length,tableLayout:getComputedStyle(el.closest('table')).tableLayout}
+ })
+ assert.equal(result.whiteSpace,'pre-wrap');assert.equal(result.tableLayout,'fixed');assert.ok(result.within,'fingerprint text must stay inside its own column');assert.ok(result.lines>1,'long unbroken IDs must wrap')
+}
+let cluster={state:'idle'},records=[],rules=[],embeddedMode=false
 page.on('pageerror',e=>errors.push(e.message))
 try{
- await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:'admin',mode:'demo'}}))
+ await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:embeddedMode?'embed-error-governance':'admin',mode:'demo'}}))
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
- await page.route(base,route=>route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records}}))
+ await page.route(base,route=>{
+  if(embeddedMode){const h=route.request().headers();assert.equal(h['x-analytics-embed-session'],'fixture-session');assert.equal(h['x-analytics-embed-frame'],'fixture-frame');assert.equal(h['x-analytics-embed'],'1')}
+  return route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records,rules}})
+ })
+ await page.route('**/api/analytics/v1/embed/session',route=>{
+  assert.deepEqual(route.request().postDataJSON(),{skey:'fixture-ticket',frame:'fixture-frame',page:'error-governance'})
+  return route.fulfill({json:{role:'embed-error-governance',page:'error-governance',session:'fixture-session',expires_in_seconds:1800}})
+ })
  await page.route(base+'/clusters',route=>{
   const body=route.request().postDataJSON()
   requests.push(['cluster',body])
@@ -31,10 +47,18 @@ try{
   if(body.action==='resume')cluster={...cluster,state:'running',reason:''}
   return route.fulfill({json:cluster})
  })
+ await page.route(base+'/rules',route=>{
+  const body=route.request().postDataJSON();requests.push(['rule',body])
+  if(body.action==='disable'){rules=rules.map(r=>r.id===body.id?{...r,enabled:false,next_run:0}:r);return route.fulfill({json:rules[0]})}
+  assert.equal(body.action,'save');assert.equal(body.fingerprint,fp);assert.equal(body.interval_minutes,10)
+  assert.equal(body.confirm,body.enabled?'ENABLE AUTO CLEANUP':'')
+  rules=[{id:'rule-1',fingerprint:fp,interval_minutes:10,enabled:body.enabled,cursor:now,next_run:now+600,last_deleted:0,last_state:'waiting'}]
+  return route.fulfill({json:rules[0]})
+ })
  await page.route(base+'/preview',route=>{
   const body=route.request().postDataJSON()
   requests.push(['preview',body])
-  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now}]
+  records=[{id:'plan-1',state:'ready',phase:'confirm',fingerprint:fp,count:700,candidate_count:710,start:body.start,end:body.end,batch_size:1000,interval_ms:1000,created_at:now},{id:'audit-long-fingerprint',state:'success',phase:'done',fingerprint:longFingerprint,count:1,deleted:1,skipped:0,created_at:now}]
   return route.fulfill({status:202,json:records[0]})
  })
  await page.goto(origin)
@@ -57,17 +81,53 @@ try{
  await page.getByRole('button',{name:'继续统计',exact:true}).click()
  await page.getByRole('button',{name:'暂停统计（本批结束后）',exact:true}).waitFor()
  assert.equal(requests[2][1].action,'resume')
- cluster={...cluster,state:'ready',slices_done:4,scan_stamp:cluster.end,finished_at:now,missing:2,legacy_missing:2,items:[{fingerprint:fp,count:700,status:'503',first:cluster.start,last:cluster.end-1,cleanable:true},{fingerprint:'[REDACTED]',count:1,status:'401',first:cluster.start,last:cluster.end-1,cleanable:false}]}
+ cluster={...cluster,state:'ready',slices_done:4,scan_stamp:cluster.end,finished_at:now,missing:2,legacy_missing:2,items:[{fingerprint:fp,count:700,status:'503',first:cluster.start,last:cluster.end-1,cleanable:true},{fingerprint:'[REDACTED]',count:1,status:'401',first:cluster.start,last:cluster.end-1,cleanable:false},{fingerprint:longFingerprint,count:1,status:'400',first:cluster.start,last:cluster.end-1,cleanable:false}]}
  await page.getByRole('button',{name:'刷新状态',exact:true}).click()
  await page.getByText('还有 2 条历史错误尚未提取指纹。',{exact:false}).waitFor()
+ const longRow=page.locator('table.eg-clusters tbody tr').filter({hasText:longFingerprint})
+ await longRow.waitFor()
+ await assertFingerprintWrapped(longRow.locator('td').first())
+ assert.equal(await longRow.locator('td').nth(1).innerText(),'400')
+ assert.equal(await longRow.getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
+ await page.setViewportSize({width:390,height:844})
+ await assertFingerprintWrapped(longRow.locator('td').first())
+ const narrow=await longRow.evaluate(el=>{const table=el.closest('table'),wrap=table.parentElement;return {client:wrap.clientWidth,scroll:wrap.scrollWidth,viewport:window.innerWidth}})
+ assert.ok(narrow.client<=narrow.viewport&&narrow.scroll>narrow.client,'narrow tables scroll inside their own container')
+ await page.setViewportSize({width:1440,height:1000})
  const target=page.getByRole('row').filter({hasText:fp})
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).waitFor()
  assert.equal(await page.getByRole('row').filter({hasText:'[REDACTED]'}).getByRole('button',{name:'PG 清理预检',exact:true}).isDisabled(),true)
  await target.getByRole('button',{name:'PG 清理预检',exact:true}).click()
  await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
+ const auditLong=page.locator('.error-governance table:not(.eg-clusters) tbody tr').filter({hasText:longFingerprint}).getByText(longFingerprint,{exact:true})
+ await auditLong.waitFor();await assertFingerprintWrapped(auditLong)
  assert.deepEqual(requests[3],['preview',{cluster_id:'job-1',fingerprint:fp,start:cluster.start,end:cluster.end}])
  assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.deepEqual(errors,[])
- console.log('PASS local DuckDB error governance without archive text; scan progress, pause/resume, explicit backfill hint, read-only preview')
+ // A per-fingerprint rule is disabled by default, and enabling requires explicit authorization.
+ await target.getByRole('button',{name:'定时清理',exact:true}).click()
+ const editor=page.getByTestId('error-auto-rule-editor')
+ const enabled=editor.getByLabel('启用定时清理',{exact:true})
+ assert.equal(await enabled.isChecked(),false)
+ assert.equal(await editor.getByRole('spinbutton').inputValue(),'10')
+ await enabled.check()
+ assert.equal(await editor.getByRole('button',{name:'保存规则',exact:true}).isDisabled(),true)
+ await editor.getByLabel('请输入 ENABLE AUTO CLEANUP').fill('ENABLE AUTO CLEANUP')
+ await editor.getByRole('button',{name:'保存规则',exact:true}).click()
+ await page.getByRole('button',{name:'停用规则',exact:true}).waitFor()
+ assert.equal(rules[0].enabled,true)
+ await page.getByRole('button',{name:'停用规则',exact:true}).click()
+ await page.getByText('已停用',{exact:true}).waitFor()
+ assert.equal(rules[0].enabled,false)
+ // Reopen as the root-only embedded page, retaining the server-side plan.
+ embeddedMode=true
+ await page.goto(origin+'/?embed=1&page=error-governance&frame=fixture-frame#skey=fixture-ticket')
+ await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
+ await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
+ assert.equal(await page.locator('aside').count(),0)
+ assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
+ assert.equal(new URL(page.url()).hash,'','one-time ticket must be removed from URL')
+ assert.deepEqual(errors,[])
+ console.log('PASS local and embedded DuckDB error governance; scan progress, pause/resume, explicit backfill, preview and manual confirmation gate')
 }finally{await browser.close()}

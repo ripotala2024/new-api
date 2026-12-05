@@ -447,7 +447,8 @@ function Settings({status,reload,reportError,toast}:any){
 }
 const embedParams=new URLSearchParams(window.location.search)
 const embedded=embedParams.get('embed')==='1'
-const initialPage=embedded&&['overview','logs','rank','bills'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
+const initialPage=embedded&&['overview','logs','rank','bills','error-governance'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
+const embeddedRoleAllowed=(role:string)=>initialPage==='error-governance'?role==='embed-error-governance':['embed-readonly','embed-bill-write'].includes(role)
 type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:string;pageSize:number;dim:string;query:Obj|null;data:Obj|null;rankPage:Obj|null;rankOffset:number;cursorStack:string[];logTotal:number|null;counting:boolean;issuedAt:number;appliedKey:string}
 const analysisPages=['overview','logs','rank']
 const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
@@ -527,10 +528,10 @@ function App(){
      if(!skey||!frame)throw Error('请从运管站重新打开此页面')
      const clean=new URL(window.location.href);clean.hash='';clean.searchParams.delete('skey');window.history.replaceState(null,'',clean.pathname+clean.search)
      const exchanged=await post('/embed/session',{skey,frame,page:initialPage})
-     if(!exchanged.session||!['embed-readonly','embed-bill-write'].includes(exchanged.role))throw Error('嵌入会话交换失败')
+     if(!exchanged.session||!embeddedRoleAllowed(exchanged.role))throw Error('嵌入会话交换失败')
      embedSessionToken=exchanged.session;embedTTL=exchanged.expires_in_seconds
     }
-    const who=await api('/me');if(embedded&&!['embed-readonly','embed-bill-write'].includes(who.role))throw Error('嵌入会话身份无效');if(!disposed){setBillWrite(!embedded||who.role==='embed-bill-write');setSession(true);if(embedded)announceEmbedReady(embedTTL)}
+    const who=await api('/me');if(embedded&&!embeddedRoleAllowed(who.role))throw Error('嵌入会话身份无效');if(!disposed){setBillWrite(!embedded||who.role==='embed-bill-write');setSession(true);if(embedded)announceEmbedReady(embedTTL)}
    }catch(e:any){if(!disposed){if(embedded)announceEmbedFailure();setError(e.message);setSession(false)}}
   }
   void bootstrap();return()=>{disposed=true}
@@ -751,7 +752,7 @@ function App(){
  {page==='snapshot'&&<Snapshots status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='backup'&&<Backups status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='preaggregates'&&<QueryMaintenance status={status} api={api} post={post} reload={reload} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge}/>}
- {page==='error-governance'&&!embedded&&<ErrorGovernancePanel api={api} post={post} Panel={Panel} Btn={Btn}/>}
+ {page==='error-governance'&&<ErrorGovernancePanel api={api} post={post} Panel={Panel} Btn={Btn} active={frameActive} refreshToken={lifecycle.refresh}/>}
  {page==='settings'&&<Settings status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  <footer className="flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-xs text-muted"><span>Analytics Site{status.version?' '+status.version:''}{environmentName?' · '+environmentName:''}</span><span>Go / DuckDB / Parquet / Redis · 不回退 PG 查询</span></footer></div></main>
  {toast&&<div role={toast.tone==='error'?'alert':'status'} className={'fixed right-4 bottom-5 z-[60] flex max-w-[calc(100vw-32px)] items-center gap-2 rounded-xl border px-4 py-3 shadow-lg '+(toast.tone==='success'?'border-emerald-200 bg-emerald-50 text-emerald-800':toast.tone==='warning'?'border-amber-200 bg-amber-50 text-amber-800':'border-rose-200 bg-rose-50 text-rose-800')}><Icon name={toast.tone==='success'?'check':'alert'}/><span className="break-words">{toast.message}</span></div>}

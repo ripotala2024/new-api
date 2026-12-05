@@ -320,7 +320,9 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
   // session, even if the browser happens to possess both credentials.
   if embeddedRequested(r){
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
-   if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
+   if s.embeddedErrorGovernance(r){
+    if !embeddedErrorGovernanceRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
   }else if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
 			fail(w, 403, "ACTION_HEADER_REQUIRED")
@@ -368,7 +370,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/embed/ticket",s.issueEmbed)
  m.HandleFunc("POST "+apiPrefix+"/embed/session",s.exchangeEmbed)
 	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
-  role:="admin";if embeddedRequested(r){role="embed-readonly";if embeddedBillWrite(s,r){role="embed-bill-write"}}
+  role:="admin";if embeddedRequested(r){c,_:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now());role=embedRole(c)}
 		writeJSON(w, 200, map[string]string{"role": role, "mode": s.opt.Mode})
 	}))
 	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -449,6 +451,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/preview",s.auth(s.previewErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
  m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/rules",s.auth(s.saveErrorAutoRule))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -1199,6 +1202,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
+ autoCleanupDone:=make(chan struct{})
+ go func(){defer close(autoCleanupDone);s.runErrorAutoScheduler(ctx)}()
+ defer func(){stop();<-autoCleanupDone}()
  logPruneDone:=make(chan struct{})
  go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
  defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
@@ -1220,6 +1226,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
   if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
+  <-autoCleanupDone
   if waitErr:=s.waitErrorCleanup(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e

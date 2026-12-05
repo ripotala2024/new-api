@@ -22,9 +22,13 @@ const errorPlanLimit int64 = 5_000_000
 const errorCleanupLock int64 = 0x414e4552524c4f47
 const errorCleanupConfirm = "DELETE ERROR LOGS"
 const errorCleanupLedgerName = "error-log-governance.json"
+const errorCleanupManualRetention=30
+const errorCleanupAutoRetention=150
 
 type errorCleanupRecord struct {
  ID string `json:"id"`
+ RuleID string `json:"rule_id,omitempty"`
+ Trigger string `json:"trigger,omitempty"`
  ClusterID string `json:"cluster_id,omitempty"`
  CandidateCount int64 `json:"candidate_count"`
  CandidateEstimate int64 `json:"candidate_estimate"`
@@ -34,6 +38,7 @@ type errorCleanupRecord struct {
  Relation uint32 `json:"relation,omitempty"`
  PlanSHA256 string `json:"plan_sha256,omitempty"`
  Operator string `json:"operator"`
+ ConfirmedBy string `json:"confirmed_by,omitempty"`
  State string `json:"state"`
  Phase string `json:"phase"`
  Reason string `json:"reason,omitempty"`
@@ -60,6 +65,8 @@ type errorGovernance struct {
  mu sync.Mutex
  dir string
  records []errorCleanupRecord
+ autoRules []errorAutoRule
+ autoRulesBroken bool
  broken bool
  cancel context.CancelFunc
  done chan struct{}
@@ -73,6 +80,16 @@ func validErrorWindow(start,end int64)bool{
 func validErrorPacing(batch,delay int)bool{return batch>=100&&batch<=1000&&delay>=1000&&delay<=60000}
 func errorPlanPath(dir,id string)string{return filepath.Join(dir,"error-log-plan-"+id+".bin")}
 func errorCleanupActive(state string)bool{return state=="previewing"||state=="running"||state=="paused"||state=="pressure_paused"}
+// Caller holds g.mu; automatic no-op runs must not evict manual audits.
+func(g *errorGovernance) prependCleanupRecord(rec errorCleanupRecord){
+ all:=append([]errorCleanupRecord{rec},g.records...)
+ out:=make([]errorCleanupRecord,0,len(all));manual,scheduled:=0,0
+ for _,item:=range all{
+  if item.RuleID!=""{if scheduled>=errorCleanupAutoRetention{continue};scheduled++}else{if manual>=errorCleanupManualRetention{continue};manual++}
+  out=append(out,item)
+ }
+ g.records=out
+}
 func (g *errorGovernance) persistLocked()error{
  if e:=durableJSON(filepath.Join(g.dir,errorCleanupLedgerName),g.records);e!=nil{g.broken=true;return e};return nil
 }
@@ -91,7 +108,7 @@ func (s *Server) initErrorGovernance()error{
  if st,e:=os.Lstat(path);e==nil{
   if !st.Mode().IsRegular()||st.Mode().Perm()&0077!=0||st.Size()>2*1024*1024{return errors.New("unsafe error governance audit")}
   raw,e:=readSmallBackupFile(path,2*1024*1024)
-  if e!=nil||json.Unmarshal(raw,&g.records)!=nil||len(g.records)>30{return errors.New("invalid error governance audit")}
+  if e!=nil||json.Unmarshal(raw,&g.records)!=nil||len(g.records)>errorCleanupManualRetention+errorCleanupAutoRetention{return errors.New("invalid error governance audit")}
   for _,rec:=range g.records{if !validPGMaintenanceID(rec.ID)||!validPGMaintenanceSourceID(rec.Source){return errors.New("invalid error cleanup audit identity")}}
   if len(g.records)>0{
    rec:=&g.records[0]
@@ -105,16 +122,18 @@ func (s *Server) initErrorGovernance()error{
    for _,item:=range g.records{_ = os.Remove(errorPlanPath(g.dir,item.ID))}
   }
  }else if !errors.Is(e,os.ErrNotExist){return errors.New("cannot read error governance audit")}
+ g.loadAutoRules()
  s.errLogs=g
  return nil
 }
 func (s *Server) errorGovernanceStatus(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{writeJSON(w,200,map[string]any{"available":false});return}
  g.mu.Lock();defer g.mu.Unlock()
- view:=map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"duckdb","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records}
+ view:=map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"duckdb","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records,"rules":g.autoRules,"rule_error":g.autoRulesBroken}
  if s.store!=nil{m:=s.store.Current();view["data_as_of"]=m.DataAsOf;view["coverage_start"]=m.CoverageStart;view["snapshot_id"]=m.ID}
+ if source,e:=s.opt.Source.Identity();e==nil{view["rule_source_identity"]=source}
  writeJSON(w,200,view)
 }
 func (s *Server) errorCleanupAdmission()error{
@@ -130,7 +149,7 @@ func (s *Server) errorCleanupAdmission()error{
 func (s *Server) releaseErrorCleanup(){s.backups.release();s.pgHealthMu.Unlock()}
 
 func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{ClusterID string `json:"cluster_id"`;Fingerprint string `json:"fingerprint"`;Start int64 `json:"start"`;End int64 `json:"end"`}
@@ -148,16 +167,15 @@ func (s *Server) previewErrorCleanup(w http.ResponseWriter,r *http.Request){
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
  var nonce [16]byte
  if _,e=rand.Read(nonce[:]);e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
- rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,Operator:"standalone_admin",Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
- g.records=append([]errorCleanupRecord{rec},g.records...)
- if len(g.records)>30{g.records=g.records[:30]}
+ rec:=errorCleanupRecord{ID:hex.EncodeToString(nonce[:]),Source:id,ClusterID:g.cluster.ID,CandidateEstimate:estimate,Operator:s.errorGovernanceOperator(r),Fingerprint:body.Fingerprint,Start:body.Start,End:body.End,ScanStamp:body.Start,Created:time.Now().Unix(),State:"previewing",Phase:"local",BatchSize:1000,IntervalMS:1000}
+ g.prependCleanupRecord(rec)
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
  ctx,cancel:=context.WithCancel(s.jobContext);g.cancel=cancel;g.done=make(chan struct{})
  go s.runErrorPreview(ctx,rec)
  writeJSON(w,202,rec)
 }
 func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil||!s.opt.PGMaintenance.Enabled{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
  var body struct{ID string `json:"id"`;Confirm string `json:"confirm"`;Count int64 `json:"count"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
@@ -165,11 +183,11 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  g.mu.Lock();defer g.mu.Unlock()
  if g.broken||g.clusterCancel!=nil||g.cancel!=nil||len(g.records)==0{fail(w,409,"ERROR_CLEANUP_BUSY");return}
  rec:=g.records[0]
- if rec.ID!=body.ID||rec.State!="ready"||rec.Count<=0||rec.Count!=body.Count||time.Now().Unix()-rec.Ready>1800{fail(w,409,"ERROR_CLEANUP_REPREVIEW");return}
+ if rec.RuleID!=""||rec.ID!=body.ID||rec.State!="ready"||rec.Count<=0||rec.Count!=body.Count||time.Now().Unix()-rec.Ready>1800{fail(w,409,"ERROR_CLEANUP_REPREVIEW");return}
  source,e:=s.opt.Source.Identity()
  if e!=nil||source!=rec.Source||validateActivationRoot(s.store.Root,source,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
- rec.State="running";rec.Phase="delete";rec.Started=time.Now().Unix();rec.BatchSize=body.Batch;rec.IntervalMS=body.Delay;g.records[0]=rec
+ rec.State="running";rec.Phase="delete";rec.Started=time.Now().Unix();rec.BatchSize=body.Batch;rec.IntervalMS=body.Delay;rec.ConfirmedBy=s.errorGovernanceOperator(r);g.records[0]=rec
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
  ctx,cancel:=context.WithCancel(s.jobContext);g.cancel=cancel;g.done=make(chan struct{})
  // The local historical counts remain valid after PG deletion. Every
@@ -178,7 +196,7 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  writeJSON(w,202,rec)
 }
 func (s *Server) controlErrorCleanup(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs;if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{ID string `json:"id"`;Action string `json:"action"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
  if decode(w,r,&body)!=nil{fail(w,400,"ERROR_CLEANUP_INVALID_CONTROL");return}
@@ -189,6 +207,10 @@ func (s *Server) controlErrorCleanup(w http.ResponseWriter,r *http.Request){
  case "cancel":
   if rec.State=="ready"&&g.cancel==nil{rec.State="canceled";rec.Finished=time.Now().Unix();_ = os.Remove(errorPlanPath(g.dir,rec.ID))
   }else if g.cancel!=nil{g.cancel();rec.Reason="ERROR_CLEANUP_CANCEL_REQUESTED"
+   if idx:=g.autoRuleIndex(rec.RuleID);rec.RuleID!=""&&idx>=0{
+    rule:=&g.autoRules[idx];rule.Enabled=false;rule.NextRun=0;rule.Updated=time.Now().Unix();rule.UpdatedBy=s.errorGovernanceOperator(r)
+    if e:=g.persistAutoRulesLocked();e!=nil{fail(w,500,e.Error());return}
+   }
   }else{fail(w,409,"ERROR_CLEANUP_JOB_CHANGED");return}
  case "pause":
   if g.cancel==nil||(rec.Phase!="delete"&&rec.Phase!="scan")||rec.State=="paused"{fail(w,409,"ERROR_CLEANUP_JOB_CHANGED");return}
@@ -312,6 +334,7 @@ func (s *Server) finishErrorCleanup(ctx context.Context,err error,preview bool){
  default:rec.State="failed";rec.Reason=err.Error();rec.Finished=time.Now().Unix()
  }
  if g.persistLocked()!=nil{rec.State="interrupted";rec.Reason="ERROR_CLEANUP_AUDIT_FAILED"}
+ if rec.RuleID!=""{g.finishAutoRuleLocked(ctx,*rec)}
  if rec.State!="ready"{_ = os.Remove(errorPlanPath(g.dir,rec.ID))}
  g.cancel();g.cancel=nil
  s.releaseErrorCleanup()
@@ -333,7 +356,15 @@ func (s *Server) executeErrorPreview(ctx context.Context,rec errorCleanupRecord)
  defer func(){keysFile.Close();_ = os.Remove(keysFile.Name())}()
  count,e:=s.exportLocalErrorKeys(ctx,path,rec.ClusterID,rec.Fingerprint,keysFile,rec.CandidateEstimate)
  if e!=nil{return e}
- if e=g.update(func(r *errorCleanupRecord){r.CandidateCount=count;r.Phase="scan"});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
+ return s.executeErrorPreviewKeys(ctx,rec,keysFile,count)
+}
+
+// Both manual and explicitly authorized scheduled rules use this exact
+// source verification and frozen-plan creation path.
+func(s *Server) executeErrorPreviewKeys(ctx context.Context,rec errorCleanupRecord,keysFile io.Reader,count int64)error{
+ g:=s.errLogs
+ if e:=ctx.Err();e!=nil{return e}
+ if e:=g.update(func(r *errorCleanupRecord){r.CandidateCount=count;r.Phase="scan"});e!=nil{return errors.New("ERROR_CLEANUP_AUDIT_FAILED")}
  // Freeze only records currently present and matching, after the exact
  // deduplicated list was exported locally. No full-range PG scan.
  conn,db,rel,e:=errorCleanupConnect(ctx,s.opt.Source,false);if e!=nil{return e};defer closePGMaintenanceConn(conn)

@@ -34,7 +34,8 @@ type embedClaims struct {
  UserID int64 `json:"uid"`
  Expires int64 `json:"exp"`
 }
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"}
+const embedErrorGovernancePage="error-governance"
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage}
 
 // Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
 // wildcards, whitespace, or CSP delimiters in frame-ancestors.
@@ -79,12 +80,18 @@ func sameEmbed(a,b embedClaims)bool{return a.Page==b.Page&&a.Parent==b.Parent&&a
 // Do not SELECT or return the token, do not mirror it, and suppress PG errors.
 // Send only a domain-separated digest as the PG parameter, not the bearer token.
 func(s Source) embedAdmin(ctx context.Context,uid int64,token string)(bool,error){
+ return s.embedSourceAdmin(ctx,uid,token,false)
+}
+// Production log deletion is not an ordinary read/analysis permission. A
+// dedicated error-governance page grant requires a source root (role 100)
+// credential, even when the caller requests a ticket directly.
+func(s Source) embedSourceAdmin(ctx context.Context,uid int64,token string,rootOnly bool)(bool,error){
  ctx,cancel:=context.WithTimeout(context.WithValue(ctx,sourceTimeoutKey{},5),5*time.Second);defer cancel()
  conn,e:=s.connect(ctx);if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  defer conn.Close(context.Background())
  var ok bool
  digest:=sha256.Sum256([]byte("analytics-admin-sk-v1|"+token))
- e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:]).Scan(&ok)
+ e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND (NOT $3::boolean OR role=100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:],rootOnly).Scan(&ok)
  if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  return ok,nil
 }
@@ -114,9 +121,9 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
  // A source binding change requires an independently reviewed restart.
  if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- allowed,e:=s.opt.Source.embedAdmin(r.Context(),uid,token)
+ allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage)
  if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- if !allowed{fail(w,403,"EMBED_ADMIN_REQUIRED");return}
+ if !allowed{if b.Page==embedErrorGovernancePage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
@@ -157,7 +164,39 @@ func embeddedBillWrite(s *Server,r *http.Request)bool{
  c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
  return ok&&c.Page=="bills"&&c.BillWrite
 }
-func embedRole(c embedClaims)string{if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
+func embedRole(c embedClaims)string{if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
+
+// The error-governance grant has its own closed route allowlist. It is
+// neither a standalone admin session nor an ordinary embedded read grant.
+func(s *Server) embeddedErrorGovernance(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorGovernancePage
+}
+func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
+ p:=r.URL.Path
+ switch r.Method{
+ case http.MethodGet:
+  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"
+ case http.MethodPost:
+  switch p{
+  case apiPrefix+"/admin/error-governance/clusters",apiPrefix+"/admin/error-governance/clusters/control",apiPrefix+"/admin/error-governance/preview",apiPrefix+"/admin/error-governance/start",apiPrefix+"/admin/error-governance/control",apiPrefix+"/admin/error-governance/rules":return true
+  }
+ }
+ return false
+}
+// Never allow a standalone cookie to elevate an explicitly embedded request.
+func(s *Server) errorGovernanceAuthenticated(r *http.Request)bool{
+ if embeddedRequested(r){return s.embeddedErrorGovernance(r)}
+ return s.authenticated(r)
+}
+func(s *Server) errorGovernanceOperator(r *http.Request)string{
+ if s.embeddedErrorGovernance(r){
+  c,_:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+  return "embedded_source_root_uid:"+strconv.FormatInt(c.UserID,10)
+ }
+ return "standalone_admin"
+}
 func embeddedBillMutation(r *http.Request)bool{
  p:=r.URL.Path
  if !strings.HasPrefix(p,apiPrefix+"/"){return false}

@@ -8,6 +8,7 @@ const all = [
   { id: 'balance-monitor', path: '/f/userbalance/', title: '余额监控', level: 'write' },
   { id: 'analytics-logs', path: '/analytics/embed?page=logs', title: '日志查询', level: 'read' },
   { id: 'channel', path: '/f/channel/', title: '渠道管理', level: 'write' },
+  { id: 'analytics-error-governance', path: '/analytics/embed?page=error-governance', title: '错误日志清理', level: 'write' },
 ]
 test('fixed six tabs, authorized H5 paths only, assistant reserved', () => {
   const tabs = miniappTabs(all)
@@ -17,6 +18,7 @@ test('fixed six tabs, authorized H5 paths only, assistant reserved', () => {
   assert.equal(tabs[5].path,MINIAPP_MORE_PATH)
   assert.equal(miniappDefaultPath(all),all[0].path)
   assert.equal(miniappActiveTab('channel'),'more')
+  assert.equal(miniappActiveTab('analytics-error-governance'),'more')
   assert.equal(miniappActiveTab('analytics-logs'),'analytics-logs')
 })
 test('missing permissions do not create synthetic business routes', () => {
@@ -27,6 +29,6 @@ test('missing permissions do not create synthetic business routes', () => {
 })
 test('more lists only the remaining permission-filtered items', () => {
   const groups = [{ group:'运营',order:1,items:all.slice(0,1) },{ group:'系统',order:2,items:all.slice(1) }]
-  assert.deepEqual(miniappMoreGroups(groups),[{ group:'系统',order:2,items:[all[4]] }])
-  assert.equal(groups[1].items.length,4,'input nav stays unchanged')
+  assert.deepEqual(miniappMoreGroups(groups),[{ group:'系统',order:2,items:[all[4],all[5]] }])
+  assert.equal(groups[1].items.length,5,'input nav stays unchanged')
 })

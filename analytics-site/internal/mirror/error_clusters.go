@@ -116,7 +116,7 @@ func (g *errorGovernance) updateCluster(fn func(*errorClusterView)){
  g.mu.Lock();defer g.mu.Unlock();fn(&g.cluster)
 }
 func (s *Server) startErrorClusters(w http.ResponseWriter,r *http.Request) {
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs
  if g==nil||s.opt.Mode!="mirror"{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{Start int64 `json:"start"`;End int64 `json:"end"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`;Backfill bool `json:"backfill"`}
@@ -147,7 +147,7 @@ func (s *Server) startErrorClusters(w http.ResponseWriter,r *http.Request) {
 }
 
 func (s *Server) controlErrorClusters(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  g:=s.errLogs;if g==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{ID string `json:"id"`;Action string `json:"action"`;Batch int `json:"batch_size"`;Delay int `json:"interval_ms"`}
  if decode(w,r,&body)!=nil{fail(w,400,"ERROR_CLEANUP_INVALID_CONTROL");return}

@@ -282,3 +282,60 @@ func TestEmbedBillWriteGrant(t *testing.T){
  }
  if embedRole(frame)!="embed-bill-write"||embedRole(read)!="embed-readonly"{t.Fatal("incorrect grant role")}
 }
+
+func TestEmbedErrorGovernanceGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"},errLogs:&errorGovernance{cluster:errorClusterView{State:"idle"}}}
+ now:=time.Now()
+ root:=embedClaims{Page:embedErrorGovernancePage,Parent:"https://ops.example.test",Nonce:strings.Repeat("e",32),UserID:105,Expires:now.Add(time.Minute).Unix()}
+ frame,_:=s.signEmbed("frame",root);session,_:=s.signEmbed("session",root)
+ ordinary:=root;ordinary.Page="overview"
+ ordinaryFrame,_:=s.signEmbed("frame",ordinary);ordinarySession,_:=s.signEmbed("session",ordinary)
+ bill:=root;bill.Page="bills";bill.BillWrite=true
+ billFrame,_:=s.signEmbed("frame",bill);billSession,_:=s.signEmbed("session",bill)
+ if embedRole(root)!="embed-error-governance"{t.Fatal("incorrect error governance role")}
+ if got:=s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-governance&frame="+frame,nil));got!=root.Parent{t.Fatal("error frame parent",got)}
+ cases:=[]struct{method,path,f,v string;action bool;want int}{
+  {"GET","/me",frame,session,false,204},
+  {"GET","/status",frame,session,false,204},
+  {"GET","/admin/error-governance",frame,session,false,204},
+  {"POST","/admin/error-governance/clusters",frame,session,true,204},
+  {"POST","/admin/error-governance/clusters/control",frame,session,true,204},
+  {"POST","/admin/error-governance/preview",frame,session,true,204},
+  {"POST","/admin/error-governance/start",frame,session,true,204},
+  {"POST","/admin/error-governance/control",frame,session,true,204},
+  {"POST","/admin/error-governance/rules",frame,session,true,204},
+  {"POST","/admin/error-governance/rules",frame,session,false,403},
+  {"POST","/admin/error-governance/rules",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/rules",billFrame,billSession,true,403},
+  {"POST","/admin/error-governance/start",frame,session,false,403},
+  {"POST","/admin/error-governance/start",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/start",billFrame,billSession,true,403},
+  {"GET","/admin/error-governance",ordinaryFrame,ordinarySession,true,403},
+  {"GET","/admin/config",frame,session,false,403},
+  {"POST","/admin/sync",frame,session,true,403},
+  {"POST","/admin/pg-maintenance/start",frame,session,true,403},
+  {"POST","/admin/error-governance/arbitrary",frame,session,true,403},
+  {"DELETE","/admin/error-governance",frame,session,true,403},
+  {"POST","/queries",frame,session,true,403},
+  {"POST","/bills",frame,session,true,403},
+  {"POST","/admin/error-governance/start",frame,ordinarySession,true,401},
+ }
+ for _,tc:=range cases{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,tc.f);r.Header.Set(embedSessionHeader,tc.v)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder()
+  s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s got %d want %d: %s",tc.method,tc.path,w.Code,tc.want,w.Body.String())}
+ }
+ r:=httptest.NewRequest("GET",apiPrefix+"/admin/error-governance",nil)
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+ if !s.errorGovernanceAuthenticated(r)||s.authenticated(r)||s.errorGovernanceOperator(r)!="embedded_source_root_uid:105"{t.Fatal("wrong scoped identity")}
+ w:=httptest.NewRecorder();s.auth(s.errorGovernanceStatus)(w,r)
+ if w.Code!=200||!strings.Contains(w.Body.String(),"duckdb"){t.Fatalf("actual status handler rejected embed %d %s",w.Code,w.Body.String())}
+ r=httptest.NewRequest("POST",apiPrefix+"/admin/error-governance/start",strings.NewReader("{}"))
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session);r.Header.Set("X-Analytics-Action","1")
+ w=httptest.NewRecorder();s.auth(s.startErrorCleanup)(w,r)
+ if w.Code!=409||!strings.Contains(w.Body.String(),"PG_MAINTENANCE_DISABLED"){t.Fatalf("embedded grant bypassed write gate: %d %s",w.Code,w.Body.String())}
+}

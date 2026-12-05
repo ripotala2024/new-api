@@ -330,8 +330,14 @@ func explainAnalyticsTicketError(err error, page string) (title, code, msg, hint
 	case "EMBED_ADMIN_REQUIRED":
 		msg = "分析站拒绝了该运营站点的管理员凭据核验。"
 		hint = "请到「数据源设置 → 运营站点」核对该站点的管理员系统访问令牌（SK）和 UID，确认对应账号在源站为启用状态的管理员（role 10/100）且分析站指向同一源站库。"
+	case "EMBED_ROOT_REQUIRED":
+		msg = "错误日志清理需要源站超级管理员（role=100）的管理 SK / UID。"
+		hint = "请核对当前运营站点的管理员凭据。普通管理员仍可使用原有分析页面；清理入口不开放给普通角色。"
 	case "INVALID_EMBED_TICKET":
-		if page == "bills" {
+		if page == "error-governance" {
+			msg = "目标分析站尚未支持错误日志清理嵌入。"
+			hint = "请同时升级分析站和运管站，然后重新签发会话。"
+		} else if page == "bills" {
 			msg = "分析站当前版本的 v2 嵌入协议暂未开放「账单中心（bills）」页面。"
 			hint = "当前分析站 v2 嵌入仅支持 overview（经营总览）、rank（分类排行）与 logs（日志查询）；账单中心请直接从分析站独立访问或待分析站侧放开 bills 白名单。"
 		} else {
@@ -392,12 +398,26 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 	if page == "" {
 		page = "overview"
 	}
-	if page != "overview" && page != "logs" && page != "rank" && page != "bills" {
+	if page != "overview" && page != "logs" && page != "rank" && page != "bills" && page != "error-governance" {
 		http.Error(w, "invalid analytics page", http.StatusBadRequest)
 		return
 	}
-	if !s.requestHasPerm(r, "analytics-"+page, "read") {
+	// Both the ticket and describe paths must deny role-delegated access,
+	// even if a stale or manually inserted permission row names this page.
+	if page == "error-governance" {
+		_, full, ok := s.userPermMap(s.currentUser(r))
+		if !ok || !full {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	} else if !s.requestHasPerm(r, "analytics-"+page, "read") {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	// A destructive page must be bound to an explicitly registered station;
+	// do not silently fall back to a different station or global URL.
+	if page == "error-governance" && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
+		http.Error(w, "error governance requires an explicit station", http.StatusBadRequest)
 		return
 	}
 	parent, ok := resolveAnalyticsParentOrigin(r)

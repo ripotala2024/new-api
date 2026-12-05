@@ -175,6 +175,7 @@ func TestFineGrainedMenuAnalyticsAndSubRouteIsolation(t *testing.T) {
 	roleID, err := store.CreateRole("排障值班", []authz.Perm{
 		{FeatureID: permAnalyticsOverview, Level: authz.LevelRead},
 		{FeatureID: "errmon", Level: authz.LevelRead},
+		{FeatureID: permAnalyticsErrorGovernance, Level: authz.LevelWrite}, // legacy/manual permission must not grant root-only access
 		{FeatureID: permDatasourceOperate, Level: authz.LevelRead},
 	})
 	require.NoError(t, err)
@@ -193,6 +194,7 @@ func TestFineGrainedMenuAnalyticsAndSubRouteIsolation(t *testing.T) {
 	}
 	assert.Contains(t, navByID, permAnalyticsOverview)
 	assert.NotContains(t, navByID, permAnalyticsRank)
+	assert.NotContains(t, navByID, permAnalyticsErrorGovernance)
 	assert.Contains(t, navByID, "error-monitor")
 	assert.Equal(t, "/f/errmon/", navByID["error-monitor"].Path)
 	assert.Contains(t, navByID, "datasource")
@@ -203,6 +205,16 @@ func TestFineGrainedMenuAnalyticsAndSubRouteIsolation(t *testing.T) {
 	assert.Equal(t, http.StatusSeeOther, ovRec.Code)
 	rkRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=rank", "duty")
 	assert.Equal(t, http.StatusForbidden, rkRec.Code)
+	for _, suffix := range []string{"", "&describe=1"} {
+		assert.Equal(t, http.StatusForbidden, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance"+suffix, "duty").Code)
+	}
+	assert.Equal(t, http.StatusBadRequest, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance", "root").Code)
+	rootRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&station=s1", "root")
+	require.Equal(t, http.StatusSeeOther, rootRec.Code)
+	assert.Contains(t, rootRec.Header().Get("Location"), "page=error-governance")
+	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&station=s1&describe=1", "root").Code)
+	meRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/api/me", "duty")
+	assert.NotContains(t, meRec.Body.String(), permAnalyticsErrorGovernance)
 
 	// errmon 放行本体及 logaggr 只读（详情抽屉 trace），拒绝 latmon 与 logaggr 写操作
 	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/f/errmon/api/x", "duty").Code)
