@@ -768,20 +768,17 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 		s.dingTalkLoginFailure(w,r,http.StatusServiceUnavailable,dingtalk.ErrNotConfigured)
 		return
 	}
-	var req struct {
-		AuthCode string `json:"auth_code"`
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.AuthCode) == "" {
-		s.observeDingTalkLogin(dingtalk.LoginDiagnostic{State:"error",Stage:"server_login",Code:"invalid_auth_code",Message:"请求没有有效免登授权码"})
-		miniappError(w, http.StatusBadRequest, "invalid_auth_code", "授权码无效")
+	authCode, failure := readDingTalkAuthCode(w,r)
+	if failure != nil {
+		s.observeDingTalkLogin(dingtalk.LoginDiagnostic{State:"error",Stage:"server_login",Code:failure.code,Message:failure.message})
+		miniappError(w, http.StatusBadRequest, failure.code, failure.message)
 		return
 	}
 	if s.dingTalkLoginLimiter != nil && !s.dingTalkLoginLimiter.Allow() {
 		miniappError(w, http.StatusTooManyRequests, "rate_limited", "登录请求过多，请稍后重试")
 		return
 	}
-	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
+	result, err := s.opts.DingTalk.Login(r.Context(), authCode)
 	switch {
 	case errors.Is(err, dingtalk.ErrPendingApproval):
 		d := dingtalk.LoginDiagnostic{State:"pending",Stage:"binding",Code:"binding_pending",Message:"绑定申请已提交，请等待管理员审批"}

@@ -102,10 +102,20 @@ function request(path, options, token) {
   if (!/^https:\/\//.test(base) || typeof path !== 'string' || path[0] !== '/' || path[1] === '/') {
     return Promise.reject(authError('network', 'invalid_base_url', '服务地址配置无效，请联系管理员。'));
   }
-  const headers = Object.assign({
-    'content-type': 'application/json', Accept: 'application/json', 'X-Ops-Miniapp': '1'
-  }, opts.headers || {});
+  const method = (opts.method || 'GET').toUpperCase();
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Ops-Miniapp': '1' };
+  for (const key of Object.keys(opts.headers || {})) {
+    // Header names are case insensitive; avoid duplicate Content-Type keys at the native bridge.
+    const existing = Object.keys(headers).find(name => name.toLowerCase() === key.toLowerCase());
+    headers[existing || key] = opts.headers[key];
+  }
   if (token) headers.Authorization = 'Bearer ' + token;
+  let data = opts.data || {};
+  if (method === 'POST' && /^application\/json(?:\s*;|$)/i.test(headers['Content-Type']) &&
+      typeof data !== 'string') {
+    // DingTalk's native HTTP bridge does not consistently serialize JSON objects.
+    data = JSON.stringify(data);
+  }
   return new Promise((resolve, reject) => {
     if (typeof dd.httpRequest !== 'function') {
       reject(authError('network', 'api_unavailable', '当前钉钉客户端不支持小程序网络请求，请使用手机钉钉。'));
@@ -120,7 +130,7 @@ function request(path, options, token) {
     };
     const timer = setTimeout(() => finish(reject, authError('network', 'network_timeout', '连接运管站超时，请重试。')), 17000);
     try { dd.httpRequest({
-      url: base + path, method: opts.method || 'GET', data: opts.data || {}, headers, timeout: 15000, dataType: 'text',
+      url: base + path, method, data, headers, timeout: 15000, dataType: 'text',
       success(res) {
         const status = Number(res.status || res.statusCode || 0);
         if (status < 200 || status >= 300) {
@@ -175,7 +185,10 @@ function login() {
       }
       // One-time code is consumed exactly once. Re-login always requests a fresh code.
       request('/api/dingtalk/miniapp/login', {
-        method: 'POST', data: { auth_code: result.authCode }, headers: { 'X-Ops-Auth-Protocol': '3' }
+        // The official native API documents object data with form-url-encoded transport.
+        // Do not put the one-time authorization code in a URL or in logs.
+        method: 'POST', data: { auth_code: result.authCode.trim() },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Ops-Auth-Protocol': '3' }
       }).then(data => {
         if (data && (data.state === 'pending' || data.state === 'blocked')) {
           clearToken();
