@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const state = { apiBaseUrl: 'https://ops.example.test', corpId: 'corp-test' };
 global.getApp = () => ({ globalData: state });
-let mode = 'auth-denied', authCalls = 0, loginCalls = 0, businessCalls = 0, stored = null;
+let mode = 'auth-denied', authCalls = 0, loginCalls = 0, businessCalls = 0, handoffCalls = 0, stored = null;
 global.dd = {
   corpId: 'corp-test',
   getStorageSync() { return { data: stored }; },
@@ -30,6 +30,11 @@ global.dd = {
     if (endpoint === '/api/dingtalk/miniapp/bootstrap') return opts.success({ status: 200, data: {
       user: { username: 'employee' }, features: [], stations: [], perms: {}
     }});
+    if (endpoint === '/api/dingtalk/miniapp/web-session?target=%2Fminiapp%2Fworkspace') {
+      handoffCalls++;
+      assert.ok(opts.headers.Authorization);
+      return opts.success({ status: 200, data: { path: '/api/dingtalk/miniapp/web-login?code=one_time_' + handoffCalls } });
+    }
     businessCalls++;
     throw Error('Unexpected business request: ' + endpoint);
   }
@@ -68,8 +73,17 @@ async function run() {
   mode = 'approved';
   await page.reauthenticate();
   assert.strictEqual(page.data.authReady, true);
-  assert.strictEqual(page.data.username, 'employee');
+  assert.strictEqual(page.data.url, state.apiBaseUrl + '/api/dingtalk/miniapp/web-login?code=one_time_1&client=dingtalk');
+  assert.strictEqual(handoffCalls, 1);
   assert.strictEqual(businessCalls, 0);
+  await page.onShow();
+  assert.strictEqual(handoffCalls, 1, 'same session must preserve the existing H5 workspace');
+  page.onWebMessage({ detail: { data: { type: 'untrusted', url: 'https://evil.example' } } });
+  assert.strictEqual(handoffCalls, 1);
+  await page.onWebMessage({ detail: { data: { type: 'ops-reauth-v1' } } });
+  assert.strictEqual(handoffCalls, 2, 'only a fixed recovery command may renew the handoff');
+  await page.onWebMessage({ detail: { data: { type: 'ops-reauth-v1' } } });
+  assert.strictEqual(handoffCalls, 2, 'recovery messages are rate limited');
   dd.corpId = 'other-corp';
   const previous = authCalls;
   await page.onShow();
@@ -77,10 +91,13 @@ async function run() {
   assert.ok(page.data.authMessage.includes('组织'));
   assert.strictEqual(authCalls, previous, 'must not exchange a code for another enterprise');
   assert.strictEqual(stored, null);
-  for (const tab of ['home','alerts','balance','channels','system']) {
-    const markup = fs.readFileSync(path.join(__dirname,'../pages',tab,'index.axml'),'utf8');
-    assert.ok(markup.includes('a:if="{{!authReady}}"') && markup.includes('a:if="{{authReady}}"'));
-  }
+  assert.strictEqual(page.data.url, '', 'corporate mismatch removes the WebView');
+  const app = JSON.parse(fs.readFileSync(path.join(__dirname,'../app.json'),'utf8'));
+  assert.deepStrictEqual(app.pages, ['pages/home/index']);
+  assert.strictEqual(app.tabBar, undefined, 'native tabBar must not compete with H5');
+  const markup = fs.readFileSync(path.join(__dirname,'../pages/home/index.axml'),'utf8');
+  assert.strictEqual((markup.match(/<web-view\b/g) || []).length, 1);
+  assert.ok(markup.includes('a:if="{{url}}"') && markup.includes('onMessage="onWebMessage"'));
   assert.ok(ui.authView({ reason: 'binding_pending' }).authMessage.includes('审批'));
   api.clearToken();
   console.log('Automatic auth entry, permission diagnostics, pending/blocked states and corporate scope tests passed');

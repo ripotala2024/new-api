@@ -277,18 +277,4 @@ function webSession(target) {
   return call('/api/dingtalk/miniapp/web-session' + (target ? '?target=' + encodeURIComponent(target) : ''));
 }
 
-function openWeb(target) {
-  return webSession(target).then(data => {
-    if (!data || !/^\/api\/dingtalk\/miniapp\/web-login\?code=[A-Za-z0-9_-]+$/.test(data.path || '')) {
-      throw { code: 0, message: 'Web 会话链接无效' };
-    }
-    return new Promise((resolve, reject) => {
-      dd.navigateTo({
-        url: '/pages/webview/index?path=' + encodeURIComponent(data.path),
-        success: resolve, fail: () => reject({ code: 0, message: '无法打开 Web 页面' })
-      });
-    });
-  });
-}
-
-module.exports = { request, login, ensureSession, call, bootstrap, webSession, openWeb, clearToken };
+module.exports = { request, login, ensureSession, call, bootstrap, webSession, clearToken };

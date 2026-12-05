@@ -100,6 +100,7 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/bootstrap", s.handleDingTalkMiniAppBootstrap)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-session", s.handleDingTalkMiniAppWebSession)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-login", s.handleDingTalkMiniAppWebLogin)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/reauth", s.handleDingTalkMiniAppReauth)
 	// React SPA 入口：外壳自身受认证保护，静态资源继续由 /static/ 提供。
 	s.mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/app/", http.StatusPermanentRedirect)
@@ -152,7 +153,7 @@ func (s *Server) gate() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") ||
 			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/session" || r.URL.Path == "/api/dingtalk/miniapp/web-login" ||
-			r.URL.Path == "/api/session/keepalive" {
+			r.URL.Path == "/api/session/keepalive" || r.URL.Path == "/api/dingtalk/miniapp/reauth" {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -180,7 +181,17 @@ func (s *Server) gate() http.Handler {
 					return
 				}
 			}
+			if r.Method == http.MethodGet && r.URL.Path == "/app/" && r.URL.Query().Get("client") == "dingtalk" {
+				http.Redirect(w,r,miniappReauthPath,http.StatusFound)
+				return
+			}
 			http.Error(w, "DingTalk session expired or revoked", http.StatusUnauthorized)
+			return
+		}
+		// An expired/missing miniapp WebView session must not fall back to an
+		// unrelated ordinary browser cookie or show a password login form.
+		if r.Method == http.MethodGet && r.URL.Path == "/app/" && r.URL.Query().Get("client") == "dingtalk" {
+			http.Redirect(w,r,miniappReauthPath,http.StatusFound)
 			return
 		}
 		protected.ServeHTTP(w, r)
@@ -534,6 +545,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"perms":            s.buildEffectivePermsForMe(perms, full),
 		"has_linked_sites": s.hasMountedFeature("datasource") && s.userHasLinkedSiteAccess(perms, full),
 		"has_ops_sites":    s.hasVisibleOpsSites(perms, full),
+		"is_dingtalk_webview": s.isDingTalkWebView(r,user),
 	})
 }
 
@@ -848,6 +860,10 @@ func (s *Server) miniappNav(r *http.Request) []navItem {
 // miniappTargetAllowed accepts only visible SPA routes and explicitly authorized monitoring subpages.
 // Arbitrary URLs, proxy paths, APIs and raw redirect destinations are never accepted.
 func (s *Server) miniappTargetAllowed(r *http.Request, target string) bool {
+	if target == miniappWorkspaceTarget {
+		_,_,ok:=s.userPermMap(s.currentUser(r))
+		return s.opts.DingTalk.IsManaged() && ok
+	}
 	if target == "" {
 		return true
 	}
@@ -914,6 +930,10 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 	}
 	username, target, webToken, expiresAt, ok := s.opts.DingTalk.ConsumeWebSession(r.URL.Query().Get("code"))
 	if !ok {
+		if r.URL.Query().Get("client")=="dingtalk" {
+			http.Redirect(w,r,miniappReauthPath,http.StatusFound)
+			return
+		}
 		http.Error(w, "invalid or expired web handoff", http.StatusUnauthorized)
 		return
 	}
@@ -943,7 +963,10 @@ func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Re
 	}
 	http.SetCookie(w, cookie)
 	location := shell.AppPath
-	if target != "" {
+	if target == miniappWorkspaceTarget {
+		// Presentation marker only: the server has just issued a scoped dt.* cookie.
+		location += "?client=dingtalk#" + url.PathEscape(s.miniappWorkspaceStart(check))
+	} else if target != "" {
 		location += "#" + url.PathEscape(target)
 	}
 	w.Header().Set("Location", location)
