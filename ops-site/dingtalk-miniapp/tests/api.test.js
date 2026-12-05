@@ -10,8 +10,7 @@ let sdkErrorNext = false;
 let probeState = "expired";
 let rejectAlways = false;
 let requestCalls = 0;
-let navigation;
-global.dd = {
+ global.dd = {
   getStorageSync() { return { data: stored }; },
   setStorageSync({ data }) { stored = data; },
   removeStorageSync() { stored = null; },
@@ -19,8 +18,7 @@ global.dd = {
     authCalls++;
     setImmediate(() => success({ authCode: 'code-' + authCalls }));
   },
-  navigateTo({ url, success }) { navigation = url; success(); },
-  httpRequest(opts) {
+   httpRequest(opts) {
     assert.strictEqual(opts.headers['X-Ops-Miniapp'], '1');
     const path = opts.url.replace(state.apiBaseUrl, '');
     if (path === '/api/dingtalk/miniapp/login') {
@@ -85,8 +83,7 @@ async function run() {
   await assert.rejects(api.call('/forbidden'), e => e.code === 403);
   assert.strictEqual(authCalls, 2, '403 must not trigger another login');
   await assert.rejects(api.call('/html'), e => e.code === 0);
-  await api.openWeb('/f/errmon/detail?event=42');
-  assert.ok(navigation.indexOf('/pages/webview/index?path=') === 0);
+  assert.strictEqual((await api.webSession('/f/errmon/detail?event=42')).path, '/api/dingtalk/miniapp/web-login?code=abc_123');
 
   rejectNext = true;
   await assert.rejects(api.call('/write', { method: 'POST' }), e => e.code === 401);

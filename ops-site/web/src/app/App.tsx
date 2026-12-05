@@ -3,10 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FeedbackProvider } from '../components/Feedback'
 import { Icon } from '../components/Icon'
 import { Btn, cx } from '../components/ui'
-import { redirectToLogin } from '../lib/api'
+import { isDingTalkWorkspace, redirectToLogin, setDingTalkWorkspace } from '../lib/api'
 import { AppContext, type AppContextValue } from './context'
 import { LegacyFrame, type LinkedFrame } from './LegacyFrame'
 import { MobileTabbar, Sidebar } from './Navigation'
+import { MiniappMore, MiniappTabbar } from './MiniappNavigation'
+import { MINIAPP_MORE_PATH, MINIAPP_REAUTH_PATH, miniappDefaultPath } from './miniapp-nav'
 import { isSuperAdmin, linkedViewPath, normalizeGroups, preferredMobileIds, type LinkedSite, type MeInfo, type NavGroup, type NavItem } from './nav'
 import { findNativePage } from './pages'
 import { decodeRoute, parseRoute, routeHash, type Route } from './route'
@@ -88,6 +90,7 @@ export function App() {
 
   useSessionKeepalive()
 
+  const miniapp = me?.is_dingtalk_webview === true
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
   const hasLinkedSites = Boolean(me?.has_linked_sites)
   const hasOpsSites = Boolean(me?.has_ops_sites) || items.some((item) => item.id === 'ops-sites')
@@ -98,15 +101,18 @@ export function App() {
     () => (hasLinkedSites ? { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: 'read' } : undefined),
     [hasLinkedSites],
   )
-  const activeItem = matchedItem || items[0] || fallbackLinkedItem
-  const route = matchedItem || !activeItem ? requestedRoute : parseRoute(activeItem.path)
+  const requestedMore = miniapp && requestedRoute.path === MINIAPP_MORE_PATH
+  const miniappFallback = miniappDefaultPath(items)
+  const moreActive = miniapp && (requestedMore || !matchedItem && miniappFallback === MINIAPP_MORE_PATH)
+  const activeItem = moreActive ? undefined : matchedItem || (miniapp ? items.find(item => item.id === 'analytics-overview') : items[0] || fallbackLinkedItem)
+  const route = moreActive ? parseRoute(MINIAPP_MORE_PATH) : matchedItem || !activeItem ? requestedRoute : parseRoute(activeItem.path)
   const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
   const analyticsActive = !!nativePage && route.path === '/analytics/embed'
   const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills'].includes(item.id))
 
   const isLinkedView = activeItem?.id === 'linked-sites'
-  const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0
+  const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0 && (!miniapp || isLinkedView)
   const requestedSite = isLinkedView ? route.query.get('id') ?? '' : ''
   const selectedSite = isLinkedView ? requestedSite || String(linkedSites[0]?.id ?? '') : ''
   const superAdmin = me ? me.is_super_admin : isSuperAdmin(groups)
@@ -120,15 +126,16 @@ export function App() {
 
   // 无效 hash 被替换为实际打开的页面，后退键不会回到无效地址。
   useEffect(() => {
-    if (!matchedItem && activeItem) {
-      window.history.replaceState({}, '', routeHash(activeItem.path))
-      setRawRoute(activeItem.path)
+    const fallback = moreActive ? MINIAPP_MORE_PATH : activeItem?.path
+    if (!navLoading && !matchedItem && fallback && rawRoute !== fallback) {
+      window.history.replaceState({}, '', routeHash(fallback))
+      setRawRoute(fallback)
     }
-  }, [matchedItem, activeItem])
+  }, [matchedItem, activeItem, moreActive, navLoading, rawRoute])
 
   useEffect(() => {
-    document.title = activeItem ? `${activeItem.title} · 运管平台` : '运管平台'
-  }, [activeItem])
+    document.title = activeItem ? `${activeItem.title} · 运管平台` : moreActive ? '更多 · 运管平台' : '运管平台'
+  }, [activeItem, moreActive])
 
   const loadLinkedSites = useCallback(
     async (signal?: AbortSignal) => {
@@ -160,16 +167,30 @@ export function App() {
     setNavError('')
     try {
       const [navResp, meResp] = await Promise.all([
-        fetch('/api/nav', { credentials: 'same-origin' }),
-        fetch('/api/me', { credentials: 'same-origin' }),
+        fetch('/api/nav', { credentials: 'same-origin', cache: 'no-store' }),
+        fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' }),
       ])
       if (navResp.status === 401 || navResp.redirected || meResp.status === 401 || meResp.redirected) {
         redirectToLogin()
         return
       }
       if (!navResp.ok) throw new Error(`导航接口返回 ${navResp.status}`)
+      if (isDingTalkWorkspace() && !meResp.ok) throw new Error(`身份信息接口返回 ${meResp.status}`)
       const navData = (await navResp.json()) as NavGroup[]
       const meData = meResp.ok ? ((await meResp.json()) as MeInfo) : null
+      if (isDingTalkWorkspace() && !meData?.is_dingtalk_webview) {
+        redirectToLogin()
+        return
+      }
+      setDingTalkWorkspace(meData?.is_dingtalk_webview === true)
+      if (meData?.is_dingtalk_webview) {
+        // Preserve the presentation marker across reloads/legacy iframe navigation.
+        const u = new URL(window.location.href)
+        if (u.searchParams.get('client') !== 'dingtalk') {
+          u.searchParams.set('client', 'dingtalk')
+          window.history.replaceState({}, '', u.pathname + u.search + u.hash)
+        }
+      }
       setGroups(normalizeGroups(navData))
       setMe(meData)
     } catch (error) {
@@ -182,11 +203,16 @@ export function App() {
   useEffect(() => {
     void loadNavigation()
     const onRouteChange = () => setRawRoute(decodeRoute())
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && isDingTalkWorkspace()) void loadNavigation()
+    }
     window.addEventListener('hashchange', onRouteChange)
     window.addEventListener('popstate', onRouteChange)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.removeEventListener('hashchange', onRouteChange)
       window.removeEventListener('popstate', onRouteChange)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [loadNavigation])
 
@@ -207,11 +233,16 @@ export function App() {
   )
 
   const contextValue = useMemo<AppContextValue>(
-    () => ({ route, navigate, levelOf, me, refreshToken }),
-    [route, navigate, levelOf, me, refreshToken],
+    () => ({ route, navigate, levelOf, me, refreshToken, miniapp }),
+    [route, navigate, levelOf, me, refreshToken, miniapp],
   )
 
   function refreshContent() {
+    if (miniapp) void loadNavigation()
+    if (moreActive) {
+      void loadLinkedSites()
+      return
+    }
     if (nativePage) {
       setRefreshToken((value) => value + 1)
       return
@@ -267,8 +298,8 @@ export function App() {
   return (
     <AppContext.Provider value={contextValue}>
       <FeedbackProvider>
-        <div className="min-h-screen lg:flex">
-          <Sidebar
+        <div className={cx('min-h-screen', miniapp ? 'ding-miniapp-shell' : 'lg:flex', miniapp && analyticsActive && 'ding-miniapp-analytics')}>
+          {!miniapp && <Sidebar
             groups={groups}
             activeId={activeItem?.id}
             open={drawerOpen}
@@ -276,8 +307,8 @@ export function App() {
             me={me}
             onNavigate={(item) => navigate(item.path)}
             onLogout={logout}
-          />
-          {drawerOpen && (
+          />}
+          {!miniapp && drawerOpen && (
             <button
               type="button"
               aria-label="关闭导航"
@@ -286,8 +317,8 @@ export function App() {
             />
           )}
 
-          <main className="flex min-h-screen min-w-0 flex-1 flex-col">
-            <div className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-white/95 px-3 backdrop-blur md:h-16 md:px-6">
+          <main className={cx('flex min-w-0 flex-1 flex-col', miniapp ? 'ding-miniapp-main' : 'min-h-screen')}>
+            {!miniapp ? <div className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-white/95 px-3 backdrop-blur md:h-16 md:px-6">
               <button
                 type="button"
                 className="flex size-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden"
@@ -344,19 +375,33 @@ export function App() {
                   <span className="hidden sm:inline">刷新</span>
                 </Btn>
               </div>
-            </div>
+            </div> : !analyticsActive && (
+              <div className="sticky top-0 z-20 flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-white px-3 py-1">
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{moreActive ? '更多' : activeItem?.title || '运管平台'}</span>
+                {isLinkedView && showLinkedTabs && (
+                  <select aria-label="选择关联系统" className="max-w-[48%] rounded-md border border-line bg-white px-2 py-1 text-xs" value={selectedSite} onChange={event => navigate(linkedViewPath + '?id=' + encodeURIComponent(event.target.value))}>
+                    {linkedSites.map(site => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
+                  </select>
+                )}
+                <Btn icon="refresh" size="sm" onClick={refreshContent} title="刷新当前页面" ariaLabel="刷新当前页面" />
+              </div>
+            )}
 
             {me && hasAnalytics && !loggingOut && (
-              <div hidden={!analyticsActive} className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6" key={me.username+':'+me.role_name+':'+me.is_super_admin}>
+              <div hidden={!analyticsActive} className={miniapp ? 'ding-miniapp-analytics-content' : 'mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'} key={me.username+':'+me.role_name+':'+me.is_super_admin}>
                 <AnalyticsEmbedPage route={route} active={analyticsActive} />
               </div>
             )}
-            {analyticsActive ? null : nativePage ? (
-              <div className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6">
+            {analyticsActive ? null : moreActive && me ? (
+              <div className="ding-miniapp-content">
+                <MiniappMore me={me} groups={groups} linkedSites={linkedSites} navigate={navigate} reauthenticate={() => window.location.assign(MINIAPP_REAUTH_PATH)} />
+              </div>
+            ) : nativePage ? (
+              <div className={miniapp ? 'ding-miniapp-content space-y-4' : 'mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'}>
                 {nativePage.render(route)}
               </div>
             ) : activeItem ? (
-              <section className="ops-frame relative min-h-0 flex-1 p-2 pb-16 md:p-4 md:pb-4">
+              <section className={cx('ops-frame relative min-h-0 flex-1', miniapp ? 'ding-miniapp-content' : 'p-2 pb-16 md:p-4 md:pb-4')}>
                 <LegacyFrame
                   key={`${activeItem.path}:${frameReload}`}
                   item={activeItem}
@@ -371,7 +416,8 @@ export function App() {
               </div>
             )}
 
-            <MobileTabbar items={mobileItems} activeId={activeItem?.id} navRef={bottomNavRef} onNavigate={(item) => navigate(item.path)} />
+            {miniapp ? <MiniappTabbar items={items} activeId={activeItem?.id} navRef={bottomNavRef} navigate={navigate} /> :
+              <MobileTabbar items={mobileItems} activeId={activeItem?.id} navRef={bottomNavRef} onNavigate={(item) => navigate(item.path)} />}
           </main>
         </div>
       </FeedbackProvider>

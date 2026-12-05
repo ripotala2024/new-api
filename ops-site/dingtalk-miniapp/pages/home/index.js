@@ -1,43 +1,63 @@
 const api = require('../../services/api');
 const ui = require('../../services/workspace');
 
+// One native entry, one WebView. Native code owns only authentication and
+// the handoff; all business navigation is rendered by the existing H5 SPA.
 Page({
-  data: { authReady: false, authState: 'checking', authTitle: '正在验证身份', authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', username: '', stationCount: '—', features: [], metrics: [], loading: false, denied: false, error: '' },
-  // Wait for the first native page to be ready before invoking DingTalk JSAPI.
+  data: {
+    url: '', authReady: false, authState: 'checking', authTitle: '正在验证身份',
+    authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '',
+    loading: true
+  },
   onReady() { this._nativeReady = true; return this.reload(); },
   onShow() { if (this._nativeReady) return this.reload(); },
-  reauthenticate() { return ui.retryAuth(this); },
-  onPullDownRefresh() { return this.reload().then(ui.stopRefresh); },
+  onUnload() { this._seq = (this._seq || 0) + 1; this._nativeReady = false; },
   reload() {
-    const seq = ui.begin(this, { denied: false, features: [], metrics: [], username: '', stationCount: '—' });
-    return ui.authorize(this, seq).then(boot => {
-      if (!boot) return;
-      if (!ui.apply(this, seq, {
-        username: boot.user && boot.user.username || '',
-        stationCount: boot.stations.length,
-        features: boot.features.slice(0, 8)
-      })) return;
-      const tasks = [];
-      const metric = (id, label, path, getValue) => {
-        if (!ui.can(boot, id)) return;
-        tasks.push(api.call(path).then(data => ({
-          id, label, value: getValue(data), note: ''
-        })).catch(error => ({ id, label, value: '—', note: error.message || '暂不可用' })));
-      };
-      metric('errmon', '待处理报错', '/f/errmon/api/overview', data => typeof data.unhandled === 'number' ? data.unhandled : '—');
-      metric('latmon', '延迟预警', '/f/latmon/api/overview', data => typeof data.unhandled === 'number' ? data.unhandled : '—');
-      metric('userbalance', '名单余额不足', '/f/userbalance/api/watch-summary', data => {
-        if (data.scope !== 'enabled_watches' || !Array.isArray(data.stations)) return '—';
-        const pending = data.stations.some(s => s.unchecked_count > 0 || s.stale_count > 0);
-        const count = data.stations.reduce((sum, s) => sum + Number(s.below_count || 0), 0);
-        return pending ? count + '（待复核）' : count;
+    if (this._flight) return this._flight;
+    const seq = this._seq = (this._seq || 0) + 1;
+    if (!this.data.url) {
+      this.setData({ authReady: false, authState: 'checking', authTitle: '正在验证身份',
+        authMessage: '正在自动完成钉钉免登及运管站授权检查…', authDetail: '', authButton: '', loading: true });
+    }
+    const attempt = api.bootstrap().then(() => api.ensureSession()).then(token => {
+      if (this._seq !== seq) return;
+      // Preserve the current H5 route and iframe pool on normal foreground resume.
+      if (this.data.url && this._webToken === token) return;
+      return api.webSession('/miniapp/workspace').then(data => {
+        const base = String((getApp().globalData || {}).apiBaseUrl || '').trim().replace(/\/+$/, '');
+        if (!/^https:\/\//.test(base) || !data || !/^\/api\/dingtalk\/miniapp\/web-login\?code=[A-Za-z0-9_-]+$/.test(data.path || '')) {
+          throw { stage: 'authorization_check', reason: 'invalid_web_handoff', message: '无法建立运管站网页会话，请重试。' };
+        }
+        if (this._seq !== seq) return;
+        this._webToken = token;
+        this.setData({ url: base + data.path + '&client=dingtalk', authReady: true,
+          authState: 'ready', authDetail: '', loading: false });
       });
-      return Promise.all(tasks).then(metrics => ui.apply(this, seq, { metrics, loading: false }));
-    }).catch(error => ui.fail(this, seq, error));
+    }).catch(error => {
+      if (this._seq !== seq) return;
+      this._webToken = '';
+      this.setData(Object.assign({ url: '' }, ui.authView(error)));
+    });
+    this._flight = attempt.then(() => { this._flight = null; }, () => { this._flight = null; });
+    return this._flight;
   },
-  openMenu(e) {
-    const item = this.data.features.find(row => row.id === e.currentTarget.dataset.id);
-    if (item) ui.openMenu(item);
+  reauthenticate() {
+    if (this._flight) return this._flight;
+    api.clearToken();
+    this._webToken = '';
+    this.setData({ url: '', authReady: false });
+    return this.reload();
   },
-  more() { dd.switchTab({ url: '/pages/system/index' }); }
+  onWebMessage(event) {
+    // Accept only this fixed recovery signal, not a URL, code, account or arbitrary JSAPI name.
+    const detail = event && event.detail;
+    const messages = detail && detail.data !== undefined ? detail.data : detail;
+    const list = Array.isArray(messages) ? messages : [messages];
+    if (!this.data.url || this._flight ||
+        !list.some(message => message && message.type === 'ops-reauth-v1')) return;
+    const now = Date.now();
+    if (this._lastRecovery && now - this._lastRecovery < 15000) return;
+    this._lastRecovery = now;
+    return this.reauthenticate();
+  }
 });

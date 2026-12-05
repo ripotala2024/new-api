@@ -33,6 +33,9 @@ const icons = {
     </>
   ),
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+  more: <><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></>,
+  person: <><circle cx="12" cy="8" r="4" /><path d="M4 21v-2a8 8 0 0 1 16 0v2" /></>,
+  assistant: <><rect x="4" y="6" width="16" height="13" rx="3" /><path d="M12 6V3M8 12h.1M16 12h.1M9 16h6M2 10v5M22 10v5" /></>,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   download: <path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5" />,
   arrow: <path d="M5 12h14m-6-6 6 6-6 6" />,

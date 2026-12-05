@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import { watchMobileFrame } from '../mobile-frame'
-import { currentReturnPath } from '../lib/api'
+import { currentReturnPath, isDingTalkWorkspace, redirectToLogin } from '../lib/api'
 import { linkedViewPath, type NavItem } from './nav'
 
 export type LinkedFrame = Window & {
@@ -52,7 +52,8 @@ export function LegacyFrame({
       const doc = frame.contentDocument
       const framePath = doc?.location.pathname ?? ''
       if (framePath === '/login') {
-        window.location.assign(`/login?expired=1&return=${encodeURIComponent(currentReturnPath())}`)
+        if (isDingTalkWorkspace()) redirectToLogin()
+        else window.location.assign(`/login?expired=1&return=${encodeURIComponent(currentReturnPath())}`)
         return
       }
       // 旧页跳到已迁移页面时，服务端会重定向到 /app/，外壳被套进 iframe；改由顶层打开该地址。

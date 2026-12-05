@@ -1,2 +1,0 @@
-<web-view a:if="{{url}}" src="{{url}}" enhanced="{{true}}"></web-view>
-<view a:else class="page"><view class="card"><view class="error">{{error}}</view></view></view>
