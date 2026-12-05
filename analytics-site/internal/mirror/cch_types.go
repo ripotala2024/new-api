@@ -77,7 +77,7 @@ func (e CCHReconcileJoinEvidence) ReconcileRequestID() string {
 	return e.LocalRequestID
 }
 
-type CCHMirrorCursor struct {
+type CCHMirrorManifest struct {\n\tVersion       int    `json:"version"`\n\tGeneration    string `json:"generation"`\n\tPublishedAt   int64  `json:"published_at"`\n\tRequestFiles  []string `json:"request_files,omitempty"`\n\tAttemptFiles  []string `json:"attempt_files,omitempty"`\n\tUsageFiles    []string `json:"usage_files,omitempty"`\n\tRequestRows   int64  `json:"request_rows"`\n\tAttemptRows   int64  `json:"attempt_rows"`\n\tUsageRows     int64  `json:"usage_rows"`\n\tRequestCursor CCHMirrorCursor `json:"request_cursor"`\n\tUsageCursor   CCHMirrorCursor `json:"usage_cursor"`\n}\n\ntype CCHMirrorCursor struct {
 	Stamp int64 `json:"stamp"`
 	ID    int64 `json:"id"`
 }
