@@ -17,6 +17,8 @@ const (
 	permAnalyticsRank     = "analytics-rank"
 	permAnalyticsBills    = "analytics-bills"
 	permAnalyticsLogs     = "analytics-logs"
+	// Reserved for the super-admin-only destructive governance entry; not a delegatable role permission.
+	permAnalyticsErrorGovernance = "analytics-error-governance"
 
 	permDatasourceMonitor      = "datasource-monitor"
 	permDatasourceOperate      = "datasource-operate"
