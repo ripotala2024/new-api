@@ -12,12 +12,19 @@ const base='**/api/analytics/v1/admin/error-governance'
 const fp='status_code=503, No available providers'
 const now=Math.floor(Date.now()/1000)-60
 const errors=[],requests=[]
-let cluster={state:'idle'},records=[]
+let cluster={state:'idle'},records=[],embeddedMode=false
 page.on('pageerror',e=>errors.push(e.message))
 try{
- await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:'admin',mode:'demo'}}))
+ await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:embeddedMode?'embed-error-governance':'admin',mode:'demo'}}))
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
- await page.route(base,route=>route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records}}))
+ await page.route(base,route=>{
+  if(embeddedMode){const h=route.request().headers();assert.equal(h['x-analytics-embed-session'],'fixture-session');assert.equal(h['x-analytics-embed-frame'],'fixture-frame');assert.equal(h['x-analytics-embed'],'1')}
+  return route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records}})
+ })
+ await page.route('**/api/analytics/v1/embed/session',route=>{
+  assert.deepEqual(route.request().postDataJSON(),{skey:'fixture-ticket',frame:'fixture-frame',page:'error-governance'})
+  return route.fulfill({json:{role:'embed-error-governance',page:'error-governance',session:'fixture-session',expires_in_seconds:1800}})
+ })
  await page.route(base+'/clusters',route=>{
   const body=route.request().postDataJSON()
   requests.push(['cluster',body])
@@ -69,5 +76,14 @@ try{
  assert.equal(await scan.isDisabled(),true,'a ready deletion plan must prevent concurrent scan')
  assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
  assert.deepEqual(errors,[])
- console.log('PASS local DuckDB error governance without archive text; scan progress, pause/resume, explicit backfill hint, read-only preview')
+ // Reopen as the root-only embedded page, retaining the server-side plan.
+ embeddedMode=true
+ await page.goto(origin+'/?embed=1&page=error-governance&frame=fixture-frame#skey=fixture-ticket')
+ await page.getByRole('heading',{name:'本地 DuckDB 错误聚类',exact:true}).waitFor()
+ await page.getByText('PG 预检完成：700 条',{exact:true}).waitFor()
+ assert.equal(await page.locator('aside').count(),0)
+ assert.equal(await page.getByRole('button',{name:'确认开始删除',exact:true}).isDisabled(),true)
+ assert.equal(new URL(page.url()).hash,'','one-time ticket must be removed from URL')
+ assert.deepEqual(errors,[])
+ console.log('PASS local and embedded DuckDB error governance; scan progress, pause/resume, explicit backfill, preview and manual confirmation gate')
 }finally{await browser.close()}
