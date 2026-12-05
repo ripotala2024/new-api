@@ -170,7 +170,7 @@ func(s *Server) filterErrorReceipts(ctx context.Context,rec errorCleanupRecord,i
  if n,e:=io.Copy(h,input);e!=nil||n!=count*16{return nil,0,errors.New("ERROR_CLEANUP_PLAN_INVALID")}
  if _,e:=input.Seek(0,io.SeekStart);e!=nil{return nil,0,e}
  s.errLogs.mu.Lock()
- legacy:=errors.Is(statErr,os.ErrNotExist)&&legacyErrorReceiptProof(s.errLogs.records,rec,count,hex.EncodeToString(h.Sum(nil)),identity.PGStarted)
+ legacy:=errors.Is(statErr,os.ErrNotExist)&&legacyErrorReceiptProof(s.errLogs.legacyCleanupProofRecordsLocked(time.Now().Unix()),rec,count,hex.EncodeToString(h.Sum(nil)),identity.PGStarted)
  s.errLogs.mu.Unlock()
  if legacy{
   // Reconstruct exact receipts from the verified legacy plan. No PG log
