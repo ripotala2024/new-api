@@ -60,7 +60,18 @@ function invoke(operation, fail) {
 }
 
 try {
-  assert.ok(invoke('preview', false).includes('Preview URL: dingtalk://'));
+  const preview = invoke('preview', false);
+  assert.ok(preview.includes('Preview URL: dingtalk://'));
+  assert.ok(preview.includes('DingTalk SDK trace: sdk_init ok'));
+  assert.ok(preview.includes('DingTalk SDK trace: preview ok'));
+  const { safeTrace, safeDiagnostic, safeError, classifyRequest } = require('../scripts/sdk-trace');
+  assert.strictEqual(safeTrace('SDK trace: network_debug http_503'), 'network_debug http_503');
+  assert.strictEqual(safeTrace('SDK trace: arbitrary SECRET-DO-NOT-PRINT'), '');
+  assert.strictEqual(safeDiagnostic('SDK diagnostic: Error SECRET-DO-NOT-PRINT'), '');
+  assert.strictEqual(safeDiagnostic('SDK diagnostic: HTTPError http_status=503'), 'HTTPError http_status=503');
+  assert.strictEqual(safeError(Object.assign(new Error('socket hang up SECRET-DO-NOT-PRINT'), { code: 'ECONNRESET' })), 'Error code=ECONNRESET network_reset');
+  assert.strictEqual(classifyRequest({host:'hpmweb.alipay.com'}), 'network_debug');
+  assert.strictEqual(classifyRequest({host:'private.example.test'}), '');
   assert.ok(invoke('upload', false).includes('Platform version: 0.2.0'));
   assert.ok(invoke('preview', true).includes('platform_code=40014'));
   console.log('Headless DingTalk SDK adapter and safe diagnostics checks passed');
