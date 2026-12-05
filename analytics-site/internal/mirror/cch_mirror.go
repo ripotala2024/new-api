@@ -360,23 +360,23 @@ func intPtrValue(value *int) any {
 func (m *CCHMirror) writeParquet(ctx context.Context, root, rel, schema string, insert func(*sql.Stmt) error) error {
 	abs := filepath.Join(root, rel)
 	tmp := abs + ".tmp"
-	if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil { return "", err }
+	if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil { return err }
 	_ = os.Remove(tmp)
 	db, err := sql.Open("duckdb", "")
-	if err != nil { return "", err }
+	if err != nil { return err }
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	if _, err := db.ExecContext(ctx, "CREATE TABLE fact ("+schema+")"); err != nil { db.Close(); return "", err }
+	if _, err := db.ExecContext(ctx, "CREATE TABLE fact ("+schema+")"); err != nil { db.Close(); return err }
 	placeholders := "?"
 	for i := 1; i < countFields(schema); i++ { placeholders += ",?" }
 	stmt, err := db.PrepareContext(ctx, "INSERT INTO fact VALUES ("+placeholders+")")
-	if err != nil { db.Close(); return "", err }
-	if err := insert(stmt); err != nil { stmt.Close(); db.Close(); return "", err }
-	if err := stmt.Close(); err != nil { db.Close(); return "", err }
-	if _, err := db.ExecContext(ctx, "COPY fact TO "+quote(tmp)+" (FORMAT PARQUET, COMPRESSION ZSTD)"); err != nil { db.Close(); return "", err }
-	if err := db.Close(); err != nil { return "", err }
-	if err := os.Rename(tmp, abs); err != nil { return "", err }
-	return rel, nil
+	if err != nil { db.Close(); return err }
+	if err := insert(stmt); err != nil { stmt.Close(); db.Close(); return err }
+	if err := stmt.Close(); err != nil { db.Close(); return err }
+	if _, err := db.ExecContext(ctx, "COPY fact TO "+quote(tmp)+" (FORMAT PARQUET, COMPRESSION ZSTD)"); err != nil { db.Close(); return err }
+	if err := db.Close(); err != nil { return err }
+	if err := os.Rename(tmp, abs); err != nil { return err }
+	return nil
 }
 func countFields(schema string) int {
 	n := 1
