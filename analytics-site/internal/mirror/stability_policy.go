@@ -28,7 +28,7 @@ func parseResourceStrategy(v string)(resourceStrategy,error){
 func(s *Store) stableResources()bool{return s.recovery!=nil&&s.recovery.strategy==strategyStable}
 
 func configureResourceStrategy(strategy resourceStrategy){
- // The image's existing 160MiB GOMEMLIMIT is intentionally retained.
+ // Process memory/CPU defaults are selected from observed cgroup limits.
  // Respect explicitly configured GOGC.
  if strategy==strategyStable&&os.Getenv("GOGC")==""{debug.SetGCPercent(50)}
 }
@@ -42,11 +42,7 @@ func strategyReadBudget(strategy resourceStrategy,b EngineBudget,r ResourceSampl
   b.Threads=1
   return b,nil
  }
- if strategy==strategyPerformance{
-  if level>=4{return b,errResourcePressure}
-  switch level{case 1:b.MemoryMB=min(b.MemoryMB,320);case 2:b.MemoryMB=min(b.MemoryMB,256);case 3:b.MemoryMB=min(b.MemoryMB,192)}
-  return b,nil
- }
+ if strategy==strategyPerformance{return pressureAdjustedReadBudget(b,r,false)}
  return managedReadBudget(b,r)
 }
 

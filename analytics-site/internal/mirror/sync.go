@@ -99,7 +99,9 @@ func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{r
 // retain their old budget; newly opened connections use the saved budget.
 func (s *Syncer) SaveConfig(c config.Config)error{
  c=c.WithDefaults();if e:=c.Validate();e!=nil{return e}
- if e:=s.Store.validateBudget(configBudget(c),resourceSample());e!=nil{return e}
+ sample:=resourceSample()
+  if e:=validateOrdinaryBudget(configBudget(c),sample);e!=nil{return e}
+  if e:=s.Store.validateBudget(configBudget(c),sample);e!=nil{return e}
  s.mu.Lock();defer s.mu.Unlock()
  if s.status.Running{return errBulkBusy}
  if e:=durableJSON(filepath.Join(s.Store.Root,"settings.json"),c);e!=nil{return fmt.Errorf("persist settings: %w",e)}

@@ -3,7 +3,7 @@
 适用于低并发管理运营站。目标：不扩大现有 1 CPU / 1 GiB 配置，以等待、分批、溢写和主动内存回收降低 OOM 风险。不是无 OOM 保证。
 
 ## 设置
-系统设置 → 资源预算 → 资源运行策略（`ANALYTICS_RESOURCE_STRATEGY`）。默认 stable；可切换 balanced / performance，保存后重启生效。显式部署环境可锁定。保留镜像原有 GOMEMLIMIT=160MiB 和用户显式 GOGC；稳定模式在未显式设置 GOGC 时使用 50。
+系统设置 → 资源预算 → 资源运行策略（`ANALYTICS_RESOURCE_STRATEGY`）。默认 stable；可切换 balanced / performance，保存后重启生效。显式部署环境可锁定。1 GiB 默认保留 GOMEMLIMIT=160MiB；大容器默认按 cgroup 调整。保留用户显式 GOMEMLIMIT、GOMAXPROCS 和 GOGC；稳定模式在未显式设置 GOGC 时使用 50。
 
 | 策略 | 重型计算槽 | 普通管理端预算 | 主动回收 |
 |---|---|---|---|
