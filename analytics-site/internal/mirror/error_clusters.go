@@ -83,7 +83,7 @@ func addErrorCluster(groups map[string]errorCluster, raw string, stamp int64) er
   for cut>0&&!utf8.RuneStart(display[cut]){cut--}
   display=display[:cut]+"…"
  }
- if display==""{return nil}
+ if display==""{display="[REDACTED]"}
  cleanable:=display==fp&&cleanableErrorFingerprint(fp)
  item, ok := groups[display]
  if !ok {
