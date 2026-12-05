@@ -3,6 +3,7 @@ const state = { apiBaseUrl: 'https://ops.example.test', corpId: 'corp' };
 global.getApp = () => ({ globalData: state });
 let authCalls = 0;
 let loginCalls = 0;
+let bindingState = '';
 let stored;
 let rejectNext = false;
 let sdkErrorNext = false;
@@ -25,7 +26,11 @@ global.dd = {
     if (path === '/api/dingtalk/miniapp/login') {
       loginCalls++;
       assert.strictEqual(opts.headers.Authorization, undefined);
-      opts.success({ status: 200, data: { token: 'token-' + loginCalls, expires_in: 3600, username: 'reader' } });
+      if (bindingState) {
+        opts.success({ status: 200, data: { state: bindingState, message: bindingState === 'pending' ? '待审批' : '已撤销' } });
+      } else {
+        opts.success({ status: 200, data: { token: 'token-' + loginCalls, expires_in: 3600, username: 'reader' } });
+      }
       return;
     }
     requestCalls++;
@@ -91,7 +96,19 @@ async function run() {
   sdkErrorNext = true;
   await assert.rejects(api.call('/one'), e => e.reason === 'http_status_unknown');
   assert.strictEqual(authCalls, authBeforeProbe + 1, 'generic business error must not refresh a valid session');
-  console.log('DingTalk session, permissions, JSON and handoff regression checks passed');
+  api.clearToken();
+  bindingState = 'pending';
+  const beforePending = requestCalls;
+  await assert.rejects(api.bootstrap(), e => e.reason === 'binding_pending');
+  assert.strictEqual(stored, null, 'pending identity must not have a local token');
+  assert.strictEqual(requestCalls, beforePending, 'pending identity must not access business APIs');
+  bindingState = 'blocked';
+  await assert.rejects(api.bootstrap(), e => e.reason === 'binding_blocked');
+  assert.strictEqual(stored, null);
+  bindingState = '';
+  await api.bootstrap();
+  assert.ok(stored && stored.token, 'approved identity can retry sign in');
+  console.log('DingTalk session, permissions, JSON, approvals and handoff regression checks passed');
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });
