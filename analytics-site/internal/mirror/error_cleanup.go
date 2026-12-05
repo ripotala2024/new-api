@@ -133,6 +133,7 @@ func (s *Server) errorGovernanceStatus(w http.ResponseWriter,r *http.Request){
  g.mu.Lock();defer g.mu.Unlock()
  view:=map[string]any{"available":true,"write_enabled":s.opt.PGMaintenance.Enabled,"cluster_source":"duckdb","now":time.Now().Unix(),"audit_failed":g.broken,"cluster":g.cluster,"records":g.records,"rules":g.autoRules,"rule_error":g.autoRulesBroken}
  if s.store!=nil{m:=s.store.Current();view["data_as_of"]=m.DataAsOf;view["coverage_start"]=m.CoverageStart;view["snapshot_id"]=m.ID}
+ if source,e:=s.opt.Source.Identity();e==nil{view["rule_source_identity"]=source}
  writeJSON(w,200,view)
 }
 func (s *Server) errorCleanupAdmission()error{
@@ -206,6 +207,10 @@ func (s *Server) controlErrorCleanup(w http.ResponseWriter,r *http.Request){
  case "cancel":
   if rec.State=="ready"&&g.cancel==nil{rec.State="canceled";rec.Finished=time.Now().Unix();_ = os.Remove(errorPlanPath(g.dir,rec.ID))
   }else if g.cancel!=nil{g.cancel();rec.Reason="ERROR_CLEANUP_CANCEL_REQUESTED"
+   if idx:=g.autoRuleIndex(rec.RuleID);rec.RuleID!=""&&idx>=0{
+    rule:=&g.autoRules[idx];rule.Enabled=false;rule.NextRun=0;rule.Updated=time.Now().Unix();rule.UpdatedBy=s.errorGovernanceOperator(r)
+    if e:=g.persistAutoRulesLocked();e!=nil{fail(w,500,e.Error());return}
+   }
   }else{fail(w,409,"ERROR_CLEANUP_JOB_CHANGED");return}
  case "pause":
   if g.cancel==nil||(rec.Phase!="delete"&&rec.Phase!="scan")||rec.State=="paused"{fail(w,409,"ERROR_CLEANUP_JOB_CHANGED");return}
