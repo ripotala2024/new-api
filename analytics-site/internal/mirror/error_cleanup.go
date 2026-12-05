@@ -34,6 +34,7 @@ type errorCleanupRecord struct {
  Relation uint32 `json:"relation,omitempty"`
  PlanSHA256 string `json:"plan_sha256,omitempty"`
  Operator string `json:"operator"`
+ ConfirmedBy string `json:"confirmed_by,omitempty"`
  State string `json:"state"`
  Phase string `json:"phase"`
  Reason string `json:"reason,omitempty"`
@@ -169,7 +170,7 @@ func (s *Server) startErrorCleanup(w http.ResponseWriter,r *http.Request){
  source,e:=s.opt.Source.Identity()
  if e!=nil||source!=rec.Source||validateActivationRoot(s.store.Root,source,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"ERROR_CLEANUP_SOURCE_CHANGED");return}
  if e=s.errorCleanupAdmission();e!=nil{fail(w,409,e.Error());return}
- rec.State="running";rec.Phase="delete";rec.Started=time.Now().Unix();rec.BatchSize=body.Batch;rec.IntervalMS=body.Delay;g.records[0]=rec
+ rec.State="running";rec.Phase="delete";rec.Started=time.Now().Unix();rec.BatchSize=body.Batch;rec.IntervalMS=body.Delay;rec.ConfirmedBy=s.errorGovernanceOperator(r);g.records[0]=rec
  if e=g.persistLocked();e!=nil{s.releaseErrorCleanup();fail(w,500,"ERROR_CLEANUP_AUDIT_FAILED");return}
  ctx,cancel:=context.WithCancel(s.jobContext);g.cancel=cancel;g.done=make(chan struct{})
  // The local historical counts remain valid after PG deletion. Every
