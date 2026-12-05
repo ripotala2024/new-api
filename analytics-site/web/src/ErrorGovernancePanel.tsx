@@ -45,7 +45,7 @@ const reasons:Obj={
  ERROR_CLEANUP_CONFIRM_REQUIRED:'请输入确认词并检查清理参数'
 }
 const message=(e:any)=>reasons[e?.code]||reasons[e?.message]||e?.message||'请求失败'
-const active=(state:string)=>['previewing','running','paused','pressure_paused'].includes(state)
+const isActiveState=(state:string)=>['previewing','running','paused','pressure_paused'].includes(state)
 const fieldClass='rounded-lg border border-line bg-white px-3 py-2 text-sm'
 function Progress({value,total,label}:{value:number,total:number,label:string}){
  const percent=total>0?Math.min(100,Math.max(0,value/total*100)):0
@@ -96,10 +96,10 @@ export default function ErrorGovernancePanel({api,post,Panel,Btn,active=true,ref
  }
  const cluster=view?.cluster
  const rec=view?.records?.[0]
- const processing=rec&&active(rec.state)
+ const processing=rec&&isActiveState(rec.state)
  const ready=rec?.state==='ready'
  const locked=processing||ready
- const clusterActive=!!cluster&&active(cluster.state)
+ const clusterActive=!!cluster&&isActiveState(cluster.state)
  const validClusterPace=Number.isInteger(clusterBatch)&&clusterBatch>=100&&clusterBatch<=1000&&Number.isInteger(clusterDelay)&&clusterDelay>=1000&&clusterDelay<=60000
  const clusterAction=(action:string)=>void act('/clusters/control',{id:cluster.id,action,batch_size:clusterBatch,interval_ms:clusterDelay})
  const validPace=Number.isInteger(batch)&&batch>=100&&batch<=1000&&Number.isInteger(delay)&&delay>=1000&&delay<=60000
