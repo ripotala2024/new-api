@@ -81,7 +81,7 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 		t.Errorf("groups[3] = %+v, want 系统与运维/datasource", groups[3])
 	}
 	assert.Equal(t, []string{"analytics-overview", "analytics-rank", "channel", "analytics-bills"}, navIDs(groups[0].Items))
-	assert.Equal(t, []string{"analytics-logs", "error-monitor", "balance-monitor"}, navIDs(groups[1].Items))
+	assert.Equal(t, []string{"analytics-logs", "error-monitor", "analytics-error-governance", "balance-monitor"}, navIDs(groups[1].Items))
 	assert.Equal(t, []string{"probe-intelligence", "probe-availability"}, navIDs(groups[2].Items))
 }
 
