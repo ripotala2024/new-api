@@ -4,6 +4,7 @@ import { FeedbackProvider } from '../components/Feedback'
 import { Icon } from '../components/Icon'
 import { Btn, cx } from '../components/ui'
 import { isDingTalkWorkspace, redirectToLogin, setDingTalkWorkspace } from '../lib/api'
+import { notifyDingTalkWorkspaceReady } from '../lib/dingtalk-bridge'
 import { AppContext, type AppContextValue } from './context'
 import { LegacyFrame, type LinkedFrame } from './LegacyFrame'
 import { MobileTabbar, Sidebar } from './Navigation'
@@ -91,6 +92,11 @@ export function App() {
   useSessionKeepalive()
 
   const miniapp = me?.is_dingtalk_webview === true
+  useEffect(() => {
+    // Acknowledge an authenticated, mounted H5 workspace, not merely an HTTP
+    // redirect. Native recovery can distinguish a loaded view from a dead one.
+    if (miniapp && !navLoading && !navError) notifyDingTalkWorkspaceReady()
+  }, [miniapp, navLoading, navError])
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
   const hasLinkedSites = Boolean(me?.has_linked_sites)
   const hasOpsSites = Boolean(me?.has_ops_sites) || items.some((item) => item.id === 'ops-sites')
