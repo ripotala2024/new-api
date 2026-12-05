@@ -49,7 +49,7 @@ export default function LogExportPanel({query,enabled,api,post,Panel,Btn,Badge,t
   }catch(e:any){reportError(e.message)}
   finally{setBusy(false)}
  }
- return <Panel title="日志导出任务" extra={<div className="flex flex-wrap gap-2"><Btn icon="refresh" onClick={()=>setRefresh(v=>v+1)}>刷新</Btn><Btn primary icon="download" disabled={!enabled||busy||jobs.some(active)} onClick={()=>void start()}>CSV 导出</Btn></div>}>
+ return <Panel title="日志导出任务" extra={<div className="flex flex-wrap gap-2"><Btn icon="refresh" onClick={()=>setRefresh(v=>v+1)}>刷新任务</Btn><Btn primary icon="download" disabled={!enabled||busy||jobs.some(active)} onClick={()=>void start()}>CSV 导出</Btn></div>}>
   <div data-testid="log-export-jobs" className="space-y-3 p-4 text-sm">
    <p className="text-xs leading-5 text-muted">按已执行查询的快照和筛选条件生成。一次运行一个后台任务，页面刷新或切换不会取消任务；较大的结果自动打包 ZIP。文件保留 24 小时。</p>
    {error&&<p role="alert" className="text-rose-700">{error}</p>}
