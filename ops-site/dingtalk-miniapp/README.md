@@ -97,3 +97,14 @@ V0.2 使用企业内部小程序 `dd.getAuthCode` 免登码；后端先获取并
 - 解绑/撤销、账号停用/删除会作废旧绑定世代，原生 Bearer、未消费 handoff 与由其建立的运管站 WebView Cookie 均无法继续访问；恢复账号不会自动恢复钉钉授权。已加载的外部系统独立会话仍遵循各系统自身的会话管理，需要另外撤销。
 - 密钥可在线平滑轮换（最多保留一个旧密钥，过渡期不超过 120 分钟）或强制轮换（立即作废旧会话）；不影响普通 Web 账号 Cookie。修改应用配置也会强制换钥，换 AppKey 清空原绑定以重新审批。运管站 WebView 会话受原生会话最大有效期约束，不会通过 keepalive 转成永久普通 Cookie。
 - 管理操作及申请事件写入本地事务审计；管理页展示最近 50 条，关键动作同时写入现有运管审计。当前生产部署为单实例；多副本共享状态、企业通讯录离职事件订阅与跨站会话注销另行评估。首次发布前必须完成真实钉钉预览和离职撤权测试。
+
+### GitHub Actions 自动构建
+
+在仓库 Settings → Secrets and variables → Actions 中配置四个独立 Secrets：
+`DINGTALK_API_BASE_URL`、`DINGTALK_CORP_ID`、`DINGTALK_MINI_APP_ID`、`DINGTALK_API_TOKEN`。
+无需将服务端 AppSecret 或签名密钥配置到 GitHub。
+
+- 合并 main 后，相关代码变更自动触发 **Ops DingTalk release** 预览构建；亦可在 Actions 手动选择 preview。
+- 测试确认后，手动选择 main、operation=upload 并勾选 confirm_upload；上传只是生成钉钉开放平台版本，员工正式可见仍由管理员在钉钉后台发布。
+- 发布工作流固定 CLI 1.0.10、Node 20，并只在 main 上读取 Secrets。构建使用独立临时目录，复制运行时文件，发布 Token 只通过 CLI 参数传递，不写入小程序源码或配置包；不上传原始 CLI 日志或整个工作目录。
+- 预览链接或上传版本号以 Actions Summary 的真实 CLI 成功结果为准；CLI 返回 0 但缺少成功结果时仍判定失败。实际 CLI 兼容性及首次真实发布需要验证。

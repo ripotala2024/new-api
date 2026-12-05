@@ -70,6 +70,17 @@ if (
   throw new Error('app.js.template is missing runtime placeholders');
 }
 
+const generatedApp = template
+  .replace('__DINGTALK_API_BASE_URL__', () => JSON.stringify(apiBaseUrl))
+  .replace('__DINGTALK_CORP_ID__', () => JSON.stringify(corpId));
+
+if (command === 'preview' || command === 'upload') {
+  if (appType !== 'mp') throw new Error('Release only supports native miniapps');
+  if (command === 'preview' && !runtimeArgs.includes('--page')) runtimeArgs.push('--page', 'pages/home/index');
+  require('./release-ding').release(root, Object.assign({}, config, { DINGTALK_VERSION: version }), command, runtimeArgs, generatedApp);
+  return;
+}
+
 const originalApp = fs.readFileSync(appPath, 'utf8');
 const originalConfig = fs.existsSync(cliConfigPath)
   ? fs.readFileSync(cliConfigPath, 'utf8')
@@ -91,10 +102,6 @@ function cleanup() {
     process.stderr.write('Failed to restore temporary DingTalk files: ' + error.message + '\n');
   }
 }
-
-const generatedApp = template
-  .replace('__DINGTALK_API_BASE_URL__', JSON.stringify(apiBaseUrl))
-  .replace('__DINGTALK_CORP_ID__', JSON.stringify(corpId));
 
 fs.writeFileSync(appPath, generatedApp);
 fs.writeFileSync(
