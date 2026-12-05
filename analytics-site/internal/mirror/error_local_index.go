@@ -5,7 +5,6 @@ import (
  "database/sql"
  "encoding/binary"
  "errors"
- "fmt"
  "io"
  "os"
  "path/filepath"
@@ -166,14 +165,15 @@ func(s *Server) missingErrorKeys(ctx context.Context,path string,shard,limit int
 func(s *Server) cacheErrorBackfill(ctx context.Context,path string,shard int,values []errorBackfillValue)error{
  if len(values)==0{return nil}
  return s.withErrorCatalog(ctx,path,true,func(work context.Context,db *sql.DB)error{
-  tx,e:=db.BeginTx(work,nil);if e!=nil{return e};defer tx.Rollback()
   args:=make([]any,0,len(values)*5)
   placeholders:=make([]string,len(values))
   for i,v:=range values{
    placeholders[i]="(?,?,?,?,?)";args=append(args,v.Key.ID,v.Key.Stamp,v.Key.Hash,v.Label,v.Cleanable)
   }
-  if _,e=tx.ExecContext(work,"CREATE TEMP TABLE error_batch_v1 (id BIGINT,stamp BIGINT,row_hash VARCHAR,fingerprint VARCHAR,cleanable BOOLEAN)");e!=nil{return e}
-  if _,e=tx.ExecContext(work,"INSERT INTO error_batch_v1 VALUES "+strings.Join(placeholders,","),args...);e!=nil{return e}
+  // Prepare the in-memory input before the attached-database transaction.
+  if _,e:=db.ExecContext(work,"CREATE TEMP TABLE error_batch_v1 (id BIGINT,stamp BIGINT,row_hash VARCHAR,fingerprint VARCHAR,cleanable BOOLEAN)");e!=nil{return e}
+  if _,e:=db.ExecContext(work,"INSERT INTO error_batch_v1 VALUES "+strings.Join(placeholders,","),args...);e!=nil{return e}
+  tx,e:=db.BeginTx(work,nil);if e!=nil{return e};defer tx.Rollback()
   if _,e=tx.ExecContext(work,"INSERT INTO errorgov.backfill_v1 SELECT * FROM error_batch_v1");e!=nil{return e}
   if _,e=tx.ExecContext(work,`UPDATE errorgov.candidates_v1 AS c SET fingerprint=b.fingerprint,cleanable=b.cleanable
  FROM error_batch_v1 b WHERE c.shard=? AND c.fingerprint IS NULL AND c.id=b.id AND c.stamp=b.stamp AND c.row_hash=b.row_hash`,shard);e!=nil{return e}
@@ -313,5 +313,5 @@ func errorCatalogFailure(err error)error{
  }
  if strings.HasPrefix(err.Error(),"ERROR_"){return err}
  // Driver/SQL messages can include local paths and source data.
- return fmt.Errorf("ERROR_LOCAL_CLUSTER_FAILED")
+ return errors.New("ERROR_LOCAL_CLUSTER_FAILED")
 }
