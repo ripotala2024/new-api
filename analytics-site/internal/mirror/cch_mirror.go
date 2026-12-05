@@ -57,6 +57,7 @@ type CCHMirrorStatus struct {
 
 const cchMirrorStateVersion = 1
 const cchMirrorManifestVersion = 1
+const cchMirrorManifestFilename = "manifest.json"
 
 // CCH corrections can arrive with the same PostgreSQL second and row ID as
 // the persisted cursor. Re-read a bounded window each cycle and rely on
@@ -267,8 +268,12 @@ func appendCCHFile(files []string, path string) []string {
 	return append(files, path)
 }
 
+func (m *CCHMirror) manifestPath() string {
+	return filepath.Join(m.Root, cchMirrorManifestFilename)
+}
+
 func (m *CCHMirror) loadManifest(state CCHMirrorState) (CCHMirrorManifest, error) {
-	data, err := os.ReadFile(filepath.Join(m.Root, "manifest.json"))
+	data, err := os.ReadFile(m.manifestPath())
 	if err == nil {
 		var manifest CCHMirrorManifest
 		if err := json.Unmarshal(data, &manifest); err != nil || manifest.Version != cchMirrorManifestVersion {
@@ -296,7 +301,7 @@ func (m *CCHMirror) saveManifest(manifest CCHMirrorManifest) error {
 	if err != nil { return err }
 	tmp := filepath.Join(m.Root, ".manifest.tmp")
 	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil { return err }
-	return os.Rename(tmp, filepath.Join(m.Root, "manifest.json"))
+	return os.Rename(tmp, m.manifestPath())
 }
 
 func (m *CCHMirror) saveState() error {
