@@ -736,6 +736,8 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 			if q.Category == "common" {
 				row["billing"] = explainBilling(row, s.currency())
 			}
+			// Governance fingerprints are internal, not opt-in log content.
+			if d:=detailFields(row);d[errorLabelKey]!=nil||d[errorCleanableKey]!=nil{delete(d,errorLabelKey);delete(d,errorCleanableKey);if raw,err:=json.Marshal(d);err==nil{row["detail"]=string(raw)}}
 			data = row
 		}
 	case "statistics", "rankings", "ranking":
