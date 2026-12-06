@@ -81,7 +81,7 @@ try{
   assert.ok(bounds.scroll<=bounds.width+1&&bounds.width<=bounds.viewport,JSON.stringify(bounds))
  }
  await page.setViewportSize({width:390,height:640})
- await mobileConsume.getByRole('button',{name:/详情/}).click()
+ await mobileConsume.getByRole('button',{name:'详情',exact:true}).click()
  await inspector.waitFor({timeout:45000})
  const mobileBody=dialog.getByTestId('analytics-modal-body')
  await mobileBody.evaluate(el=>{el.scrollTop=el.scrollHeight})

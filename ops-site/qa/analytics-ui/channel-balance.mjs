@@ -585,6 +585,12 @@ await check('AC-10 390px：顶部分段导航、卡片列表、排序下拉、�
   assert.equal(await p.locator('main table').count(), 0, 'table should render as cards')
   const main = await p.locator('main').innerText()
   for (const part of ['重点渠道 A', '$12.50', '当前余额', '⚠ 低于阈值', '🔕 静默', '配置']) assert.ok(main.includes(part), `card missing ${part}`)
+  const colors=await p.locator('main [data-balance-tone]').evaluateAll(nodes=>nodes.map(el=>({text:el.textContent,tone:el.dataset.balanceTone,color:getComputedStyle(el).color,fill:getComputedStyle(el).webkitTextFillColor})))
+  for(const [text,tone,color] of [['$12.50','bad','rgb(225, 29, 72)'],['$820.40','good','rgb(5, 150, 105)'],['$-12.34','bad','rgb(225, 29, 72)']]){
+    const value=colors.find(x=>x.text===text)
+    assert.ok(value,`balance ${text} not found`)
+    assert.equal(value.tone,tone);assert.equal(value.color,color);assert.equal(value.fill,color)
+  }
   await p.locator('main button:has-text("详情")').first().click()
   const fold = await p.locator('main dl').first().innerText()
   for (const part of ['阈值', '今日消耗', '近7日', '本月', '累计', '最近检查']) assert.ok(fold.includes(part), `fold missing ${part}`)

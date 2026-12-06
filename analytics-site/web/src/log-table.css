@@ -89,3 +89,5 @@
 .lt-mobile-performance,.lt-mobile-user_agent,.lt-mobile-request_id,.lt-mobile-upstream_request_id{grid-column:1/-1}
 .lt-mobile-more>summary{cursor:pointer;color:#68788c;font-size:10px;line-height:1.4;padding:3px 0}
 .lt-mobile-more[open]>.lt-mobile-grid{border-top:1px dashed #e2e8f0;padding-top:5px}
+
+.lt-mobile .lt-mobile-amount .lt-value{font-size:13px;font-weight:700}

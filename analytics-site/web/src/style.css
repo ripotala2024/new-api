@@ -53,3 +53,8 @@ tr:hover td { background: #fafcfe; }
  [role="tablist"]>button,.analytics-compact-tabs>button{flex:1 0 auto;white-space:nowrap;min-width:0;padding:7px 5px;font-size:12px;line-height:1.35;font-weight:550;min-height:32px;text-align:center}
 }
 @media(max-width:360px){[role="tablist"]>button,.analytics-compact-tabs>button{font-size:11px;padding:6px 3px}}
+
+@media(max-width:767px){
+ .analytics-query-context{min-width:0;max-width:100%;padding:6px 9px;font-size:11px}
+ .analytics-query-context>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+}
