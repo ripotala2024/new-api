@@ -161,3 +161,11 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
 .ding-miniapp-analytics-body > iframe { position:absolute; top:0; left:0; width:100%; height:100%; min-height:0; border:0; }
 /* The frame owns vertical scrolling. Keep only the active cached frame visible;
    no resize/reflow should change its src or recreate its browsing context. */
+
+/* Preserve the desktop balance semantics in the DingTalk/WebView cards.
+   Use explicit scoped colors outside Tailwind layers, including WebKit's
+   text fill, rather than relying on inherited numeric text styling. */
+@media(max-width:767px){
+ [data-balance-tone="good"]{color:#059669;-webkit-text-fill-color:currentColor}
+ [data-balance-tone="bad"]{color:#e11d48;-webkit-text-fill-color:currentColor}
+}

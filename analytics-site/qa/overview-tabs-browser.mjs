@@ -59,6 +59,13 @@ try{
  assert.ok(total('/traffic/trend')>trafficCalls)
  assert.equal(total('/queries'),queries,'traffic refresh must not submit a snapshot query')
  await page.setViewportSize({width:390,height:850})
+ for(const width of [320,390,430]){
+  await page.setViewportSize({width,height:850})
+  const tabs=page.getByRole('tablist',{name:'经营总览功能'})
+  const bounds=await tabs.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,rows:new Set([...el.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top))).size,text:[...el.querySelectorAll('button .analytics-tab-short')].map(b=>b.textContent)}))
+  assert.equal(bounds.rows,1,JSON.stringify(bounds));assert.ok(bounds.scroll<=bounds.width+1,JSON.stringify(bounds));assert.deepEqual(bounds.text,['概况','调用趋势','质量性能','缓存'])
+ }
+ await page.setViewportSize({width:390,height:850})
  await page.getByRole('button',{name:'48小时',exact:true}).click()
  await page.waitForFunction(()=>{const el=document.querySelector('[data-testid="traffic-chart-scroll"]');return el&&el.clientWidth>0&&el.clientWidth<=390&&el.scrollWidth>el.clientWidth})
  assert.equal((await geometry()).height,wide.height)

@@ -2,6 +2,7 @@ import React,{useContext,useEffect,useId,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
 import {CurrencyContext,quotaCny} from './currency'
 import './log-table.css'
+import {useNarrowLayout} from './useNarrowLayout'
 
 type LogRow=Record<string,any>
 type Props={rows:LogRow[];columns:string[];labels:Record<string,string>;onRow:(row:LogRow)=>void;onCopy:(value:string)=>Promise<boolean>;empty?:React.ReactNode}
@@ -51,6 +52,7 @@ export async function copyLogText(value:string):Promise<boolean>{
 
 export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props){
  const currency=useContext(CurrencyContext)
+ const narrow=useNarrowLayout()
  const [tip,setTip]=useState<Tip|null>(null)
  const [copied,setCopied]=useState('')
  const tooltipID=useId()
@@ -64,8 +66,9 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
   window.addEventListener('resize',close)
   return()=>{window.removeEventListener('scroll',close,true);window.removeEventListener('resize',close);if(timer.current)clearTimeout(timer.current)}
  },[])
- useEffect(()=>{hideTip()},[rows,columns])
+ useEffect(()=>{hideTip()},[rows,columns,narrow])
  function showTip(el:HTMLElement,key:string,title:string,value:string){
+  if(narrow)return
   const bounds=el.getBoundingClientRect()
   const width=Math.min(340,window.innerWidth-24)
   const above=window.innerHeight-bounds.bottom<200&&bounds.top>window.innerHeight-bounds.bottom
@@ -132,6 +135,34 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
   return valueButton(key,{field:col,label,value:raw(v),tone:tones[col],mono:monoFields.has(col)})
  }
  if(!rows.length)return <>{empty??null}</>
+ if(narrow)return <div className="lt-mobile" data-testid="log-mobile-list">
+  {rows.map((row,index)=>{
+   const key=String(row.site||'')+':'+String(row.source_id||row.id||index)+':'+index
+   const open=()=>{hideTip();onRow(row)}
+   const selected=(col:string)=>columns.includes(col)
+   const head=['model_name','task_id','mj_id','type','status','status_code'].filter(selected)
+   const times=['created_at','submit_time'].filter(selected)
+   const amount=selected('quota')
+   const primary=['username','user_id','channel_id','channel_name','login_method','platform','action','ip'].filter(selected)
+   // Avoid showing both a name and its ID in the compact summary; every
+   // selected secondary field remains available in the disclosure below.
+   if(selected('username')&&selected('user_id'))primary.splice(primary.indexOf('user_id'),1)
+   if(selected('channel_name')&&selected('channel_id'))primary.splice(primary.indexOf('channel_id'),1)
+   if(selected('model_name')&&selected('ip'))primary.splice(primary.indexOf('ip'),1)
+   const shown=new Set([...head,...times,...primary,...(amount?['quota']:[])])
+   const extra=columns.filter(col=>!shown.has(col))
+   const field=(col:string)=><div key={col} className={'lt-mobile-field lt-mobile-'+col}><span className="lt-mobile-label">{col==='channel_id'?'渠道':labels[col]||col}</span>{cell(row,key,col)}</div>
+   return <article key={key} className="lt-mobile-row" data-testid="log-mobile-row" data-log-id={row.id}>
+    <div className="lt-mobile-heading">
+     <div className="lt-mobile-identity">{head.length?head.map(col=><div key={col} className={'lt-mobile-head-'+col}>{cell(row,key,col)}</div>):<span className="lt-mobile-label">日志 #{row.id??index+1}</span>}</div>
+     {amount&&<div className="lt-mobile-amount">{cell(row,key,'quota')}</div>}
+    </div>
+    <div className="lt-mobile-meta"><div className="lt-mobile-times">{times.map(col=><div key={col}>{cell(row,key,col)}</div>)}</div><button type="button" className="lt-detail lt-mobile-detail" onClick={open}>详情 <span aria-hidden="true">›</span></button></div>
+    {!!primary.length&&<div className="lt-mobile-grid">{primary.map(field)}</div>}
+    {!!extra.length&&<details className="lt-mobile-more"><summary>更多字段</summary><div className="lt-mobile-grid">{extra.map(field)}</div></details>}
+   </article>
+  })}
+ </div>
  return <>
   <div className="lt-hint"><span>点击字段复制完整值</span><span className="lt-hint-dot">·</span><span>悬停查看原文 / 渠道名称</span><span className="lt-hint-dot">·</span><span>点击行空白处查看详情</span></div>
   <div className="lt-scroll scrollbar" data-testid="log-table-scroll"><table className="lt-table" data-testid="log-table"><thead><tr>

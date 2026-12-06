@@ -29,3 +29,27 @@ tr:hover td { background: #fafcfe; }
 .analytics-confirm-dialog[open] { display:flex; flex-direction:column; }
 .analytics-confirm-dialog::backdrop { background:rgb(15 23 42 / 0.5); }
 @media(max-width:480px){.analytics-confirm-dialog{width:calc(100% - 24px);max-height:calc(100dvh - 24px)}}
+
+/* Keep the modal's scroll container independent of document/iframe scroll.
+   Explicit viewport sizing also covers older WebViews without dvh support. */
+.analytics-modal-overlay{position:fixed;inset:0;overflow:hidden}
+.analytics-modal-panel{min-height:0;max-height:90vh;max-height:90dvh}
+.analytics-modal-header{flex:0 0 auto;min-width:0;gap:8px}
+.analytics-modal-body{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.analytics-modal-close-text{display:none}
+.analytics-tab-short{display:none}
+@media(max-width:767px){
+ .analytics-modal-overlay{padding:0;align-items:stretch;height:100%;height:100dvh}
+ .analytics-modal-overlay .analytics-modal-panel{width:100%;max-width:100%;height:100%;max-height:100%;border-radius:0}
+ .analytics-modal-header{background:#fff;padding:8px 12px}
+ .analytics-modal-header h3{font-size:15px}
+ .analytics-modal-close{display:inline-flex;align-items:center;gap:3px;min-height:40px;padding:6px 8px;color:#126f68}
+ .analytics-modal-close-text{display:inline;font-size:12px}
+ .analytics-modal-body{padding:12px}
+ .analytics-tab-full{display:none}
+ .analytics-tab-short{display:inline}
+ [role="tablist"],.analytics-compact-tabs{display:flex;flex-wrap:nowrap;min-width:0;max-width:100%;width:100%;overflow-x:auto;overscroll-behavior-x:contain;gap:2px;padding:3px;scrollbar-width:none}
+ [role="tablist"]::-webkit-scrollbar,.analytics-compact-tabs::-webkit-scrollbar{display:none}
+ [role="tablist"]>button,.analytics-compact-tabs>button{flex:1 0 auto;white-space:nowrap;min-width:0;padding:7px 5px;font-size:12px;line-height:1.35;font-weight:550;min-height:32px;text-align:center}
+}
+@media(max-width:360px){[role="tablist"]>button,.analytics-compact-tabs>button{font-size:11px;padding:6px 3px}}
