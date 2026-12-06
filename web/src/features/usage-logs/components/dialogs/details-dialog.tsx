@@ -91,7 +91,11 @@ import {
   isPerCallBilling,
   isTimingLogType,
 } from '../../lib/utils'
-import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import {
+  USAGE_BILLING_PATH,
+  type LogOtherData,
+  type UsageLookupRecovery,
+} from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'
@@ -118,6 +122,56 @@ function timingTextColorClass(
 function formatRatio(ratio: number | undefined): string {
   if (ratio == null) return '-'
   return ratio.toFixed(4)
+}
+
+// Independently recovered evidence must never overwrite the displayed
+// settlement snapshot or invent zero counters for historical records.
+function UpstreamUsageRecovery(props: { recovery: UsageLookupRecovery }) {
+  const { t } = useTranslation()
+  const { recovery } = props
+  const { usage } = recovery
+  const rows = [
+    { label: t('Input Tokens'), value: usage?.prompt_tokens },
+    { label: t('Cache Read'), value: usage?.cache_read_tokens },
+    { label: t('Cache Creation'), value: usage?.cache_creation_tokens },
+    { label: t('Cache Creation (5m)'), value: usage?.cache_creation_tokens_5m },
+    { label: t('Cache Creation (1h)'), value: usage?.cache_creation_tokens_1h },
+    { label: t('Output Tokens'), value: usage?.completion_tokens },
+  ]
+  const checkedAt =
+    typeof recovery.checked_at === 'number' &&
+    Number.isFinite(recovery.checked_at) &&
+    recovery.checked_at > 0
+      ? new Date(recovery.checked_at * 1000)
+      : null
+
+  return (
+    <DetailSection label={t('Recovered Upstream Usage')}>
+      {typeof recovery.upstream_request_id === 'string' &&
+        recovery.upstream_request_id && (
+          <DetailRow
+            label={t('Upstream Request ID')}
+            value={recovery.upstream_request_id}
+            mono
+          />
+        )}
+      {checkedAt && Number.isFinite(checkedAt.getTime()) && (
+        <DetailRow label={t('Time')} value={checkedAt.toLocaleString()} />
+      )}
+      {rows.map(({ label, value }) => (
+        <DetailRow
+          key={label}
+          label={label}
+          value={
+            typeof value === 'number' && Number.isFinite(value) && value >= 0
+              ? value.toLocaleString()
+              : '—'
+          }
+          mono
+        />
+      ))}
+    </DetailSection>
+  )
 }
 
 function getUsageBillingPathLabel(
@@ -1451,6 +1505,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
               />
             )}
           </DetailSection>
+        )}
+
+        {/* Recovered evidence may arrive after the original settlement. */}
+        {props.isAdmin && adminInfo?.usage_lookup_recovery && (
+          <UpstreamUsageRecovery recovery={adminInfo.usage_lookup_recovery} />
         )}
 
         {/* Stream status details */}

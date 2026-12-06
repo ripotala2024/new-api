@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Recovered Upstream Usage": "上流から取得した使用量",
     "Estimated Token Billing": "推定トークン課金",
     "Estimated token billing enabled": "推定トークン課金を有効にしました",
     "Estimated token billing disabled": "推定トークン課金を無効にしました",

@@ -501,3 +501,51 @@ test.each(['missing schema', 'unsupported expression', 'unknown tier'])(
     )
   }
 )
+
+test.each([true, false])(
+  'recovered usage stays separate from settlement and admin-only (admin=%s)',
+  async (isAdmin) => {
+    const preview = renderPreview(
+      {
+        model_price: 0.25,
+        admin_info: {
+          usage_lookup_recovery: {
+            upstream_request_id: 'recovered-fixture-id',
+            checked_at: 1788840000,
+            usage: {
+              prompt_tokens: 137,
+              completion_tokens: 0,
+              cache_read_tokens: 47,
+              cache_creation_tokens: 0,
+              cache_creation_tokens_5m: 0,
+              // An older record has no 1h counter.
+            },
+          },
+        },
+      },
+      isAdmin
+    )
+    fireEvent.click(preview)
+    const dialog = within(await screen.findByRole('dialog'))
+    const label = dialog.queryByText('Recovered Upstream Usage')
+    if (!isAdmin) {
+      expect(label).toBeNull()
+      expect(dialog.queryByText('recovered-fixture-id')).toBeNull()
+      return
+    }
+    expect(label).toBeVisible()
+    const section = label?.parentElement
+    if (!section) throw new Error('Missing recovery section')
+    const evidence = within(section)
+    expect(evidence.getByText('recovered-fixture-id')).toBeVisible()
+    expect(evidence.getByText('137')).toBeVisible()
+    expect(evidence.getByText('47')).toBeVisible()
+    expect(evidence.getAllByText('0')).toHaveLength(3)
+    expect(evidence.getByText('—')).toBeVisible()
+    await act(() => {
+      i18n.addResourceBundle('zh', 'translation', zh.translation)
+      return i18n.changeLanguage('zh')
+    })
+    expect(dialog.getByText('上游回查用量')).toBeVisible()
+  }
+)

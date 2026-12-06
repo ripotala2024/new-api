@@ -139,11 +139,27 @@ export interface UsageBackfillInfo {
   usage_recovered_from_upstream?: boolean
 }
 
+// Later upstream lookup evidence, separate from the settlement snapshot.
+// Historical records may omit individual token fields.
+export interface UsageLookupRecovery {
+  upstream_request_id?: string
+  checked_at?: number
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    cache_read_tokens?: number
+    cache_creation_tokens?: number
+    cache_creation_tokens_5m?: number
+    cache_creation_tokens_1h?: number
+  }
+}
+
 export interface LogOtherData {
   client_info?: ClientInfoData
   admin_info?: {
     request_policy?: PolicyEvent[]
     usage_backfill?: UsageBackfillInfo
+    usage_lookup_recovery?: UsageLookupRecovery
     billing_settlement_status?: string
     is_multi_key?: boolean
     multi_key_index?: number
