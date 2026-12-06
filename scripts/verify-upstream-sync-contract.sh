@@ -38,7 +38,8 @@ warn() { skip=$((skip+1)); printf '  %sSKIP%s %s\n' "$ylw" "$rst" "$1"; }
 echo "== MUST-KEEP routes (Gin route registry) =="
 if ! command -v go >/dev/null 2>&1; then
   bad "Go is required for the route registration contract"
-elif go test -mod=readonly -count=1 ./router -run '^TestUpstreamPrivateRouteContract$'; then
+elif go test -mod=readonly -count=1 -v ./router -run '^TestUpstreamPrivateRouteContract$' | tee "$scratch/route-test.log" &&
+     grep -q '^--- PASS: TestUpstreamPrivateRouteContract ' "$scratch/route-test.log"; then
   ok "Gin route registration contract"
 else
   bad "Gin route registration contract failed"
