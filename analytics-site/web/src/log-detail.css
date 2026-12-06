@@ -127,3 +127,18 @@
  .log-detail .ld-section-meta{margin-left:0}
  .log-detail .ld-route-node{min-width:102px}
 }
+
+/* Short screens: keep every field and formula, reduce vertical whitespace. */
+@media(max-width:767px){
+ .log-detail .ld-intro{margin-bottom:12px}
+ .log-detail .ld-title-line h2{font-size:18px}
+ .log-detail .ld-billing-top{padding:12px;gap:8px}
+ .log-detail .ld-section{padding:13px 0}
+ .log-detail .ld-section-heading{margin-bottom:9px}
+ .log-detail .ld-definitions{row-gap:7px;grid-template-columns:minmax(72px,88px) minmax(0,1fr)}
+ .log-detail .ld-usage-metrics{gap:6px}
+ .log-detail .ld-usage-metrics strong{font-size:17px}
+ .log-detail .ld-usage-metrics>div:not(:first-child){padding-left:6px}
+ .log-detail .ld-formula{padding:8px 10px}
+ .log-detail .ld-diagnostics{padding:10px 0}
+}

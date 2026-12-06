@@ -31,7 +31,7 @@ export type MeInfo = {
 export const linkedViewPath = '/f/datasource/view'
 
 // 移动端底部入口优先取这几个高频页面（与迁移前外壳一致）。
-export const preferredMobileIds = ['analytics-overview', 'error-monitor', 'balance-monitor', 'probe-intelligence']
+export const preferredMobileIds = ['analytics-overview', 'error-monitor', 'balance-monitor', 'analytics-logs', 'probe-intelligence']
 
 // 旧入口仍保留路由和权限，便于历史链接与钉钉告警继续打开；顶层菜单统一收敛到
 // analytics/native 的新入口，数据源设置内部仍保留关联系统、运维系统、监控站点 tab。

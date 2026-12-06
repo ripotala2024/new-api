@@ -59,6 +59,13 @@ try{
  assert.ok(total('/traffic/trend')>trafficCalls)
  assert.equal(total('/queries'),queries,'traffic refresh must not submit a snapshot query')
  await page.setViewportSize({width:390,height:850})
+ for(const width of [320,390,430]){
+  await page.setViewportSize({width,height:850})
+  const tabs=page.getByRole('tablist',{name:'经营总览功能'})
+  const bounds=await tabs.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth,rows:new Set([...el.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top))).size,text:[...el.querySelectorAll('button .analytics-tab-short')].map(b=>b.textContent)}))
+  assert.equal(bounds.rows,1,JSON.stringify(bounds));assert.ok(bounds.scroll<=bounds.width+1,JSON.stringify(bounds));assert.deepEqual(bounds.text,['概况','调用趋势','质量性能','缓存'])
+ }
+ await page.setViewportSize({width:390,height:850})
  await page.getByRole('button',{name:'48小时',exact:true}).click()
  await page.waitForFunction(()=>{const el=document.querySelector('[data-testid="traffic-chart-scroll"]');return el&&el.clientWidth>0&&el.clientWidth<=390&&el.scrollWidth>el.clientWidth})
  assert.equal((await geometry()).height,wide.height)
@@ -68,8 +75,19 @@ try{
  assert.ok(await scroll.evaluate(el=>el.scrollLeft)>0)
  await tab('经营概况').click()
  await page.getByText('消耗金额（人民币）',{exact:true}).first().waitFor()
+ const cost=page.getByText('消耗金额（人民币）',{exact:true}).locator('..').locator('.num')
+ assert.match((await cost.innerText()).trim(),/^[¥￥][\d,]+\.\d{2}$/)
+ assert.ok(await cost.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
  assert.equal(await chart.isVisible(),false)
  assert.equal(total('/queries'),queries,'returning to a fresh historical result should not repeat a query')
+ await tab('质量与性能').click()
+ const histograms=page.locator('.analytics-histogram')
+ await histograms.first().waitFor()
+ for(const width of [320,390,430]){
+  await page.setViewportSize({width,height:640})
+  const geometry=await histograms.evaluateAll(nodes=>nodes.map(el=>{const r=el.getBoundingClientRect();return {width:r.width,height:r.height,inside:[...el.querySelectorAll('.analytics-histogram-bin>span')].every(s=>{const b=s.getBoundingClientRect();return b.top>=r.top-1&&b.bottom<=r.bottom+1&&b.left>=r.left-1&&b.right<=r.right+1})}}))
+  assert.ok(geometry.every(h=>h.height>=128&&h.width<=width&&h.inside),JSON.stringify(geometry))
+ }
  await tab('模型调用趋势').click()
  await chart.waitFor()
  assert.equal(await page.getByRole('button',{name:'48小时',exact:true}).getAttribute('aria-pressed'),'true','tab should preserve traffic range')

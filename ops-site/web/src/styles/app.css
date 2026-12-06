@@ -161,3 +161,61 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
 .ding-miniapp-analytics-body > iframe { position:absolute; top:0; left:0; width:100%; height:100%; min-height:0; border:0; }
 /* The frame owns vertical scrolling. Keep only the active cached frame visible;
    no resize/reflow should change its src or recreate its browsing context. */
+
+/* Preserve the desktop balance semantics in the DingTalk/WebView cards.
+   Use explicit scoped colors outside Tailwind layers, including WebKit's
+   text fill, rather than relying on inherited numeric text styling. */
+@media(max-width:767px){
+ [data-balance-tone="good"]{color:#059669;-webkit-text-fill-color:currentColor}
+ [data-balance-tone="bad"]{color:#e11d48;-webkit-text-fill-color:currentColor}
+}
+
+/* Shared ops overlays and cards must fit the actual WebView height. */
+.ops-viewport-modal,.ops-viewport-confirm{min-height:0;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:hidden}
+.ops-overlay-body{-webkit-overflow-scrolling:touch;min-width:0}
+@media(max-width:767px){
+ .ops-viewport-modal,.ops-viewport-confirm{max-width:100%}
+ .ops-viewport-modal>header,.ops-viewport-modal>footer{padding:8px 12px;gap:6px}
+ .ops-viewport-modal>header h3{font-size:15px}
+ .ops-overlay-body{padding:12px}
+}
+@media(max-height:420px){
+ .ding-miniapp-analytics-content:not([hidden]){gap:4px;padding:4px}
+ .ding-miniapp-analytics-toolbar{gap:3px}
+ .ops-viewport-confirm>footer{margin-top:5px;padding:6px 10px}
+}
+
+/* Ordinary mobile H5 uses the same definite frame geometry as DingTalk;
+   a desktop min-height must not exceed the actual remaining viewport. */
+@media(max-width:767px){
+ .ops-mobile-analytics{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+ .ops-mobile-analytics>main{position:fixed;inset:0 0 3.5rem;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-content:not([hidden]){display:flex;flex-direction:column;flex:1 1 0;min-height:0;gap:6px;padding:8px;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-content>*{margin-block:0}
+ .ops-mobile-analytics .ops-analytics-toolbar{flex:0 0 auto;gap:5px}
+ .ops-mobile-analytics .ops-analytics-toolbar button,.ops-mobile-analytics .ops-analytics-toolbar a{font-size:11px;padding:4px 7px}
+ .ops-mobile-analytics .ops-analytics-frame-pool:not([hidden]){position:relative;flex:1 1 0;min-height:0;min-width:0}
+ .ops-mobile-analytics .ops-analytics-frame-pool>section{position:absolute;inset:0;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-frame-pool>section>div{position:absolute;inset:0;height:auto;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-frame-pool iframe{height:100%;min-height:0;width:100%}
+ .ops-mobile-card-metrics{max-width:55%;min-width:0;flex-shrink:1}
+ .ops-mobile-card-metrics>div{min-width:0;overflow-wrap:anywhere}
+}
+@media(max-height:320px){
+ .ding-miniapp-analytics-content:not([hidden]),.ops-mobile-analytics .ops-analytics-content:not([hidden]){overflow-y:auto}
+ .ding-miniapp-frame-pool:not([hidden]),.ops-mobile-analytics .ops-analytics-frame-pool:not([hidden]){flex:1 0 180px;min-height:180px}
+}
+
+/* Monitoring settings: the summary must not be squeezed into a few characters
+   by the two action buttons, particularly in narrow embedded workspaces. */
+@media(max-width:767px){
+ .ops-monitor-settings{gap:6px 8px;padding:10px 12px;align-items:center}
+ .ops-monitor-settings-title{flex:0 0 100%}
+ .ops-monitor-settings-description{flex:0 0 100%;min-width:0;line-height:1.45;overflow-wrap:anywhere;font-size:12px}
+ .ops-monitor-settings button{flex:0 0 auto}
+ .ops-segmented{max-width:100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;gap:2px;scrollbar-width:none}
+ .ops-segmented>button{flex:1 0 auto;white-space:nowrap;font-size:12px;padding:7px 5px}
+ .ops-segmented::-webkit-scrollbar{display:none}
+ .kpi{min-width:0;padding:10px;min-height:0}
+ .kpi .num{font-size:clamp(15px,4.5vw,22px);line-height:1.35;overflow-wrap:anywhere}
+}

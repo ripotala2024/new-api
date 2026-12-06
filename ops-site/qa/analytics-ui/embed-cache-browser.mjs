@@ -148,6 +148,15 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.deepEqual(errors,[])
   await navigate('/analytics/embed?page=error-governance')
   await activeDocument()
+  // Regular H5 also has a viewport-sized iframe rather than desktop 600px minimum.
+  await page.setViewportSize({width:390,height:640})
+  await eventually(async()=>await page.evaluate(()=>{
+   const frame=document.querySelector('iframe[data-testid="analytics-cached-frame"][aria-hidden="false"]')
+   const bar=document.querySelector('nav[aria-label="常用入口"]')
+   if(!frame||!bar)return false
+   const f=frame.getBoundingClientRect(),b=bar.getBoundingClientRect()
+   return f.height>150&&f.bottom<=b.top+1&&f.bottom>=b.top-16&&f.width<=innerWidth
+  }))
   assert.equal(issued.at(-1).p,'error-governance')
   assert.ok(await page.getByTestId('analytics-cached-frame').count()<=4)
   await page.getByRole('navigation',{name:'常用入口'}).getByRole('button',{name:'错误监控',exact:true}).click()
@@ -211,6 +220,19 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await mobileOverview.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight))
   await mobileOverview.waitForFunction(()=>window.scrollY>0)
   for(const p of ['logs','rank','bills'])await openMobile(p)
+  await tabbar.getByRole('button',{name:'分析',exact:true}).click()
+  await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=logs'))
+  await checkLayout()
+  const analysisTabs=page.getByRole('tablist',{name:'移动端分析分类'})
+  assert.deepEqual(await analysisTabs.getByRole('tab').allTextContents(),['日志查询','分类排行'])
+  const logsDoc=await activeDocument(),logsBoot=await logsDoc.evaluate(()=>window.boot)
+  await analysisTabs.getByRole('tab',{name:'分类排行'}).click()
+  await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=rank'))
+  await checkLayout()
+  assert.equal(await tabbar.getByRole('button',{name:'分析',exact:true}).getAttribute('aria-current'),'page')
+  await analysisTabs.getByRole('tab',{name:'日志查询'}).click()
+  await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=logs'))
+  assert.equal(await (await activeDocument()).evaluate(()=>window.boot),logsBoot)
   mobileOverview=await openMobile('overview')
   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot,'layout changes must not reload cached iframe')
   const beforeResize=issued.length

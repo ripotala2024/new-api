@@ -220,6 +220,9 @@ await check('AC-10 390px：卡片列表、筛选折叠、无横向溢出', async
   const mobile = await openPage(viewports.mobile)
   const p = mobile.page
   assert.equal(await p.locator('main table').count(), 0, 'table should render as cards')
+  const balances=await p.locator('main [data-balance-tone]').evaluateAll(nodes=>nodes.map(el=>({tone:el.dataset.balanceTone,color:getComputedStyle(el).color,fill:getComputedStyle(el).webkitTextFillColor})))
+  assert.ok(balances.length>0,'mobile card balance colors missing')
+  for(const balance of balances){const expected=balance.tone==='bad'?'rgb(225, 29, 72)':'rgb(5, 150, 105)';assert.equal(balance.color,expected);assert.equal(balance.fill,expected)}
   assert.equal(await p.locator('label:has-text("类型") select').count(), 0, 'filters should start collapsed')
   await p.click('button:has-text("筛选条件")')
   await p.locator('label:has-text("类型") select').waitFor()
