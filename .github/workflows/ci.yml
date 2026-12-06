@@ -11,8 +11,8 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Checkout the event commit in both jobs. A PR merge ref can disappear while
-# queued runs start, and a base branch can advance after the merge event.
+# The catch-up PR validates its exact candidate. Other PRs validate the event
+# commit, including the committed merge for a closed-and-merged PR.
 jobs:
   backend:
     name: Backend vet, build, and test
@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: ${{ github.event.pull_request.base.repo.full_name }}
-          ref: ${{ github.sha }}
+          ref: ${{ github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.action != 'closed' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -94,7 +94,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: ${{ github.event.pull_request.base.repo.full_name }}
-          ref: ${{ github.sha }}
+          ref: ${{ github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.action != 'closed' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -140,7 +140,7 @@ jobs:
           repository: ${{ github.event.pull_request.base.repo.full_name }}
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Build image locally without publishing
+      - name: Build and verify the candidate image
         env:
           CANDIDATE: ${{ github.event.pull_request.head.sha }}
           COMPONENT: ${{ matrix.component }}
@@ -149,7 +149,40 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          args=(--label "org.opencontainers.image.revision=$CANDIDATE")
-          if [ "$COMPONENT" != new-api ]; then args+=(--build-arg "VERSION=$CANDIDATE"); fi
-          docker build "${args[@]}" --file "$DOCKERFILE" --tag "integration-$COMPONENT:$CANDIDATE" "$CONTEXT"
-          docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "integration-$COMPONENT:$CANDIDATE"
+          image="integration-$COMPONENT:$CANDIDATE"
+          artifact="integration-$COMPONENT-$CANDIDATE-linux-amd64"
+          output="$RUNNER_TEMP/$artifact"
+          mkdir -p "$output"
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=$CANDIDATE" \
+            --build-arg "VERSION=$CANDIDATE" \
+            --file "$DOCKERFILE" --tag "$image" "$CONTEXT"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$CANDIDATE"
+          if [ "$COMPONENT" = new-api ]; then
+            expected="$CANDIDATE"
+            docker run --rm --network none "$image" --version | tee "$output/version.txt"
+          else
+            expected="$COMPONENT $CANDIDATE"
+            docker run --rm --network none "$image" version | tee "$output/version.txt"
+          fi
+          grep -Fxq "$expected" "$output/version.txt"
+          docker image inspect --format '{"id":{{json .Id}},"tags":{{json .RepoTags}},"os":{{json .Os}},"architecture":{{json .Architecture}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}}}' "$image" | tee "$output/image.json"
+          cd "$output"
+          docker save "$image" | gzip -1 > "$artifact.tar.gz"
+          sha256sum "$artifact.tar.gz" > SHA256SUMS
+          {
+            echo "### $COMPONENT"
+            echo "- Candidate: \`$CANDIDATE\`"
+            echo "- Local image ID: \`$(docker image inspect --format '{{.Id}}' "$image")\`"
+            echo "- Archive: \`$artifact.tar.gz\`"
+            echo "- SHA-256: \`$(cut -d' ' -f1 SHA256SUMS)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the test image archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-${{ matrix.component }}-${{ github.event.pull_request.head.sha }}-linux-amd64
+          path: ${{ runner.temp }}/integration-${{ matrix.component }}-${{ github.event.pull_request.head.sha }}-linux-amd64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

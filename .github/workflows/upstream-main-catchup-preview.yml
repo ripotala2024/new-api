@@ -1,18 +1,19 @@
 name: Upstream main catch-up read-only preview
 on:
   pull_request:
-    branches: [sync/upstream-2026-11]
+    branches: [main, sync/upstream-2026-11]
     types: [opened, synchronize, reopened]
 permissions:
   contents: read
 jobs:
   preview:
-    if: github.head_ref == 'integration/upstream-2026-11-main-catchup'
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify pinned history and preview the actual candidate against current main
@@ -33,7 +34,7 @@ jobs:
           test "$(git diff --name-only "$OLD" "$EQUIV")" = .env.local
           export CANDIDATE="$(git rev-parse --verify "${PR_HEAD}^{commit}")"
           export CURRENT_MAIN="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
-          test "$CANDIDATE" = "$PR_HEAD"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
           git merge-base "$CANDIDATE" "$CURRENT_MAIN" >/dev/null
           echo "Complete history and content-equivalent baseline verified."
           python3 - <<'PY'
@@ -103,7 +104,7 @@ jobs:
           report = Path(os.environ["RUNNER_TEMP"]) / "upstream-catchup-merge-preview.json"
           report.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write("# Read-only merge preview (not resolved)\n\n")
+            summary.write("# Read-only merge preview\n\n")
               for name, report_data in results.items():
                   summary.write(f"## {name}\n\n")
                   summary.write(f"- Candidate/left: `{report_data['left_sha']}`\n- Target/right: `{report_data['right_sha']}`\n- Real merge-base: `{report_data['merge_base']}`\n- Target is ancestor: {report_data['right_is_ancestor']}\n")
@@ -117,3 +118,15 @@ jobs:
           name: upstream-main-catchup-merge-preview
           path: ${{ runner.temp }}/upstream-catchup-merge-preview.json
           retention-days: 7
+      - name: Require actual main ancestry and a clean preview
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "upstream-catchup-merge-preview.json"
+          result = json.loads(report.read_text(encoding="utf-8"))["candidate-current-main"]
+          if not result["right_is_ancestor"] or result["exit_code"] or result["unmerged_files"] or result["conflict_records"]:
+              raise SystemExit("Candidate does not contain the current main history with a clean merge preview")
+          PY

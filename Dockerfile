@@ -8,9 +8,11 @@ RUN echo '[install]' > bunfig.toml \
     && bun install --frozen-lockfile
 COPY ./web ./
 COPY ./VERSION /build/VERSION
+ARG VERSION
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    NODE_OPTIONS="--max-old-space-size=4096" \
-    DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
+    version="${VERSION:-$(cat /build/VERSION)}" \
+    && NODE_OPTIONS="--max-old-space-size=4096" \
+    DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="$version" bun run build
 
 FROM golang:1.26.10-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS builder2
 # GOPROXY 用国内镜像（CLAUDE.md 要求）；GOWORK=off 来自上游，防止宿主 go.work 干扰构建。
@@ -35,12 +37,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 COPY . .
 # 单前端：classic 已下线，只有 web/dist 一份产物。
 COPY --from=builder /build/web/dist ./web/dist
+ARG VERSION
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go mod download github.com/Calcium-Ion/moejs \
     && profile_dir="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)" \
     && test -n "$profile_dir" && test -f "$profile_dir/default.pgo" \
-    && go build -pgo="$profile_dir/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+    && version="${VERSION:-$(cat VERSION)}" \
+    && go build -pgo="$profile_dir/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$version'" -o new-api
 
 FROM library/debian:bookworm-slim
 
