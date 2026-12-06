@@ -47,7 +47,7 @@ jobs:
         run: docker build -t analytics-site:mirror-test analytics-site
       - name: Verify error cleanup against a separate disposable PostgreSQL database
         env:
-          ANALYTICS_TEST_ERROR_CLEANUP_DSN: postgres://fixture_admin:fixture-admin-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_error_cleanup_fixture?sslmode=disable
+          ANALYTICS_TEST_ERROR_CLEANUP_DSN: postgres://fixture_admin:fixture-admin-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/analytics_error_cleanup_fixture?sslmode=disable
           ANALYTICS_TEST_ERROR_CLEANUP_ACK: disposable-fixture
         run: |
           docker exec ${{ job.services.postgres.id }} createdb -U fixture_admin analytics_error_cleanup_fixture
@@ -57,8 +57,8 @@ jobs:
         run: docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture < analytics-site/qa/mirror-fixture.sql
       - name: Start only isolated mirror service under 1C1GiB
         env:
-          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
-          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
         run: |
           docker run -d --name analytics-mirror-ci --network host --cpus=1 --memory=1g \
@@ -72,8 +72,8 @@ jobs:
         run: python3 analytics-site/qa/mirror-e2e.py
       - name: Verify existing admin SK embedding against isolated PostgreSQL and Redis
         env:
-          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
-          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
         run: |
           trap 'docker rm -f -v analytics-embed-ci >/dev/null 2>&1 || true' EXIT
@@ -87,9 +87,9 @@ jobs:
           ANALYTICS_EMBED_E2E_BASE=http://127.0.0.1:3004 python3 analytics-site/qa/embed-e2e.py
       - name: Verify offline bootstrap, guarded rebind and online catch-up
         env:
-          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
-          ANALYTICS_TARGET_PG_DSN: postgres://analytics_reader:ci-reader-password-only@localhost:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
-          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_TARGET_PG_DSN: postgres://analytics_reader:ci-reader-password-only@localhost:${{ job.services.postgres.ports['5432'] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
           ANALYTICS_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
         run: bash analytics-site/qa/bootstrap-e2e.sh

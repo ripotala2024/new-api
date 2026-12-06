@@ -72,21 +72,21 @@ jobs:
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
       - name: Redis reservation, durability guard and fence regression
         env:
-          QUOTA_REDIS_FIXTURE_ADDR: 127.0.0.1:${{ job.services.redis.ports[6379] }}
+          QUOTA_REDIS_FIXTURE_ADDR: 127.0.0.1:${{ job.services.redis.ports['6379'] }}
           QUOTA_REDIS_FIXTURE_ACK: disposable-redis-fixture
         run: go test -count=1 -v ./model -run '^Test(RedisBatchReserveRejectsFencedOrUnavailableCache|RedisBatchReserveRealRedisFence|TokenCacheInitWithoutRedisClientReturnsError|RedisBatchReserveNeverFallsBackToStaleDatabaseBalance|TokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot|SynchronousReserveRejectsStaleHighCache|SynchronousReserveCompensatesCacheWhenPersistenceFails|SynchronousQuotaWriteFailureDoesNotChangeCache|ReserveFallsBackToDatabaseWhenRedisIsUnavailable|TryReserveQuotaWithoutRedis)$'
       - name: PostgreSQL 16 receipt and upgrade fixtures
         env:
-          USAGE_RECOVERY_PG_TEST_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/fixture?sslmode=disable
+          USAGE_RECOVERY_PG_TEST_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fixture?sslmode=disable
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
       - name: MySQL 8.4 receipt and upgrade fixtures
         env:
-          USAGE_RECOVERY_MYSQL_TEST_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/fixture?parseTime=true&clientFoundRows=true
+          USAGE_RECOVERY_MYSQL_TEST_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/fixture?parseTime=true&clientFoundRows=true
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
       - name: Upstream schema stability and private PostgreSQL log upgrade
         env:
-          TEST_POSTGRES_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/fixture?sslmode=disable
-          TEST_MYSQL_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/fixture?parseTime=true&clientFoundRows=true
+          TEST_POSTGRES_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fixture?sslmode=disable
+          TEST_MYSQL_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/fixture?parseTime=true&clientFoundRows=true
         run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability)'
       - name: PostgreSQL migration mock regression
         run: go test -count=1 -v ./model -run '^TestPostgresDialector_'
