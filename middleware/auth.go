@@ -74,6 +74,17 @@ func authHelper(c *gin.Context, minRole int) {
 	var lookup *accessTokenLookup
 	if useAccessToken {
 		lookup = requestAccessTokenLookup(c)
+		// Legacy service clients (Ops Site, Analytics) supply New-Api-User as
+		// an account binding. Keep this check when provided, without requiring
+		// the header from the upstream dashboard or modern PAT clients.
+		if supplied := strings.TrimSpace(c.GetHeader("New-Api-User")); supplied != "" {
+			uid, parseErr := strconv.Atoi(supplied)
+			if parseErr != nil || uid != user.Id {
+				setAccessTokenAuditParam(c, "failure_reason", "user_id_mismatch")
+				abortWithWebMessage(c, http.StatusForbidden, "ACCESS_TOKEN_USER_MISMATCH", common.NewMessage("The access token does not belong to the configured user."))
+				return
+			}
+		}
 		if !enforceAccessTokenRoute(c, lookup, true) {
 			return
 		}

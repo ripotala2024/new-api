@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -533,4 +534,54 @@ func TestApplyWebSocketSubprotocolAuthorizationReadsRepeatedHeaders(t *testing.T
 
 	assert.True(t, applyWebSocketSubprotocolAuthorization(header))
 	assert.Equal(t, "Bearer sk-later-field", header.Get("Authorization"))
+}
+
+// Exercise the private route grants under the upstream scoped PAT middleware,
+// without executing a real financial operation or deleting logs.
+func TestPrivateServiceAccessTokenContract(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	root := createMiddlewarePATUser(t, "private-root", "legacy-root-fixture")
+	require.NoError(t, model.DB.Model(root).Update("role", common.RoleRootUser).Error)
+	reader, _ := createMiddlewareScopedToken(t, root.Id, 0, "log:read")
+	operator, _ := createMiddlewareScopedToken(t, root.Id, 0, "ops:write")
+	billing, _ := createMiddlewareScopedToken(t, root.Id, 0, "billing:write")
+	ordinary := createMiddlewarePATUser(t, "private-user", "legacy-user-fixture")
+	ordinaryToken, _ := createMiddlewareScopedToken(t, ordinary.Id, 0, "log:read")
+
+	router := gin.New()
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	router.GET("/api/log/", AdminAuth(), ok)
+	router.POST("/api/log/batch", RootAuth(), ok)
+	router.DELETE("/api/log/", RootAuth(), ok)
+	router.POST("/api/log/usage_adjustment", AdminAuth(), ok)
+	router.POST("/api/log/usage_backfill/reconcile", AdminAuth(), ok)
+
+	for _, tc := range []struct {
+		name, method, path, credential, uid, code string
+		status int
+	}{
+		{"read", "GET", "/api/log/", reader, "", "", 204},
+		{"bound read", "GET", "/api/log/", reader, strconv.Itoa(root.Id), "", 204},
+		{"wrong station uid", "GET", "/api/log/", reader, strconv.Itoa(ordinary.Id), "ACCESS_TOKEN_USER_MISMATCH", 403},
+		{"invalid station uid", "GET", "/api/log/", reader, "bad", "ACCESS_TOKEN_USER_MISMATCH", 403},
+		{"read cannot archive", "POST", "/api/log/batch", reader, "", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"read cannot delete", "DELETE", "/api/log/", reader, "", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"operator archive", "POST", "/api/log/batch", operator, "", "", 204},
+		{"operator delete", "DELETE", "/api/log/", operator, "", "", 204},
+		{"read cannot adjust", "POST", "/api/log/usage_adjustment", reader, "", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"billing adjust", "POST", "/api/log/usage_adjustment", billing, "", "", 204},
+		{"billing reconcile", "POST", "/api/log/usage_backfill/reconcile", billing, "", "", 204},
+		{"ordinary cannot read all logs", "GET", "/api/log/", ordinaryToken, "", "AUTH_INSUFFICIENT_PRIVILEGE", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+tc.credential)
+			if tc.uid != "" { req.Header.Set("New-Api-User", tc.uid) }
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.code != "" { assert.Contains(t, w.Body.String(), tc.code) }
+		})
+	}
 }

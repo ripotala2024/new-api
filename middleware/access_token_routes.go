@@ -347,9 +347,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/ranking/export":              accessTokenScopeRule("log:read"),
 	"GET /api/log/self/ranking":                accessTokenScopeRule("usage:read"),
 	"GET /api/log/export/csv":                  accessTokenScopeRule("log:read"),
-	"GET /api/log/usage_by_request_id":         accessTokenScopeRule("usage:read"),
-	"POST /api/log/batch":                      accessTokenScopeRule("log:read"),
-	"DELETE /api/log/":                         accessTokenScopeRule("log:read"),
+	// Archive insertion and history deletion are root-level mutations, not reads.
+	"POST /api/log/batch":                      accessTokenScopeRule("ops:write"),
+	"DELETE /api/log/":                         accessTokenScopeRule("ops:write"),
 
 	// 令牌用量统计
 	"GET /api/data/token-stats":      accessTokenScopeRule("log:read"),

@@ -70,6 +70,7 @@ var accessTokenExemptRoutes = []string{
 	// API key authentication (TokenAuthReadOnly).
 	"GET /api/usage/token/",
 	"GET /api/log/token",
+	"GET /api/log/usage_by_request_id",
 }
 
 // accessTokenHelperRoutes are declared through handlePermissionRoute outside
