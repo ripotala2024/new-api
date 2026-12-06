@@ -1,0 +1,571 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "1"
+    },
+    "status": {
+      "enum": [
+        "success",
+        "candidate",
+        "human_required",
+        "failed"
+      ]
+    },
+    "target_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "account_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "site_type": {
+      "enum": [
+        "new-api",
+        "sub2api",
+        "kimi",
+        "teamo",
+        "kiro",
+        "tinsura",
+        "rpa",
+        "unknown"
+      ]
+    },
+    "account_verified": {
+      "type": "boolean"
+    },
+    "source": {
+      "enum": [
+        "legacy_protocol",
+        "legacy_rpa",
+        "browser_dom",
+        "browser_api",
+        "approved_protocol",
+        "none"
+      ]
+    },
+    "balance": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "currency": {
+      "enum": [
+        "USD",
+        "CNY",
+        "CREDIT",
+        null
+      ]
+    },
+    "balance_kind": {
+      "enum": [
+        "available",
+        "subscription_remaining",
+        "credits",
+        "unknown"
+      ]
+    },
+    "today": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "week": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "month": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "total": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "windows": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "today": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "calendar_day",
+                "rolling_7_days",
+                "calendar_month",
+                "lifetime",
+                "unknown"
+              ]
+            },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "timezone",
+            "start",
+            "end"
+          ]
+        },
+        "week": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "calendar_day",
+                "rolling_7_days",
+                "calendar_month",
+                "lifetime",
+                "unknown"
+              ]
+            },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "timezone",
+            "start",
+            "end"
+          ]
+        },
+        "month": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "calendar_day",
+                "rolling_7_days",
+                "calendar_month",
+                "lifetime",
+                "unknown"
+              ]
+            },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "timezone",
+            "start",
+            "end"
+          ]
+        },
+        "total": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "calendar_day",
+                "rolling_7_days",
+                "calendar_month",
+                "lifetime",
+                "unknown"
+              ]
+            },
+            "timezone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "start": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "timezone",
+            "start",
+            "end"
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "receipt",
+              "dom",
+              "api"
+            ]
+          },
+          "artifact_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "field": {
+            "enum": [
+              "balance",
+              "today",
+              "week",
+              "month",
+              "total"
+            ]
+          },
+          "amount": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -1000000000,
+            "maximum": 1000000000
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "CNY",
+              "CREDIT",
+              null
+            ]
+          },
+          "raw_excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 240
+          },
+          "account_verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "artifact_ref",
+          "field",
+          "amount",
+          "currency",
+          "raw_excerpt",
+          "account_verified"
+        ]
+      }
+    },
+    "collected_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "error_code": {
+      "enum": [
+        "auth_expired",
+        "captcha",
+        "mfa",
+        "account_mismatch",
+        "network",
+        "rate_limited",
+        "timeout",
+        "adapter_failed",
+        "data_missing",
+        "currency_mismatch",
+        "window_mismatch",
+        "unverified",
+        "tool_unavailable",
+        "forbidden",
+        "internal",
+        null
+      ]
+    },
+    "human_action_required": {
+      "type": "boolean"
+    },
+    "recipe_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "recipe": {
+      "$ref": "recipe.schema.json"
+    }
+  },
+  "required": [
+    "version",
+    "status",
+    "target_id",
+    "account_ref",
+    "site_type",
+    "account_verified",
+    "source",
+    "balance",
+    "currency",
+    "balance_kind",
+    "today",
+    "week",
+    "month",
+    "total",
+    "windows",
+    "evidence",
+    "collected_at",
+    "error_code",
+    "human_action_required",
+    "recipe_ref"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Balance collection result",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "success"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "balance": {
+            "type": "number"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "CNY",
+              "CREDIT"
+            ]
+          },
+          "balance_kind": {
+            "enum": [
+              "available",
+              "subscription_remaining",
+              "credits"
+            ]
+          },
+          "account_verified": {
+            "const": true
+          },
+          "source": {
+            "enum": [
+              "browser_dom",
+              "browser_api",
+              "approved_protocol"
+            ]
+          },
+          "error_code": {
+            "type": "null"
+          },
+          "human_action_required": {
+            "const": false
+          },
+          "evidence": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "kind",
+                "field",
+                "artifact_ref",
+                "amount",
+                "raw_excerpt",
+                "account_verified"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "dom",
+                    "api"
+                  ]
+                },
+                "field": {
+                  "const": "balance"
+                },
+                "artifact_ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "raw_excerpt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "account_verified": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "failed",
+              "human_required"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "balance": {
+            "type": "null"
+          },
+          "today": {
+            "type": "null"
+          },
+          "week": {
+            "type": "null"
+          },
+          "month": {
+            "type": "null"
+          },
+          "total": {
+            "type": "null"
+          },
+          "error_code": {
+            "enum": [
+              "auth_expired",
+              "captcha",
+              "mfa",
+              "account_mismatch",
+              "network",
+              "rate_limited",
+              "timeout",
+              "adapter_failed",
+              "data_missing",
+              "currency_mismatch",
+              "window_mismatch",
+              "unverified",
+              "tool_unavailable",
+              "forbidden",
+              "internal"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "human_required"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "human_action_required": {
+            "const": true
+          },
+          "error_code": {
+            "enum": [
+              "auth_expired",
+              "captcha",
+              "mfa",
+              "account_mismatch"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "candidate",
+              "failed",
+              "success"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "human_action_required": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}

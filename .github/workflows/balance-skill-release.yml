@@ -1,0 +1,34 @@
+name: Upstream balance collector skill release check
+on:
+  push:
+    branches: [feat/upstream-balance-collector-skill]
+    paths:
+      - 'ops-site/skills/upstream-balance-collector/**'
+      - 'ops-site/internal/feature/datasource/rpa_adapter.go'
+      - 'ops-site/internal/feature/datasource/skill_query.go'
+      - 'ops-site/internal/shell/datasourcestore/upstream_store.go'
+      - '.github/workflows/balance-skill-release.yml'
+permissions:
+  contents: read
+jobs:
+  offline-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Run offline release gate
+        run: |
+          python3 --version
+          mkdir -p "$RUNNER_TEMP/balance-skill"
+          python3 -B ops-site/skills/upstream-balance-collector/scripts/release.py --output "$RUNNER_TEMP/balance-skill/upstream-balance-collector.zip"
+          cd "$RUNNER_TEMP/balance-skill"
+          sha256sum upstream-balance-collector.zip > SHA256SUMS
+      - name: Retain verified skill package
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-balance-collector-skill
+          path: ${{ runner.temp }}/balance-skill/
+          if-no-files-found: error
+          retention-days: 14
