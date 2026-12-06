@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
 import { useAnalyticsFrames, type FramePage } from './useAnalyticsFrames'
 import { useApp } from '../../app/context'
+import { useNarrow } from '../../lib/useMediaQuery'
 import type { Route } from '../../app/route'
 import { Icon } from '../../components/Icon'
 import { Badge, Btn, ErrorBanner, Panel, Skeleton } from '../../components/ui'
@@ -58,6 +59,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
   const { navigate, levelOf, refreshToken, miniapp, me } = useApp()
   const canConfigOperate = Boolean(levelOf('datasource-operate'))
   const page = parsePageKey(route.query.get('page'))
+  const compactOverview = useNarrow() && page === 'error-overview'
   const title = pageTitles[page]
   const stationsState = useRemote('analytics-stations', (signal) => getJSON<StationsResponse>('/api/stations', { signal }), { enabled: active })
   const stations = stationsState.data?.stations ?? []
@@ -168,7 +170,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
       {/* Keep the container and each keyed iframe mounted across navigation.
           Inactive entries are invisible and get an explicit sleep message. */}
       <div hidden={!canEmbed || !active} data-testid="analytics-frame-pool" className={miniapp ? 'ding-miniapp-frame-pool' : undefined}>
-        <Panel className={miniapp ? 'ding-miniapp-analytics-panel relative overflow-hidden' : 'relative min-h-[calc(100vh-9rem)] overflow-hidden'} bodyClassName={miniapp ? 'ding-miniapp-analytics-body' : 'h-[calc(100vh-9rem)] min-h-[600px]'}>
+        <Panel className={miniapp ? 'ding-miniapp-analytics-panel relative overflow-hidden' : compactOverview ? 'relative overflow-hidden' : 'relative min-h-[calc(100vh-9rem)] overflow-hidden'} bodyClassName={miniapp ? 'ding-miniapp-analytics-body' : compactOverview ? 'h-[calc(100dvh-14rem)] min-h-[280px]' : 'h-[calc(100vh-9rem)] min-h-[600px]'}>
           {frameLoading && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/85 text-sm text-muted">
               <span className="mr-2 size-4 animate-spin rounded-full border-2 border-slate-300 border-t-accent" />
@@ -189,7 +191,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
               aria-hidden={current?.id !== frame.id}
               tabIndex={current?.id === frame.id ? 0 : -1}
               style={{ display: current?.id === frame.id ? 'block' : 'none' }}
-              className={miniapp ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : 'h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]'}
+              className={miniapp ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : compactOverview ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : 'h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]'}
               referrerPolicy="no-referrer"
             />
           ))}

@@ -13,9 +13,9 @@ import {test} from 'node:test'
 const require=createRequire(path.join(process.env.OPS_BROWSER_MODULE_DIR,'package.json'))
 const {chromium}=require('playwright-core')
 const dist=path.resolve('ops-site/web/dist')
-const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心','error-governance':'错误归因'}
+const titles={overview:'经营总览',rank:'分类排行',logs:'日志查询',bills:'账单中心','error-governance':'错误归因','error-overview':'错误概览'}
 const stations=[{id:'a',name:'站点 A',is_default:true,analytics_configured:true},{id:'b',name:'站点 B',analytics_configured:true}]
-const nav=[{group:'运营',order:1,items:Object.entries(titles).map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:page==='error-governance'?'write':'read'})).concat([{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
+const nav=[{group:'运营',order:1,items:Object.entries(titles).filter(([page])=>page!=='error-overview').map(([page,title])=>({id:'analytics-'+page,title,path:'/analytics/embed?page='+page,level:page==='error-governance'?'write':'read'})).concat([{id:'error-monitor',title:'错误监控',path:'/f/errmon/',level:'write'},{id:'fixture-legacy',title:'其他页面',path:'/f/fixture/',level:'read'}])}]
 const origins={}
 const originFor=id=>origins[id]
 const listen=server=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>resolve(server.address().port))})
@@ -52,7 +52,7 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
    const url=new URL(req.url,parentOrigin||'http://localhost')
    function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
    if(url.pathname==='/api/nav')return json(nav)
-   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:Object.fromEntries(nav[0].items.map(x=>[x.id,x.level])),has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
+   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:{...Object.fromEntries(nav[0].items.map(x=>[x.id,x.level])),errmon:'write',latmon:'write',billingalert:'write'},has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
    if(url.pathname==='/api/stations')return json({stations})
    if(url.pathname==='/api/session/keepalive')return json({ok:true})
    if(url.pathname==='/analytics/embed'){
@@ -150,6 +150,9 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await activeDocument()
   assert.equal(issued.at(-1).p,'error-governance')
   assert.ok(await page.getByTestId('analytics-cached-frame').count()<=4)
+  await page.getByRole('navigation',{name:'常用入口'}).getByRole('button',{name:'错误监控',exact:true}).click()
+  await eventually(async()=>await visible.count()===1&&(await visible.getAttribute('src'))?.includes('page=error-overview'))
+  assert.equal(await page.getByRole('tab',{name:'错误概览',exact:true}).getAttribute('aria-selected'),'true')
   await context.close()
 
   // Actual built DingTalk shell: all four embedded pages must fill the area
@@ -228,6 +231,20 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await page.getByTestId('ding-miniapp-more').getByRole('button',{name:/错误归因/}).click()
   await openMobile('error-governance')
   assert.equal(issued.at(-1).p,'error-governance')
+  await tabbar.getByRole('button',{name:'错误监控',exact:true}).click()
+  await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=error-overview'))
+  await checkLayout()
+  assert.equal(await tabbar.getByRole('button',{name:'错误监控',exact:true}).getAttribute('aria-current'),'page')
+  const monitoringTabs=page.getByRole('tablist',{name:'错误监控分类'})
+  assert.deepEqual(await monitoringTabs.getByRole('tab').allTextContents(),['错误概览','报错监控','延迟预警','扣费异常'])
+  assert.equal(await monitoringTabs.getByRole('tab',{name:'错误概览',exact:true}).getAttribute('aria-selected'),'true')
+  const errorDoc=await activeDocument()
+  const errorBoot=await errorDoc.evaluate(()=>window.boot)
+  await tabbar.getByRole('button',{name:'经营总览',exact:true}).click()
+  await errorDoc.waitForFunction(()=>window.active===false)
+  await tabbar.getByRole('button',{name:'错误监控',exact:true}).click()
+  await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=error-overview'))
+  assert.equal(await (await activeDocument()).evaluate(()=>window.boot),errorBoot,'monitoring overview must reuse its own scoped frame')
   assert.deepEqual(mobileErrors,[])
   await mobile.close()
  }catch(error){
