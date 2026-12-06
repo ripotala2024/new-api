@@ -153,6 +153,21 @@ jobs:
           artifact="integration-$COMPONENT-$CANDIDATE-linux-amd64"
           output="$RUNNER_TEMP/$artifact"
           mkdir -p "$output"
+          if [ "$COMPONENT" = new-api ]; then
+            fixture=$(mktemp -d "$RUNNER_TEMP/new-api-build-context.XXXXXX")
+            mkdir -p "$fixture/input/web"
+            cp .dockerignore "$fixture/input/"
+            touch "$fixture/input/.env" "$fixture/input/.env.local" \
+              "$fixture/input/web/.env" "$fixture/input/web/.env.production.local" \
+              "$fixture/input/.env.example" "$fixture/input/web/.env.example"
+            printf 'FROM scratch\nCOPY . /\n' | docker buildx build \
+              --output "type=local,dest=$fixture/output" --file - "$fixture/input"
+            test -f "$fixture/output/.env.example"
+            test -f "$fixture/output/web/.env.example"
+            for path in .env .env.local web/.env web/.env.production.local; do
+              test ! -e "$fixture/output/$path"
+            done
+          fi
           docker build --platform linux/amd64 \
             --label "org.opencontainers.image.revision=$CANDIDATE" \
             --build-arg "VERSION=$CANDIDATE" \
