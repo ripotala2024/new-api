@@ -310,3 +310,112 @@ func TestLogListEscapesSpecialChars(t *testing.T) {
 		t.Errorf("pagination p=%s page_size=%s", parsed.Get("p"), parsed.Get("page_size"))
 	}
 }
+
+
+func TestClient_TokenGetByIDUsesNormalizedPageSize(t *testing.T) {
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/token/all/search" || r.URL.Query().Get("page_size") != "100" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		page := r.URL.Query().Get("p")
+		pages = append(pages, page)
+		items := make([]map[string]any, 0, 100)
+		if page == "1" {
+			for id := 1; id <= 100; id++ {
+				items = append(items, map[string]any{"id": id})
+			}
+		} else {
+			items = append(items, map[string]any{"id": 101, "remain_quota": 80})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"items": items, "total": 101}})
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "fixture", 1, srv.Client())
+	row, err := c.TokenGetByID(context.Background(), 101)
+	if err != nil || row.ID != 101 || row.RemainQuota != 80 {
+		t.Fatalf("row=%+v err=%v", row, err)
+	}
+	if strings.Join(pages, ",") != "1,2" {
+		t.Fatalf("pages=%v", pages)
+	}
+}
+
+func TestClient_AdjustTokenQuotaUsesDeltaAndSourceReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		delta int64
+		mode  string
+	}{
+		{40, "add"},
+		{-40, "subtract"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodPost || r.URL.Path != "/api/token/all/101/quota" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "Bearer nap_fixture" || r.Header.Get("New-Api-User") != "7" {
+					t.Error("missing station credentials")
+				}
+				var body struct {
+					Mode string `json:"mode"`
+					Value int64 `json:"value"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Mode != tc.mode || body.Value != 40 {
+					t.Errorf("body=%+v err=%v", body, err)
+				}
+				// Simulate unrelated usage between source balance observations.
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
+					"before": 100, "remain_quota": 95 + tc.delta, "delta": tc.delta,
+				}})
+			}))
+			defer srv.Close()
+			c := NewClient("cn", srv.URL, "nap_fixture", 7, srv.Client())
+			got, err := c.AdjustTokenQuota(context.Background(), 101, tc.delta)
+			if err != nil || got != (TokenQuotaResult{Before: 100, After: 95 + tc.delta, Delta: tc.delta}) || calls != 1 {
+				t.Fatalf("result=%+v err=%v calls=%d", got, err, calls)
+			}
+		})
+	}
+}
+
+func TestClient_AdjustTokenQuotaNeverFallsBackOrRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		status int
+		body string
+		code string
+	}{
+		{"missing route", 404, "not found", "quota_api_unavailable"},
+		{"scope denial", 403, `{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED"}`, "access_token_scope_denied"},
+		{"server error", 500, "failed", "quota_outcome_unconfirmed"},
+		{"business failure", 200, `{"success":false,"message":"not confirmed"}`, "quota_outcome_unconfirmed"},
+		{"missing receipt", 200, `{"success":true}`, "quota_outcome_unconfirmed"},
+		{"wrong delta", 200, `{"success":true,"data":{"before":100,"remain_quota":90,"delta":-10}}`, "quota_outcome_unconfirmed"},
+		{"redirect", 307, "", "quota_outcome_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodPost || r.URL.Path != "/api/token/all/101/quota" {
+					t.Errorf("unexpected retry/fallback: %s %s", r.Method, r.URL.Path)
+				}
+				if tc.status == 307 {
+					w.Header().Set("Location", "/wrong")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			c := NewClient("cn", srv.URL, "fixture", 7, srv.Client())
+			_, err := c.AdjustTokenQuota(context.Background(), 101, 40)
+			ue, ok := err.(*UpstreamError)
+			if !ok || ue.Code != tc.code || calls != 1 {
+				t.Fatalf("err=%v calls=%d", err, calls)
+			}
+		})
+	}
+}

@@ -36,6 +36,11 @@ type fakeUp struct {
 	err          error
 	currency     upstream.CurrencyConfig
 	currencyErr  error
+	quotaResult  upstream.TokenQuotaResult
+	quotaErr     error
+	quotaCalls   int
+	quotaID      int64
+	quotaDelta   int64
 }
 
 func (f *fakeUp) TokenList(_ context.Context, page, pageSize int) ([]upstream.TokenRow, int64, error) {
@@ -62,8 +67,10 @@ func (f *fakeUp) TokenGetByID(_ context.Context, id int64) (upstream.TokenRow, e
 	}
 	return upstream.TokenRow{}, &upstream.UpstreamError{Code: "not_found", Msg: "token not found"}
 }
-func (f *fakeUp) TokenUpdateQuota(_ context.Context, row upstream.TokenRow, newQuota int64) error {
-	return f.err
+func (f *fakeUp) AdjustTokenQuota(_ context.Context, tokenID, delta int64) (upstream.TokenQuotaResult, error) {
+	f.quotaCalls++
+	f.quotaID, f.quotaDelta = tokenID, delta
+	return f.quotaResult, f.quotaErr
 }
 
 // UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
@@ -316,4 +323,71 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+
+func TestQuotaDeltaUsesSourceReceiptForResponseAndAudit(t *testing.T) {
+	fu := &fakeUp{
+		rows: []upstream.TokenRow{{ID: 101, Name: "test-token", Username: "test-user", RemainQuota: 500000}},
+		currency: upstream.CurrencyConfig{QuotaPerUnit: 500000},
+		quotaResult: upstream.TokenQuotaResult{Before: 490000, After: 740000, Delta: 250000},
+	}
+	var audit map[string]any
+	h := New(func(string) upstream.Upstream { return fu }, func(feature, detail string, _ *http.Request) {
+		require.Equal(t, "tokenaggr", feature)
+		require.NoError(t, json.Unmarshal([]byte(detail), &audit))
+	})
+	req := httptest.NewRequest(http.MethodPost, "/f/tokenaggr/api/quota-delta?station=cn",
+		strings.NewReader(`{"token_id":101,"delta_amount":0.5,"direction":"increase"}`))
+	rec := httptest.NewRecorder()
+	h.QuotaDelta(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var result QuotaDeltaResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	assert.Equal(t, int64(101), fu.quotaID)
+	assert.Equal(t, int64(250000), fu.quotaDelta)
+	assert.Equal(t, 1, fu.quotaCalls)
+	assert.Equal(t, int64(490000), result.BeforeQuota)
+	assert.Equal(t, int64(740000), result.AfterQuota)
+	assert.Equal(t, float64(490000), audit["before_quota"])
+	assert.Equal(t, float64(740000), audit["after_quota"])
+	assert.Equal(t, float64(250000), audit["delta_quota"])
+}
+
+func TestQuotaDeltaUnconfirmedDoesNotAuditSuccessOrRetry(t *testing.T) {
+	fu := &fakeUp{
+		rows: []upstream.TokenRow{{ID: 101, RemainQuota: 500000}},
+		currency: upstream.CurrencyConfig{QuotaPerUnit: 500000},
+		quotaErr: &upstream.UpstreamError{Station: "cn", Code: "quota_outcome_unconfirmed", Msg: "verify before retry"},
+	}
+	audits := 0
+	h := New(func(string) upstream.Upstream { return fu }, func(string, string, *http.Request) { audits++ })
+	req := httptest.NewRequest(http.MethodPost, "/f/tokenaggr/api/quota-delta?station=cn",
+		strings.NewReader(`{"token_id":101,"delta_amount":0.5,"direction":"decrease"}`))
+	rec := httptest.NewRecorder()
+	h.QuotaDelta(rec, req)
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "quota_outcome_unconfirmed")
+	assert.Equal(t, int64(-250000), fu.quotaDelta)
+	assert.Equal(t, 1, fu.quotaCalls)
+	assert.Zero(t, audits)
+}
+
+func TestQuotaDeltaRejectsZeroRoundedAndOversizedAmounts(t *testing.T) {
+	for _, body := range []string{
+		`{"token_id":101,"delta_amount":0.0000001,"direction":"increase"}`,
+		`{"token_id":101,"delta_amount":1e30,"direction":"increase"}`,
+		`{"token_id":101,"delta_amount":2,"direction":"decrease"}`,
+		`{"token_id":0,"delta_amount":1,"direction":"increase"}`,
+	} {
+		fu := &fakeUp{
+			rows: []upstream.TokenRow{{ID: 101, RemainQuota: 500000}},
+			currency: upstream.CurrencyConfig{QuotaPerUnit: 500000},
+		}
+		h := New(func(string) upstream.Upstream { return fu }, nil)
+		rec := httptest.NewRecorder()
+		h.QuotaDelta(rec, httptest.NewRequest(http.MethodPost, "/f/tokenaggr/api/quota-delta?station=cn", strings.NewReader(body)))
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, fu.quotaCalls)
+	}
 }

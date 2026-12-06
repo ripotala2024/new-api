@@ -53,10 +53,6 @@ type Upstream interface {
 	// TokenGetByID 按 ID 精确读取单个令牌（管理员全站视图，key 已脱敏）。
 	// 内部走 TokenSearch 翻页定位并精确匹配 ID；未命中返回 UpstreamError{Code:"not_found"}。
 	TokenGetByID(ctx context.Context, id int64) (TokenRow, error)
-	// TokenUpdateQuota 更新令牌额度（管理员操作，走 PUT /api/token/all 覆写）。
-	// 按 row 完整字段构造 PUT body，仅 remain_quota 换成 newQuota。
-	// 注意：这是 read-modify-write 路径，调整期间令牌若有消费会被覆写抹掉（已知残余风险）。
-	TokenUpdateQuota(ctx context.Context, row TokenRow, newQuota int64) error
 	// UserList 走 GET /api/user/ 拉分页用户（管理员全站视图，password/access_token 主站已 Omit）。
 	// page 从 1 起。返回该页行 + total 总数。全程官方 REST。
 	UserList(ctx context.Context, page, pageSize int) ([]UserRow, int64, error)
@@ -337,4 +333,20 @@ type UserFilter struct {
 	Group   string
 	Role    int // 0 不过滤；1普通 10管理员 100超管
 	Status  int // 0 不过滤；1启用 2禁用
+}
+
+
+// TokenQuotaAPI is the optional station capability for atomic token balance
+// adjustments. Both the private main and the synchronized upstream expose
+// POST /api/token/all/:id/quota. Never fall back to the token editing API.
+type TokenQuotaAPI interface {
+	AdjustTokenQuota(ctx context.Context, tokenID, delta int64) (TokenQuotaResult, error)
+}
+
+// TokenQuotaResult contains the source's confirmed adjustment and observed
+// before/after balances. Concurrent consumption can change the snapshots.
+type TokenQuotaResult struct {
+	Before int64
+	After  int64
+	Delta  int64
 }
