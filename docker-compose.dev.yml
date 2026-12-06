@@ -1,18 +1,16 @@
 # Frontend Development - Backend built from local source
 #
 # Usage:
-#   1. docker compose -f docker-compose.dev.yml up -d
-#   2. cd web && bun install && bun run dev
-#   3. Open http://localhost:3001 (Rsbuild dev server, API auto-proxied to :3000)
+#   1. ./dev.sh init-env
+#   2. docker compose --env-file .env.local -f docker-compose.dev.yml up -d
+#   3. cd web && bun install && bun run dev
+#   4. Open http://localhost:3001 (Rsbuild dev server, API auto-proxied to :3000)
 #
 # Rebuild backend after Go code changes:
-#   docker compose -f docker-compose.dev.yml up -d --build new-api
+#   docker compose --env-file .env.local -f docker-compose.dev.yml up -d --build new-api
 #
 # Stop:
-#   docker compose -f docker-compose.dev.yml down
-#
-# Reset data:
-#   docker compose -f docker-compose.dev.yml down -v
+#   docker compose --env-file .env.local -f docker-compose.dev.yml down
 
 services:
   new-api:
@@ -27,8 +25,9 @@ services:
     volumes:
       - dev_data:/data
     environment:
-      - SQL_DSN=postgresql://root:123456@postgres:5432/new-api
-      - REDIS_CONN_STRING=redis://redis
+      - SQL_DSN=postgresql://root:${DEV_POSTGRES_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}@postgres:5432/new-api
+      - REDIS_CONN_STRING=redis://:${DEV_REDIS_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}@redis:6379/0
+      - SESSION_SECRET=${SESSION_SECRET:?先运行 ./dev.sh init-env 并传入 .env.local}
       - TZ=Asia/Shanghai
       - BATCH_UPDATE_ENABLED=true
       # 开发环境放宽限流：60 秒内最多 1000 次请求（每秒约 16 次）
@@ -56,8 +55,9 @@ services:
     image: redis:7-alpine
     container_name: new-api-dev-redis
     restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${DEV_REDIS_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     networks:
       - dev-network
 
@@ -67,10 +67,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: root
-      POSTGRES_PASSWORD: 123456
+      POSTGRES_PASSWORD: "${DEV_POSTGRES_PASSWORD:?先运行 ./dev.sh init-env 并传入 .env.local}"
       POSTGRES_DB: new-api
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - dev_pg_data:/var/lib/postgresql/data
     command:

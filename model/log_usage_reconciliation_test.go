@@ -2,10 +2,12 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,13 +32,13 @@ func setupUsageReconciliationDB(t *testing.T, separateLogs bool) (*Log, *Log) {
 		mysqlFixture := false
 		if dsn := os.Getenv("USAGE_RECOVERY_PG_TEST_DSN"); dsn != "" {
 			// Only create/drop a newly generated test schema, never existing tables.
-			name := "usage_recovery_" + common.Sha256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano())))[:16]
+			name := "usage_recovery_" + fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano()))))[:16]
 			schemaName = name
 			db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: name + "."}})
 			require.NoError(t, err)
 			require.NoError(t, db.Exec(`CREATE SCHEMA "`+name+`"`).Error)
 		} else if dsn := os.Getenv("USAGE_RECOVERY_MYSQL_TEST_DSN"); dsn != "" {
-			prefix := "ur_" + common.Sha256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano())))[:16] + "_"
+			prefix := "ur_" + fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(t.Name(), suffix, time.Now().UnixNano()))))[:16] + "_"
 			db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: prefix}})
 			mysqlFixture = true
 		} else {
@@ -68,10 +70,10 @@ func setupUsageReconciliationDB(t *testing.T, separateLogs bool) (*Log, *Log) {
 		logs = open("logs")
 		require.NoError(t, logs.AutoMigrate(&Log{}))
 	}
-	oldDB, oldLogs, oldRedis, oldBatch := DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled
-	DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = db, logs, false, false
+	oldDB, oldLogs, oldRDB, oldRedis, oldBatch := DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled
+	DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = db, logs, nil, false, false
 	t.Cleanup(func() {
-		DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = oldDB, oldLogs, oldRedis, oldBatch
+		DB, LOG_DB, common.RDB, common.RedisEnabled, common.BatchUpdateEnabled = oldDB, oldLogs, oldRDB, oldRedis, oldBatch
 	})
 	require.NoError(t, DB.Create(&User{Id: 1, Username: "reconcile", Quota: 9000, UsedQuota: 1000, RequestCount: 1}).Error)
 	require.NoError(t, DB.Create(&Token{Id: 1, UserId: 1, Key: "token", RemainQuota: 9000, UsedQuota: 1000, DeptId: 1}).Error)
@@ -311,8 +313,9 @@ func TestRecordConsumeLogMaterializesUsageBackfillStatus(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 		c.Set(common.RequestIdKey, "written-"+status)
-		RecordConsumeLog(c, 1, RecordConsumeLogParams{ChannelId: 1, TokenId: 1, PromptTokens: 10, Quota: 10,
-			Other: map[string]any{"admin_info": map[string]any{"usage_backfill": map[string]any{"status": status}}}})
+		other := NewLogOther()
+		other.SetAdmin("usage_backfill", map[string]any{"status": status})
+		RecordConsumeLog(c, 1, RecordConsumeLogParams{ChannelId: 1, TokenId: 1, PromptTokens: 10, Quota: 10, Other: other})
 		var stored Log
 		require.NoError(t, LOG_DB.Where("request_id = ?", "written-"+status).First(&stored).Error)
 		assert.Equal(t, status, stored.UsageBackfillStatus)
@@ -326,4 +329,95 @@ func TestRecordConsumeLogMaterializesUsageBackfillStatus(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"written-failed", "written-skipped", "written-warning"}, matched)
+}
+
+func TestUsageReconciliationRejectsInvalidIdentityAndChargeBounds(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	for _, mutate := range []func(*Log){
+		func(log *Log) { log.Id++ },
+		func(log *Log) { log.UserId++ },
+		func(log *Log) { log.TokenId++ },
+		func(log *Log) { log.ChannelId++ },
+		func(log *Log) { log.SourceId = 42 },
+		func(log *Log) { log.Quota = common.MaxQuota + 1 },
+	} {
+		candidate := *after
+		mutate(&candidate)
+		_, _, err := ApplyUsageReconciliation(before, &candidate, 9)
+		require.Error(t, err)
+	}
+	_, _, err := ApplyUsageReconciliation(nil, after, 9)
+	require.Error(t, err)
+	var receipts int64
+	require.NoError(t, DB.Model(&UsageReconciliation{}).Count(&receipts).Error)
+	assert.Zero(t, receipts)
+	var user User
+	require.NoError(t, DB.First(&user, before.UserId).Error)
+	assert.Equal(t, 9000, user.Quota)
+}
+
+// Exercise adding the new materialized status to an already populated log table.
+// The fixture owns all tables; do not run this against a production DSN.
+func TestUsageReconciliationLogSchemaUpgrade(t *testing.T) {
+	before, _ := setupUsageReconciliationDB(t, false)
+	if LOG_DB.Dialector.Name() == "postgres" {
+		// GORM's DropIndex uses an unqualified index name. This fixture owns
+		// a dedicated schema which is intentionally outside search_path.
+		stmt := &gorm.Statement{DB: LOG_DB}
+		require.NoError(t, stmt.Parse(&Log{}))
+		schemaName, _, qualified := strings.Cut(stmt.Schema.Table, ".")
+		require.True(t, qualified)
+		require.True(t, strings.HasPrefix(schemaName, "usage_recovery_"))
+		require.NoError(t, LOG_DB.Exec(fmt.Sprintf("DROP INDEX %q.%q", schemaName, "idx_logs_backfill_created")).Error)
+	} else {
+		require.NoError(t, LOG_DB.Migrator().DropIndex(&Log{}, "idx_logs_backfill_created"))
+	}
+	require.NoError(t, LOG_DB.Migrator().DropColumn(&Log{}, "UsageBackfillStatus"))
+	require.False(t, LOG_DB.Migrator().HasColumn(&Log{}, "usage_backfill_status"))
+	require.NoError(t, LOG_DB.AutoMigrate(&Log{}))
+	require.True(t, LOG_DB.Migrator().HasColumn(&Log{}, "usage_backfill_status"))
+	require.True(t, LOG_DB.Migrator().HasIndex(&Log{}, "idx_logs_backfill_created"))
+	var historical Log
+	require.NoError(t, LOG_DB.First(&historical, before.Id).Error)
+	assert.Equal(t, before.RequestId, historical.RequestId)
+	assert.Equal(t, before.Other, historical.Other)
+	assert.Equal(t, before.Quota, historical.Quota)
+	// Column creation must not fabricate a historical backfill result.
+	assert.Empty(t, historical.UsageBackfillStatus)
+}
+
+func TestUsageReconciliationSupportsBatchMode(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	oldBatch := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() { common.BatchUpdateEnabled = oldBatch })
+	receipt, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+	assert.Equal(t, UsageReconciliationCacheSyncNotRequired, receipt.CacheSyncStatus)
+	var user User
+	require.NoError(t, DB.First(&user, before.UserId).Error)
+	assert.Equal(t, 9800, user.Quota)
+	assert.Equal(t, 200, user.UsedQuota)
+	var token Token
+	require.NoError(t, DB.First(&token, before.TokenId).Error)
+	assert.Equal(t, 9800, token.RemainQuota)
+	assert.Equal(t, 200, token.UsedQuota)
+}
+
+
+func TestUsageReconciliationIdempotentRetrySurvivesSafetyGateChange(t *testing.T) {
+	before, after := setupUsageReconciliationDB(t, false)
+	_, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.False(t, duplicate)
+
+	common.RedisEnabled = true
+	second, duplicate, err := ApplyUsageReconciliation(before, after, 9)
+	require.NoError(t, err)
+	assert.True(t, duplicate)
+	assert.Equal(t, before.RequestId, second.RequestId)
+	var user User
+	require.NoError(t, DB.First(&user, before.UserId).Error)
+	assert.Equal(t, 9800, user.Quota)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -258,20 +259,17 @@ func (h *Handler) resolveUpstream(w http.ResponseWriter, station string) upstrea
 	return up
 }
 
-// QuotaDelta POST /f/tokenaggr/api/quota-delta 管理员调整令牌额度（增加/扣减）。
-// 交互单位是金额（人民币/美元等），内部换算成 quota 后走主站 PUT /api/token/all 覆写。
-// 注意：read-modify-write 路径存在竞态（调整期间令牌若有消费会被覆写抹掉），
-// 已收窄风险（读到写之间无额外网络往返）并在审计 detail 记录前后 quota 供事后对账。
+// QuotaDelta POST /f/tokenaggr/api/quota-delta 管理员调整令牌额度。
+// 交互单位是金额，内部换算为 quota 后调用主站原子增减接口。
+// 读取快照只用于业务预检；写入及回显不使用旧余额做整值覆盖。
 func (h *Handler) QuotaDelta(w http.ResponseWriter, r *http.Request) {
 	var req QuotaDeltaReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-
-	// 1. 基础校验
-	if req.DeltaAmount <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "delta_amount 必须大于 0"})
+	if req.TokenID <= 0 || req.DeltaAmount <= 0 || math.IsNaN(req.DeltaAmount) || math.IsInf(req.DeltaAmount, 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "令牌 ID 和调整金额必须为有效正数"})
 		return
 	}
 	if req.Direction != "increase" && req.Direction != "decrease" {
@@ -284,34 +282,56 @@ func (h *Handler) QuotaDelta(w http.ResponseWriter, r *http.Request) {
 	if up == nil {
 		return
 	}
+	quotaAPI, ok := up.(upstream.TokenQuotaAPI)
+	if !ok {
+		writeUpstreamErr(w, &upstream.UpstreamError{Station: station, Code: "quota_api_unavailable", Msg: "主站额度调整接口不可用"})
+		return
+	}
 
-	// 2. 拉取计费配置（换算金额→quota）
 	cfg, err := up.CurrencyConfig(r.Context())
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
+	scale, symbol, isTokens := cfg.DisplayScale()
+	perUnit := cfg.QuotaPerUnit
+	if perUnit <= 0 {
+		perUnit = 500000
+	}
+	maxQuotaFloat := 1000000000 * perUnit
+	rawQuota := req.DeltaAmount * scale
+	if scale <= 0 || math.IsNaN(rawQuota) || math.IsInf(rawQuota, 0) ||
+		rawQuota >= float64(1<<63) || math.IsNaN(maxQuotaFloat) ||
+		maxQuotaFloat <= 0 || maxQuotaFloat >= float64(1<<63) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "调整额度超出有效范围"})
+		return
+	}
 	deltaQuota := cfg.DisplayToQuota(req.DeltaAmount)
+	if deltaQuota <= 0 || (isTokens && math.Trunc(req.DeltaAmount) != req.DeltaAmount) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "调整额度须至少为 1 quota，Token 模式须为整数"})
+		return
+	}
 	if req.Direction == "decrease" {
 		deltaQuota = -deltaQuota
 	}
 
-	// 3. 读取令牌完整字段（避免覆写时打成零值）
 	token, err := up.TokenGetByID(r.Context(), req.TokenID)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-
-	// 4. 业务校验
 	if token.UnlimitedQuota {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无限额度令牌不可调整"})
 		return
 	}
-
-	newQuota := token.RemainQuota + deltaQuota
-	if newQuota < 0 {
-		_, symbol, _ := cfg.DisplayScale()
+	maxQuota := int64(maxQuotaFloat)
+	// Check without overflowing int64; the source remains authoritative for
+	// concurrent changes and the department limits.
+	if deltaQuota > 0 && token.RemainQuota > maxQuota-deltaQuota {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("调整后额度超过上限（%d）", maxQuota)})
+		return
+	}
+	if deltaQuota < 0 && token.RemainQuota < -deltaQuota {
 		currentAmount := cfg.QuotaToDisplay(token.RemainQuota)
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":          fmt.Sprintf("扣减后余额为负（当前余额：%s%.2f）", symbol, currentAmount),
@@ -320,44 +340,42 @@ func (h *Handler) QuotaDelta(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	// 上限校验：跟随主站 controller/token.go:635 的 1000000000 * QuotaPerUnit
-	perUnit := cfg.QuotaPerUnit
-	if perUnit <= 0 {
-		perUnit = 500000 // defaultQuotaPerUnit
-	}
-	maxQuota := int64(1000000000 * perUnit)
-	if newQuota > maxQuota {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("调整后额度超过上限（%d）", maxQuota),
-		})
+	newQuota := token.RemainQuota + deltaQuota
+	if newQuota < 0 || newQuota > maxQuota {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "调整后额度超出有效范围"})
 		return
 	}
 
-	// 5. 写主站（覆写路径，完整字段回填 + 仅改 remain_quota）
-	if err := up.TokenUpdateQuota(r.Context(), token, newQuota); err != nil {
+	result, err := quotaAPI.AdjustTokenQuota(r.Context(), token.ID, deltaQuota)
+	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-
-	// 6. 写审计 detail（含金额、前后余额、货币符号）
-	_, symbol, _ := cfg.DisplayScale()
-	if symbol == "" {
-		symbol = "$" // 兜底
+	if result.Delta != deltaQuota {
+		writeUpstreamErr(w, &upstream.UpstreamError{Station: station, Code: "quota_outcome_unconfirmed", Msg: "主站未确认额度调整结果，请核对余额和审计，勿直接重试"})
+		return
 	}
-	detailJSON := fmt.Sprintf(`{"token_id":%d,"token_name":%q,"username":%q,"delta_amount":%.2f,"currency":%q,"delta_quota":%d,"before_quota":%d,"after_quota":%d,"station":%q}`,
-		token.ID, token.Name, token.Username, req.DeltaAmount, symbol, deltaQuota, token.RemainQuota, newQuota, station)
+
+	// Record the source's receipt, not the stale preflight calculation.
+	// Concurrent consumption may make before/after differ from the delta.
+	if symbol == "" && !isTokens {
+		symbol = "$"
+	}
 	if h.audit != nil {
-		h.audit("tokenaggr", detailJSON, r)
+		detail, _ := json.Marshal(map[string]any{
+			"token_id": token.ID, "token_name": token.Name, "username": token.Username,
+			"delta_amount": req.DeltaAmount, "currency": symbol,
+			"delta_quota": result.Delta, "before_quota": result.Before,
+			"after_quota": result.After, "station": station,
+		})
+		h.audit("tokenaggr", string(detail), r)
 	}
-
-	// 7. 返回成功响应
 	writeJSON(w, http.StatusOK, QuotaDeltaResp{
 		TokenID:     token.ID,
 		TokenName:   token.Name,
-		BeforeQuota: token.RemainQuota,
-		AfterQuota:  newQuota,
-		DeltaQuota:  deltaQuota,
+		BeforeQuota: result.Before,
+		AfterQuota:  result.After,
+		DeltaQuota:  result.Delta,
 		Currency:    symbol,
 	})
 }

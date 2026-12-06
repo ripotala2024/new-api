@@ -280,3 +280,29 @@ func TestSelfRankingMixedRankStateVersions(t *testing.T){
  _,self,e:=s.selfRank(ctx,mixed,q,1,[]string{"local"},p)
  if e!=nil||!reflect.DeepEqual(original,self){t.Fatalf("self fallback mismatch %+v %+v %v",original,self,e)}
 }
+
+func TestSelfRankingScopedPATNeverFallsBackToProfile(t *testing.T){
+ for _,tc:=range []struct{name,credential,body,uid string;status,want int;allowed bool}{
+  {"usage-only","Bearer nap_usage",`{"success":true,"data":{"id":42,"role":1,"status":1,"authorization":"self-ranking:v1"}}`,"42",200,200,true},
+  {"usage-only-without-uid","nap_usage",`{"success":true,"data":{"id":42,"role":1,"status":1,"authorization":"self-ranking:v1"}}`,"",200,200,true},
+  {"profile-only","bearer nap_profile",`{"success":false,"code":"ACCESS_TOKEN_SCOPE_DENIED","message":"do not reflect nap_profile"}`,"42",403,403,false},
+  {"old-source","Bearer nap_usage",`{"success":false,"message":"missing route"}`,"42",404,401,false},
+  {"profile-envelope","Bearer nap_profile",`{"success":true,"data":{"id":42,"role":100,"status":1}}`,"42",200,401,false},
+  {"wrong-uid","Bearer nap_usage",`{"success":true,"data":{"id":43,"role":1,"status":1,"authorization":"self-ranking:v1"}}`,"42",200,401,false},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   calls:=0
+   upstream:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+    calls++
+    if r.URL.Path!="/api/analytics/auth/self-ranking"||r.URL.RawQuery!=""||r.Header.Get("Authorization")!=tc.credential||r.Header.Get("Cookie")!=""{t.Errorf("incorrect auth request")}
+    w.WriteHeader(tc.status);_,_=w.Write([]byte(tc.body))
+   }));defer upstream.Close()
+   a:=&selfRankingService{authURL:upstream.URL+"/api/user/self",scopedAuthURL:upstream.URL+"/api/analytics/auth/self-ranking",client:upstream.Client()}
+   r:=httptest.NewRequest("GET","/api/log/self/ranking?user_id=999",nil)
+   r.Header.Set("Authorization",tc.credential);r.Header.Set("New-Api-User",tc.uid);r.Header.Set("Cookie","session=fixture; analytics_session=admin")
+   w:=httptest.NewRecorder();id,ok:=a.authenticate(w,r)
+   if calls!=1||ok!=tc.allowed||w.Code!=tc.want||(ok&&id!=42)||strings.Contains(w.Body.String(),"nap_profile"){t.Fatalf("calls=%d id=%d ok=%v status=%d",calls,id,ok,w.Code)}
+   if tc.name=="profile-only"&&!strings.Contains(w.Body.String(),"ACCESS_TOKEN_SCOPE_DENIED"){t.Fatal("scope denial code lost")}
+  })
+ }
+}

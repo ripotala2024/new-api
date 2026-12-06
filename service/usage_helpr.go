@@ -3,7 +3,8 @@ package service
 import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -19,28 +20,20 @@ import (
 //	return 0, errors.New("unknown relay mode")
 //}
 
-// IsChannelEstimateTokenBillingDisabled 判断上下文中的渠道是否关闭了预估 token 计费。
-// 未显式配置时默认返回 false（即开启预估 token 计费）。
 func IsChannelEstimateTokenBillingDisabled(c *gin.Context) bool {
-	if c == nil {
-		return false
-	}
-	v, exists := common.GetContextKey(c, constant.ContextKeyChannelEstimateTokenBilling)
-	if !exists {
-		return false
-	}
-	enabled, ok := v.(bool)
+	if c == nil { return false }
+	enabled, ok := common.GetContextKeyType[bool](c, constant.ContextKeyChannelEstimateTokenBilling)
 	return ok && !enabled
 }
 
 func ResponseText2Usage(c *gin.Context, responseText string, modeName string, promptTokens int) *dto.Usage {
 	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-	if IsChannelEstimateTokenBillingDisabled(c) {
-		return &dto.Usage{}
-	}
 	usage := &dto.Usage{}
+	if IsChannelEstimateTokenBillingDisabled(c) {
+		return usage
+	}
 	usage.PromptTokens = promptTokens
-	usage.CompletionTokens = EstimateTokenByModel(modeName, responseText)
+	usage.CompletionTokens = tokenkit.Estimate(modeName, responseText)
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	return usage
 }

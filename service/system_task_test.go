@@ -232,3 +232,56 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
 }
+
+func TestLegacyBillLogCleanupAndHistoryProtection(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	// Upgrade retains the previous bill's pending task, even before the legacy
+	// worker is restored. A cleanup that would cut through its period must fail.
+	bill := &model.BillExport{
+		ID: "legacy-bill", CreatorID: 1, SeriesID: "legacy-series",
+		StartAt: 100, EndAt: 200, CreatedAt: 50,
+	}
+	require.NoError(t, model.QueueBillExport(ctx, bill, ""))
+	require.ErrorIs(t, model.PrepareBillLogCleanup(ctx, 150), model.ErrBillLogCleanupBusy)
+	watermark, err := model.BillLogRetainedFrom(ctx)
+	require.NoError(t, err)
+	require.Zero(t, watermark)
+
+	// Cleanup outside the active bill's range may advance the watermark, never
+	// decrease it. Existing completed bill metadata must stay readable.
+	require.NoError(t, model.PrepareBillLogCleanup(ctx, 90))
+	require.NoError(t, model.PrepareBillLogCleanup(ctx, 80))
+	watermark, err = model.BillLogRetainedFrom(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 90, watermark)
+	require.NoError(t, model.RequestBillExportCancel(ctx, bill))
+	historical, err := model.GetBillExport(ctx, bill.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.SystemTaskStatusCanceled, historical.Task.Status)
+	require.NoError(t, model.PrepareBillLogCleanup(ctx, 150))
+	watermark, err = model.BillLogRetainedFrom(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 150, watermark)
+
+	// A newer bill must not make the canceled historical task eligible for the
+	// upstream generic task-history deletion endpoint.
+	newer := &model.BillExport{
+		ID: "newer-bill", CreatorID: 1, SeriesID: "newer-series",
+		StartAt: 200, EndAt: 300, CreatedAt: 60,
+	}
+	require.NoError(t, model.QueueBillExport(ctx, newer, ""))
+	require.NoError(t, model.RequestBillExportCancel(ctx, newer))
+	_, count, err := model.ListSystemTasks(model.SystemTaskFilter{
+		Scope: "history", Type: model.SystemTaskTypeBillExport,
+	}, 0, 100)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count)
+	deleted, err := model.DeleteSystemTaskHistory(model.SystemTaskFilter{Type: model.SystemTaskTypeBillExport})
+	require.NoError(t, err)
+	require.Zero(t, deleted)
+	historical, err = model.GetBillExport(ctx, bill.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.SystemTaskStatusCanceled, historical.Task.Status)
+}

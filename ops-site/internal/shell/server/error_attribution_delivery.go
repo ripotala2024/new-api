@@ -113,7 +113,7 @@ func(s *Server) registerErrorAttributionDelivery(){
  if !realAttributionNotifier(sender){return}
  sessions:=map[string]errorAlertSession{}
  s.jobs=append(s.jobs,jobs.Job{Name:"analytics.error-attribution.delivery",Interval:30*time.Second,Run:func(ctx context.Context)error{
-  active:=map[string]bool{};seen:=map[string]bool{}
+  active:=map[string]bool{};seen:=map[string]bool{};unavailable:=map[string]bool{}
   failures:=0;budget:=20
   for _,st:=range s.opts.Deps.Stations.All(){
    if ctx.Err()!=nil||budget<=0{break}
@@ -121,9 +121,16 @@ func(s *Server) registerErrorAttributionDelivery(){
    if !st.HasAnalytics()||!ok||strings.TrimSpace(st.SK)==""||st.UID<=0{continue}
    origin:=target.String()
    active[st.ID]=true
-   if seen[origin]{continue};seen[origin]=true
+   if seen[origin]{continue}
    grant,e:=s.getErrorAlertSession(ctx,origin,st,sessions[st.ID]);sessions[st.ID]=grant
-   if e!=nil{failures++;continue}
+   if e!=nil{unavailable[origin]=true;continue}
+   // Multiple registered stations can point at the same Analytics source
+   // with different scoped PATs. A read-only station must not suppress the
+   // independently authorized delivery station. Each attempt uses only its
+   // own station's credentials; mark the origin seen before any claim so
+   // ambiguous delivery failures never cause a second station to retry it.
+   seen[origin]=true
+   delete(unavailable,origin)
    // Bound delivery work per site and globally. Claims are durable and
    // cannot be consumed twice, even when multiple ops instances poll.
    for i:=0;i<3&&budget>0&&ctx.Err()==nil;i++{
@@ -146,6 +153,7 @@ func(s *Server) registerErrorAttributionDelivery(){
    }
   }
   for id:=range sessions{if !active[id]{delete(sessions,id)}}
+  failures+=len(unavailable)
   if failures>0{return fmt.Errorf("error attribution delivery: %d unavailable/uncertain operations",failures)}
   return nil
  }})

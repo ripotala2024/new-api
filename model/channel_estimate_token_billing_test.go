@@ -5,18 +5,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestChannelGetEstimateTokenBilling(t *testing.T) {
-	var nilChannel *Channel
-	assert.True(t, nilChannel.GetEstimateTokenBilling())
-
-	defaultChannel := &Channel{}
-	assert.True(t, defaultChannel.GetEstimateTokenBilling())
-
-	enabledChannel := &Channel{EstimateTokenBilling: common.GetPointer(true)}
-	assert.True(t, enabledChannel.GetEstimateTokenBilling())
-
-	disabledChannel := &Channel{EstimateTokenBilling: common.GetPointer(false)}
-	assert.False(t, disabledChannel.GetEstimateTokenBilling())
+func TestChannelEstimateTokenBillingDefaultAndExplicitFalse(t *testing.T) {
+	assert.True(t, (&Channel{}).GetEstimateTokenBilling())
+	assert.True(t, (*Channel)(nil).GetEstimateTokenBilling())
+	assert.False(t, (&Channel{EstimateTokenBilling: common.GetPointer(false)}).GetEstimateTokenBilling())
+	require.True(t, (&Channel{EstimateTokenBilling: common.GetPointer(true)}).GetEstimateTokenBilling())
 }

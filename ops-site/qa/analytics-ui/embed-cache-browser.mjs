@@ -92,9 +92,9 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
     await eventually(async()=>await visible.count()===1&&(await visible.getAttribute('src'))?.includes('page='+wanted))
    }
   }
-  const activeDocument=async()=>{
-   await visible.waitFor()
-   const handle=await visible.elementHandle()
+  const activeDocument=async(frameLocator=visible)=>{
+   await frameLocator.waitFor()
+   const handle=await frameLocator.elementHandle()
    const frame=await handle.contentFrame()
    await frame.waitForFunction(()=>window.active===true)
    return frame
@@ -226,14 +226,14 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   await checkLayout()
   const analysisTabs=page.getByRole('tablist',{name:'移动端分析分类'})
   assert.deepEqual(await analysisTabs.getByRole('tab').allTextContents(),['日志查询','分类排行'])
-  const logsDoc=await activeDocument(),logsBoot=await logsDoc.evaluate(()=>window.boot)
+  const logsDoc=await activeDocument(mobileFrame),logsBoot=await logsDoc.evaluate(()=>window.boot)
   await analysisTabs.getByRole('tab',{name:'分类排行'}).click()
   await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=rank'))
   await checkLayout()
   assert.equal(await tabbar.getByRole('button',{name:'分析',exact:true}).getAttribute('aria-current'),'page')
   await analysisTabs.getByRole('tab',{name:'日志查询'}).click()
   await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=logs'))
-  assert.equal(await (await activeDocument()).evaluate(()=>window.boot),logsBoot)
+  assert.equal(await (await activeDocument(mobileFrame)).evaluate(()=>window.boot),logsBoot)
   mobileOverview=await openMobile('overview')
   assert.equal(await mobileOverview.evaluate(()=>window.boot),mobileBoot,'layout changes must not reload cached iframe')
   const beforeResize=issued.length
@@ -261,13 +261,14 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   const monitoringTabs=page.getByRole('tablist',{name:'错误监控分类'})
   assert.deepEqual(await monitoringTabs.getByRole('tab').allTextContents(),['错误概览','报错监控','延迟预警','扣费异常'])
   assert.equal(await monitoringTabs.getByRole('tab',{name:'错误概览',exact:true}).getAttribute('aria-selected'),'true')
-  const errorDoc=await activeDocument()
+  const errorDoc=await activeDocument(mobileFrame)
   const errorBoot=await errorDoc.evaluate(()=>window.boot)
   await tabbar.getByRole('button',{name:'经营总览',exact:true}).click()
-  await errorDoc.waitForFunction(()=>window.active===false)
+  // A hidden iframe may stop animation frames while it handles deactivation.
+  await errorDoc.waitForFunction(()=>window.active===false,undefined,{polling:100})
   await tabbar.getByRole('button',{name:'错误监控',exact:true}).click()
   await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=error-overview'))
-  assert.equal(await (await activeDocument()).evaluate(()=>window.boot),errorBoot,'monitoring overview must reuse its own scoped frame')
+  assert.equal(await (await activeDocument(mobileFrame)).evaluate(()=>window.boot),errorBoot,'monitoring overview must reuse its own scoped frame')
   assert.deepEqual(mobileErrors,[])
   await mobile.close()
 

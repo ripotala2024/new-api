@@ -227,7 +227,7 @@ func(s *Server) serveLogCompat(w http.ResponseWriter,r *http.Request){
  a:=s.logCompat;if a==nil{selfFail(w,404,"not found");return}
  select{case a.gate<-struct{}{}:defer func(){<-a.gate}();default:selfFail(w,429,"log lookup busy");return}
  ctx,cancel:=context.WithTimeout(r.Context(),30*time.Second);defer cancel();r=r.WithContext(ctx)
- if _,ok:=a.authenticateMinRole(w,r,10);!ok{return}
+ if !s.authenticateLogCompat(w,r,a){return}
  p,e:=parseLogCompat(r.URL.Query());if e!=nil{selfFail(w,400,e.Error());return}
  m:=s.store.Current();q,empty,e:=logCompatWindow(a.cfg,m,p,time.Now())
  if e!=nil{selfFail(w,200,e.Error());return}

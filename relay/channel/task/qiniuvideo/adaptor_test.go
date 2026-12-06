@@ -2,7 +2,10 @@ package qiniuvideo
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +36,7 @@ func TestBuildRequestURL(t *testing.T) {
 // 相关字段无法在 RelayInfo 字面量里直接赋值。
 func newInfo(baseURL, modelName string) *relaycommon.RelayInfo {
 	return &relaycommon.RelayInfo{
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{},
 		ChannelMeta: &relaycommon.ChannelMeta{
 			ChannelBaseUrl:    baseURL,
 			UpstreamModelName: modelName,
@@ -100,7 +104,7 @@ func TestBuildRequestPayloadImageToVideo(t *testing.T) {
 func TestParseTaskResultCompleted(t *testing.T) {
 	body := []byte(`{"video":{"url":"https://cdn/1.mp4","duration":8,"content_type":"video/mp4"}}`)
 	a := &TaskAdaptor{}
-	info, err := a.ParseTaskResult(body)
+	info, err := a.ParseTaskResult(nil, nil, body)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -114,7 +118,7 @@ func TestParseTaskResultCompleted(t *testing.T) {
 
 func TestParseTaskResultInQueue(t *testing.T) {
 	a := &TaskAdaptor{}
-	info, err := a.ParseTaskResult([]byte(`{"status":"IN_QUEUE","queue_position":3}`))
+	info, err := a.ParseTaskResult(nil, nil, []byte(`{"status":"IN_QUEUE","queue_position":3}`))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -125,7 +129,7 @@ func TestParseTaskResultInQueue(t *testing.T) {
 
 func TestParseTaskResultInProgress(t *testing.T) {
 	a := &TaskAdaptor{}
-	info, _ := a.ParseTaskResult([]byte(`{"status":"IN_PROGRESS","queue_position":0}`))
+	info, _ := a.ParseTaskResult(nil, nil, []byte(`{"status":"IN_PROGRESS","queue_position":0}`))
 	if info.Status != model.TaskStatusInProgress {
 		t.Fatalf("status = %s", info.Status)
 	}
@@ -133,7 +137,7 @@ func TestParseTaskResultInProgress(t *testing.T) {
 
 func TestParseTaskResultFailed(t *testing.T) {
 	a := &TaskAdaptor{}
-	info, _ := a.ParseTaskResult([]byte(`{"status":"FAILED","error":{"message":"content policy"}}`))
+	info, _ := a.ParseTaskResult(nil, nil, []byte(`{"status":"FAILED","error":{"message":"content policy"}}`))
 	if info.Status != model.TaskStatusFailure {
 		t.Fatalf("status = %s", info.Status)
 	}
@@ -146,7 +150,7 @@ func TestParseTaskResultFailed(t *testing.T) {
 // 置 FAILURE 会触发全额退款而上游已经计费。
 func TestParseTaskResultCompletedWithoutURL(t *testing.T) {
 	a := &TaskAdaptor{}
-	info, _ := a.ParseTaskResult([]byte(`{"status":"COMPLETED"}`))
+	info, _ := a.ParseTaskResult(nil, nil, []byte(`{"status":"COMPLETED"}`))
 	if info.Status != model.TaskStatusInProgress {
 		t.Fatalf("status = %s, want IN_PROGRESS", info.Status)
 	}
@@ -155,7 +159,7 @@ func TestParseTaskResultCompletedWithoutURL(t *testing.T) {
 // 状态字段缺失不能留空：轮询对空状态会按错误路径处理并最终全额退款。
 func TestParseTaskResultUnknownStatus(t *testing.T) {
 	a := &TaskAdaptor{}
-	info, _ := a.ParseTaskResult([]byte(`{"foo":"bar"}`))
+	info, _ := a.ParseTaskResult(nil, nil, []byte(`{"foo":"bar"}`))
 	if info.Status != model.TaskStatusInProgress {
 		t.Fatalf("status = %s, want IN_PROGRESS", info.Status)
 	}
@@ -163,10 +167,10 @@ func TestParseTaskResultUnknownStatus(t *testing.T) {
 
 func TestFetchTaskRequiresModel(t *testing.T) {
 	a := &TaskAdaptor{}
-	if _, err := a.FetchTask("https://api.qnaigc.com", "k", map[string]any{"task_id": "qvideo-1"}, ""); err == nil {
+	if _, err := a.FetchTask("https://api.qnaigc.com", "k", &model.Task{TaskID: "qvideo-1"}, ""); err == nil {
 		t.Fatal("缺模型名应报错")
 	}
-	if _, err := a.FetchTask("https://api.qnaigc.com", "k", map[string]any{"model": "veo3.1"}, ""); err == nil {
+	if _, err := a.FetchTask("https://api.qnaigc.com", "k", &model.Task{Properties: model.Properties{UpstreamModelName: "veo3.1"}}, ""); err == nil {
 		t.Fatal("缺 task_id 应报错")
 	}
 }
@@ -294,6 +298,106 @@ func TestBillingResolutionMapping(t *testing.T) {
 			require.NotNil(t, ratios)
 			assert.Equal(t, tc.ratio, ratios["tier"])
 			assert.Equal(t, tc.resolution, buildRequestPayload(&req).Resolution)
+		})
+	}
+}
+
+func TestQiniuSubmitUsesGatewayTaskID(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	info := newInfo("https://api.qnaigc.com", "veo3.1-fast")
+	info.PublicTaskID = "task_gateway"
+	body := `{"status":"IN_QUEUE","request_id":"qvideo-provider"}`
+	response := &http.Response{Body: io.NopCloser(strings.NewReader(body))}
+
+	parsed, err := (&TaskAdaptor{}).ParseResponse(c, response, info)
+
+	require.Nil(t, err)
+	require.NotNil(t, parsed)
+	assert.Equal(t, "qvideo-provider", parsed.UpstreamTaskID)
+	assert.JSONEq(t, body, string(parsed.TaskData))
+	assert.Equal(t, gin.H{"request_id": "task_gateway", "task_id": "task_gateway"}, parsed.ClientResponse)
+	assert.Empty(t, recorder.Body.String(), "host presents the response after persistence")
+}
+
+func TestQiniuPollsStatusThenResult(t *testing.T) {
+	for _, test := range []struct {
+		name                  string
+		statusCode            int
+		status, expectedState string
+		resultStatus          int
+	}{
+		{"queued", http.StatusAccepted, "IN_QUEUE", model.TaskStatusQueued, 0},
+		{"completed", http.StatusOK, "COMPLETED", model.TaskStatusSuccess, http.StatusOK},
+		{"result not yet visible", http.StatusOK, "COMPLETED", model.TaskStatusInProgress, http.StatusNotFound},
+		{"result unavailable", http.StatusOK, "COMPLETED", model.TaskStatusInProgress, http.StatusGone},
+		{"failed", http.StatusOK, "FAILED", model.TaskStatusFailure, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const resultPath = "/queue/fal-ai/veo3.1/requests/qvideo-provider"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				assert.Equal(t, http.MethodGet, req.Method)
+				assert.Equal(t, "fixture-key", req.Header.Get("Authorization"))
+				switch req.URL.Path {
+				case resultPath + "/status":
+					w.WriteHeader(test.statusCode)
+					fmt.Fprintf(w, `{"status":%q}`, test.status)
+				case resultPath:
+					if !assert.NotZero(t, test.resultStatus, "unexpected request for the result") {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(test.resultStatus)
+					if test.resultStatus == http.StatusOK {
+						fmt.Fprint(w, `{"video":{"url":"https://media.example/video.mp4","duration":4}}`)
+					}
+				default:
+					t.Errorf("unknown provider route %s", req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			task := &model.Task{
+				TaskID:      "task_gateway",
+				PrivateData: model.TaskPrivateData{UpstreamTaskID: "qvideo-provider"},
+				Properties:  model.Properties{UpstreamModelName: "veo3.1-fast"},
+			}
+			adaptor := &TaskAdaptor{}
+			resp, err := adaptor.FetchTask(server.URL, "fixture-key", task, "")
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, test.statusCode, resp.StatusCode)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			result, err := adaptor.ParseTaskResult(task, resp, body)
+			require.NoError(t, err)
+			assert.Equal(t, test.expectedState, result.Status)
+			if test.resultStatus == http.StatusOK {
+				assert.Equal(t, "https://media.example/video.mp4", result.Url)
+			}
+		})
+	}
+}
+
+func TestQiniuRejectsOutOfRangeDurationAndInvalidEnums(t *testing.T) {
+	for _, test := range []struct{ body, errCode string }{
+		{`{"prompt":"test","duration":3601}`, "invalid_seconds"},
+		{`{"prompt":"test","seconds":"3600.25"}`, "invalid_seconds"},
+		{`{"prompt":"test","metadata":{"duration":"Infinity"}}`, "invalid_seconds"},
+		{`{"prompt":"test","metadata":{"duration":99999999999}}`, "invalid_seconds"},
+		{`{"prompt":"test","metadata":{"resolution":"999k"}}`, "invalid_resolution"},
+		{`{"prompt":"test","metadata":{"aspect_ratio":"1:1"}}`, "invalid_aspect_ratio"},
+	} {
+		t.Run(test.body, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(test.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			result := (&TaskAdaptor{}).ValidateRequestAndSetAction(c, newInfo("https://api.qnaigc.com", "veo3.1-fast"))
+
+			require.NotNil(t, result)
+			assert.Equal(t, test.errCode, result.Code)
+			assert.Equal(t, http.StatusBadRequest, result.StatusCode)
 		})
 	}
 }

@@ -1,0 +1,194 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { CalendarDays } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import dayjs from '@/lib/dayjs'
+import { cn } from '@/lib/utils'
+
+import {
+  LOG_DATE_PRESETS,
+  LOG_DATE_PRESET_VALUES,
+  resolveLogDatePreset,
+  type LogDatePreset,
+} from '../lib/filter'
+
+interface CompactDateTimeRangePickerProps {
+  start?: Date
+  end?: Date
+  rangePreset?: LogDatePreset
+  onChange: (range: { start?: Date; end?: Date; rangePreset?: LogDatePreset }) => void
+  className?: string
+}
+
+function toInputValue(date?: Date): string {
+  return date ? dayjs(date).format('YYYY-MM-DDTHH:mm:ss') : ''
+}
+
+function fromInputValue(value: string): Date | undefined {
+  if (!value) return undefined
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date
+}
+
+export function CompactDateTimeRangePicker({
+  start,
+  end,
+  rangePreset,
+  onChange,
+  className,
+}: CompactDateTimeRangePickerProps) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [draftStart, setDraftStart] = useState(toInputValue(start))
+  const [draftEnd, setDraftEnd] = useState(toInputValue(end))
+
+  const label = useMemo(() => {
+    if (!start && !end) return t('Date Range')
+    const startText = start ? dayjs(start).format('YYYY-MM-DD HH:mm:ss') : '-'
+    const endText = end ? dayjs(end).format('YYYY-MM-DD HH:mm:ss') : '-'
+    return `${startText} ~ ${endText}`
+  }, [end, start, t])
+
+  const mobileLabel = useMemo(() => {
+    if (!start || !end) return label
+    if (dayjs(start).isSame(end, 'day')) {
+      return `${dayjs(start).format('MM/DD HH:mm:ss')}–${dayjs(end).format('HH:mm:ss')}`
+    }
+    return label
+  }, [start, end, label])
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      setDraftStart(toInputValue(start))
+      setDraftEnd(toInputValue(end))
+    }
+    setOpen(nextOpen)
+  }
+
+  const applyDraft = () => {
+    onChange({
+      start: fromInputValue(draftStart),
+      end: fromInputValue(draftEnd),
+      rangePreset:
+        draftStart === toInputValue(start) && draftEnd === toInputValue(end)
+          ? rangePreset
+          : undefined,
+    })
+    setOpen(false)
+  }
+
+  const applyPreset = (preset: LogDatePreset) => {
+    onChange({ ...resolveLogDatePreset(preset), rangePreset: preset })
+    setOpen(false)
+  }
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        render={
+          <Button
+            type='button'
+            variant='outline'
+            aria-label={label}
+            className={cn(
+              'w-full justify-start gap-2 px-2.5 text-sm leading-5 font-normal tabular-nums',
+              !start && !end && 'text-muted-foreground',
+              className
+            )}
+          />
+        }
+      >
+        <CalendarDays className='text-muted-foreground size-4 shrink-0' />
+        <span className='hidden truncate sm:block'>{label}</span>
+        <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'>
+          {mobileLabel}
+        </span>
+      </PopoverTrigger>
+      <PopoverContent
+        align='start'
+        className='w-[min(520px,calc(100vw-2rem))] p-3'
+      >
+        <div className='space-y-3'>
+          <div className='grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-end'>
+            <div className='space-y-1.5'>
+              <div className='text-muted-foreground text-xs'>
+                {t('Start Time')}
+              </div>
+              <Input
+                type='datetime-local'
+                step={1}
+                value={draftStart}
+                aria-label={t('Start Time')}
+                onChange={(e) => setDraftStart(e.target.value)}
+                className='h-8 text-sm leading-5 tabular-nums'
+              />
+            </div>
+            <span className='text-muted-foreground hidden pb-2 text-xs sm:block'>
+              ~
+            </span>
+            <div className='space-y-1.5'>
+              <div className='text-muted-foreground text-xs'>
+                {t('End Time')}
+              </div>
+              <Input
+                type='datetime-local'
+                step={1}
+                value={draftEnd}
+                aria-label={t('End Time')}
+                onChange={(e) => setDraftEnd(e.target.value)}
+                className='h-8 text-sm leading-5 tabular-nums'
+              />
+            </div>
+          </div>
+
+          <div className='flex flex-wrap gap-1.5'>
+            {LOG_DATE_PRESET_VALUES.map((preset) => (
+              <Button
+                key={preset}
+                type='button'
+                variant={preset === rangePreset ? 'outline' : 'secondary'}
+                aria-pressed={preset === rangePreset}
+                size='sm'
+                className='h-7 flex-1 px-2 text-xs'
+                onClick={() => applyPreset(preset)}
+              >
+                {t(LOG_DATE_PRESETS[preset].label)}
+              </Button>
+            ))}
+          </div>
+
+          <div className='flex justify-end'>
+            <Button size='sm' className='h-8' onClick={applyDraft}>
+              {t('Confirm')}
+            </Button>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}

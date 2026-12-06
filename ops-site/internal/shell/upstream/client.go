@@ -141,23 +141,53 @@ func (c *Client) SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResu
 	return res, nil
 }
 
-type channelUpdateBody struct {
-	ID     int `json:"id"`
-	Status int `json:"status"`
+// setChannelStatus uses the dedicated channel:operate route on both the
+// current private main and the November candidate. Never broaden permissions
+// or fall back to editing channel configuration to perform an operational action.
+func (c *Client) setChannelStatus(ctx context.Context, channelID, status int) error {
+	if channelID <= 0 {
+		return &UpstreamError{Station: c.station, Code: "invalid_channel_id", Msg: "invalid channel ID"}
+	}
+	path := fmt.Sprintf("/api/channel/%d", channelID)
+	safe := *c
+	httpClient := *c.http
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	safe.http = &httpClient
+	data, err := safe.do(ctx, http.MethodPost, path+"/status", map[string]int{"status": status})
+	if err != nil {
+		return err
+	}
+	var changed *bool
+	if json.Unmarshal(data, &changed) != nil || changed == nil {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source did not confirm channel status"}
+	}
+	if *changed {
+		return nil
+	}
+	// The source returns false for both an already-matching status and a
+	// failed/no-op update. Read the exact channel once, never retry the write.
+	data, err = safe.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source did not confirm channel status"}
+	}
+	var row struct {
+		ID int `json:"id"`
+		Status int `json:"status"`
+	}
+	if json.Unmarshal(data, &row) != nil || row.ID != channelID || row.Status != status {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source channel status does not match the requested state"}
+	}
+	return nil
 }
 
-// DisableChannel 把渠道置为手动禁用（status=2），走 PUT /api/channel/。
+// DisableChannel uses POST /api/channel/:id/status (manual disable).
 func (c *Client) DisableChannel(ctx context.Context, channelID int) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/channel/",
-		channelUpdateBody{ID: channelID, Status: 2})
-	return err
+	return c.setChannelStatus(ctx, channelID, 2)
 }
 
-// EnableChannel 把渠道恢复为启用（status=1），走 PUT /api/channel/。
+// EnableChannel uses POST /api/channel/:id/status (enable).
 func (c *Client) EnableChannel(ctx context.Context, channelID int) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/channel/",
-		channelUpdateBody{ID: channelID, Status: 1})
-	return err
+	return c.setChannelStatus(ctx, channelID, 1)
 }
 
 // channelListPageSize 是官方 GET /api/channel/ 的单页上限（主站 GetPageQuery 硬性 cap 100）。
@@ -670,10 +700,10 @@ func decodeTokenPage(station string, data json.RawMessage) ([]TokenRow, int64, e
 // TokenGetByID 按 ID 精确读取单个令牌。内部走 TokenSearch 翻页定位并精确匹配 ID。
 // 未命中返回 UpstreamError{Code:"not_found"}。
 func (c *Client) TokenGetByID(ctx context.Context, id int64) (TokenRow, error) {
-	// 用一个足够大的 pageSize 减少翻页次数；主站 search 上限通常 1000+。
-	const pageSize = 500
-	page := 1
-	for {
+	// TokenSearch normalizes page_size to at most tokenListPageSize.
+	// Use the same size in our termination condition.
+	const pageSize = tokenListPageSize
+	for page := 1; page <= 10000; page++ {
 		rows, total, err := c.TokenSearch(ctx, TokenFilter{}, page, pageSize)
 		if err != nil {
 			return TokenRow{}, err
@@ -683,44 +713,68 @@ func (c *Client) TokenGetByID(ctx context.Context, id int64) (TokenRow, error) {
 				return row, nil
 			}
 		}
-		// 已读完所有页，未找到
-		if int64(page*pageSize) >= total {
+		if int64(page)*int64(pageSize) >= total {
 			return TokenRow{}, &UpstreamError{
 				Station: c.station,
 				Code:    "not_found",
 				Msg:     "token not found",
 			}
 		}
-		page++
+		if len(rows) < pageSize {
+			return TokenRow{}, &UpstreamError{Station: c.station, Code: "pagination_incomplete", Msg: "incomplete token search page"}
+		}
 	}
+	return TokenRow{}, &UpstreamError{Station: c.station, Code: "pagination_limit", Msg: "token search exceeds page limit"}
 }
 
-// TokenUpdateQuota 更新令牌额度。按 row 完整字段构造 PUT body，仅 remain_quota 换成 newQuota。
-// 注意：这是 read-modify-write 路径，调整期间令牌若有消费会被覆写抹掉（已知残余风险）。
-func (c *Client) TokenUpdateQuota(ctx context.Context, row TokenRow, newQuota int64) error {
-	body := map[string]any{
-		"id":                    row.ID,
-		"name":                  row.Name,
-		"status":                row.Status,
-		"expired_time":          row.ExpiredTime,
-		"remain_quota":          newQuota, // 唯一变更字段
-		"unlimited_quota":       row.UnlimitedQuota,
-		"model_limits_enabled":  row.ModelLimitsEnabled,
-		"model_limits":          row.ModelLimits,
-		"allow_ips":             row.AllowIps,
-		"group":                 row.Group,
-		"cross_group_retry":     row.CrossGroupRetry,
-		"groups":                row.Groups,
-		"dept_id":               row.DeptID,
-		"remark":                row.Remark,
-		"rpm_limit":             row.RPMLimit,
-		"channel_route_enabled": row.ChannelRouteEnabled,
-		"channel_route_id":      row.ChannelRouteID,
-		"smart_route_enabled":   row.SmartRouteEnabled,
+// AdjustTokenQuota uses the dedicated atomic delta endpoint. A token
+// settings PUT must never substitute for it, even against older stations.
+// A missing/ambiguous response is not permission to retry a financial write.
+func (c *Client) AdjustTokenQuota(ctx context.Context, tokenID, delta int64) (TokenQuotaResult, error) {
+	if tokenID <= 0 || delta == 0 || delta == -1<<63 {
+		return TokenQuotaResult{}, &UpstreamError{Station: c.station, Code: "invalid_quota_adjustment", Msg: "invalid token ID or quota delta"}
 	}
-	_, err := c.do(ctx, http.MethodPut, "/api/token/all", body)
-	return err
+	mode, value := "add", delta
+	if delta < 0 {
+		mode, value = "subtract", -delta
+	}
+	// Do not follow redirects for a non-idempotent adjustment.
+	safe := *c
+	httpClient := *c.http
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	safe.http = &httpClient
+	data, err := safe.do(ctx, http.MethodPost, fmt.Sprintf("/api/token/all/%d/quota", tokenID), map[string]any{
+		"mode": mode, "value": value, "remark": "Ops token quota adjustment",
+	})
+	unconfirmed := func() (TokenQuotaResult, error) {
+		return TokenQuotaResult{}, &UpstreamError{Station: c.station, Code: "quota_outcome_unconfirmed", Msg: "主站未确认额度调整结果，请刷新余额并核对主站审计，勿直接重试"}
+	}
+	if err != nil {
+		if ue, ok := err.(*UpstreamError); ok {
+			switch ue.Code {
+			case "template_missing":
+				return TokenQuotaResult{}, &UpstreamError{Station: c.station, Code: "quota_api_unavailable", Msg: "主站额度调整接口不可用，不允许回退到令牌编辑接口"}
+			case "unauthorized", "access_token_scope_denied", "access_token_expired", "legacy_token_retired", "access_token_user_mismatch":
+				// Stable authentication failures are known denials, not writes.
+				return TokenQuotaResult{}, &UpstreamError{Station: c.station, Code: ue.Code, Msg: "主站鉴权拒绝额度调整，请检查站点凭据和权限"}
+			}
+		}
+		return unconfirmed()
+	}
+	var receipt struct {
+		Before *int64 `json:"before"`
+		After  *int64 `json:"remain_quota"`
+		Delta  *int64 `json:"delta"`
+	}
+	if json.Unmarshal(data, &receipt) != nil || receipt.Before == nil || receipt.After == nil || receipt.Delta == nil || *receipt.Delta != delta {
+		return unconfirmed()
+	}
+	// Upstream observes before/after values separately from the SQL delta.
+	// Concurrent traffic may change their difference; don't fabricate a balance.
+	return TokenQuotaResult{Before: *receipt.Before, After: *receipt.After, Delta: *receipt.Delta}, nil
 }
+
+var _ TokenQuotaAPI = (*Client)(nil)
 
 // setNonEmpty 仅在 val 非空时写入查询参数。
 func setNonEmpty(q url.Values, key, val string) {

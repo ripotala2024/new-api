@@ -12,22 +12,95 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
 
-func buildMaskedTokenResponse(token *model.Token) *model.Token {
+type tokenAutoGroupsInput struct {
+	Set    bool
+	Groups []string
+}
+
+func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
+	input.Set = true
+	if strings.TrimSpace(string(data)) == "null" {
+		input.Groups = nil
+		return nil
+	}
+	return common.Unmarshal(data, &input.Groups)
+}
+
+type tokenRequest struct {
+	model.Token
+	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
+	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
+	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	// 未传时保留已有隐私设置，显式 false 才恢复轨迹采集。
+	TraceDisabled *bool `json:"trace_disabled"`
+	// 同上，指针区分“未传”和显式 0。内嵌 model.Token 上的 DeptId 是值类型，
+	// 缺字段会解成 0，直接赋值会把令牌静默踢出部门；显式 0 才是“移出部门”。
+	// 由 TestUpdateToken_PreservesDeptWhenFieldOmitted 锁定。
+	//
+	// 注意：该字段**遮蔽**了内嵌 model.Token.DeptId 的 json tag，解码后内嵌值恒为 0。
+	// 读取一律走 tokenOf() / resolveDeptId()，不要直接读 request.Token.DeptId。
+	DeptId *int `json:"dept_id"`
+}
+
+// tokenOf 取出内嵌 Token 并把被遮蔽的 dept_id 回填，供「创建」语义使用
+// （未传 = 不归属任何部门 = 0）。
+func (r tokenRequest) tokenOf() model.Token {
+	token := r.Token
+	if r.DeptId != nil {
+		token.DeptId = *r.DeptId
+	}
+	if r.TraceDisabled != nil {
+		token.TraceDisabled = *r.TraceDisabled
+	}
+	return token
+}
+
+// resolveDeptId 供「更新」语义使用：未传 dept_id 则保留 current 的原归属，
+// 传了就按传入值（含显式 0 = 移出部门）。
+func (r tokenRequest) resolveDeptId(current int) int {
+	if r.DeptId != nil {
+		return *r.DeptId
+	}
+	return current
+}
+
+type tokenResponse struct {
+	*model.Token
+	AutoGroups []string `json:"auto_groups"`
+}
+
+func maxTokenQuota() int {
+	return model.TokenQuotaAdjustmentLimit()
+}
+
+func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if token == nil {
 		return nil
 	}
 	maskedToken := *token
 	maskedToken.Key = token.GetMaskedKey()
-	return &maskedToken
+	autoGroups, err := token.GetAutoGroups()
+	if err != nil {
+		common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
+		autoGroups = nil
+	}
+	if len(autoGroups) == 0 {
+		autoGroups = nil
+	}
+	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*model.Token {
-	maskedTokens := make([]*model.Token, 0, len(tokens))
+// 返回 []*tokenResponse（上游）而非 []*model.Token：tokenResponse 额外带
+// auto_groups 字段，列表接口少了它前端读不到令牌级自动分组。我方的部门名批量
+// 回填保留 —— DeptName 是 model.Token 上的字段，经内嵌指针仍可写。
+func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	// Collect unique dept IDs
 	deptIds := make(map[int]bool)
 	for _, token := range tokens {
@@ -51,6 +124,56 @@ func buildMaskedTokenResponses(tokens []*model.Token) []*model.Token {
 		maskedTokens = append(maskedTokens, masked)
 	}
 	return maskedTokens
+}
+
+func getTokenRequestUserGroup(c *gin.Context) (string, error) {
+	if userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup); userGroup != "" {
+		return userGroup, nil
+	}
+	if userGroup := c.GetString("group"); userGroup != "" {
+		return userGroup, nil
+	}
+	return model.GetUserGroup(c.GetInt("id"), false)
+}
+
+func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
+	if len(groups) == 0 {
+		if err := token.SetAutoGroups(nil); err != nil {
+			common.ApiError(c, err)
+			return false
+		}
+		return true
+	}
+
+	maxCount := setting.GetMaxTokenAutoGroups()
+	if len(groups) > maxCount {
+		common.ApiErrorT(c, "A token can select at most {{max}} Auto groups", map[string]any{"max": maxCount})
+		return false
+	}
+
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	seen := make(map[string]struct{}, len(groups))
+	for _, group := range groups {
+		if _, ok := seen[group]; ok {
+			common.ApiErrorT(c, "Auto group {{group}} is duplicated", map[string]any{"group": group})
+			return false
+		}
+		seen[group] = struct{}{}
+		if !service.IsUserSelectableGroup(userGroup, group) {
+			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
+			return false
+		}
+	}
+
+	if err := token.SetAutoGroups(groups); err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	return true
 }
 
 func GetAllTokens(c *gin.Context) {
@@ -99,6 +222,18 @@ func GetToken(c *gin.Context) {
 	common.ApiSuccess(c, buildMaskedTokenResponse(token))
 }
 
+func GetTokenAutoGroups(c *gin.Context) {
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{
+		"groups":    service.GetUserAutoGroup(userGroup),
+		"max_count": setting.GetMaxTokenAutoGroups(),
+	})
+}
+
 func GetTokenKey(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
@@ -111,6 +246,9 @@ func GetTokenKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	params := tokenAuditParams(c)
+	params["id"], params["name"] = token.Id, token.Name
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{
 		"key": token.GetFullKey(),
 	})
@@ -159,7 +297,7 @@ func GetTokenUsage(c *gin.Context) {
 
 	token, err := model.GetTokenByKey(strings.TrimPrefix(tokenKey, "sk-"), false)
 	if err != nil {
-		common.SysError("failed to get token by key: " + err.Error())
+		common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
 		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
 		return
 	}
@@ -169,43 +307,66 @@ func GetTokenUsage(c *gin.Context) {
 		expiredAt = 0
 	}
 
+	data := gin.H{
+		"object":               "token_usage",
+		"name":                 token.Name,
+		"total_granted":        token.RemainQuota + token.UsedQuota,
+		"total_used":           token.UsedQuota,
+		"total_available":      token.RemainQuota,
+		"unlimited_quota":      token.UnlimitedQuota,
+		"model_limits":         token.GetModelLimitsMap(),
+		"model_limits_enabled": token.ModelLimitsEnabled,
+		"expires_at":           expiredAt,
+	}
+	// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
+	if token.AllowUserQuotaQuery {
+		userQuota, err := model.GetUserQuota(token.UserId, false)
+		var userUsedQuota int
+		if err == nil {
+			userUsedQuota, err = model.GetUserUsedQuota(token.UserId)
+		}
+		if err != nil {
+			common.SysError(common.LogText("failed to get user quota: %s", err.Error()))
+			common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+			return
+		}
+		data["user_quota"] = gin.H{
+			"total_available": userQuota,
+			"total_used":      userUsedQuota,
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"code":    true,
 		"message": "ok",
-		"data": gin.H{
-			"object":               "token_usage",
-			"name":                 token.Name,
-			"total_granted":        token.RemainQuota + token.UsedQuota,
-			"total_used":           token.UsedQuota,
-			"total_available":      token.RemainQuota,
-			"unlimited_quota":      token.UnlimitedQuota,
-			"model_limits":         token.GetModelLimitsMap(),
-			"model_limits_enabled": token.ModelLimitsEnabled,
-			"expires_at":           expiredAt,
-		},
+		"data":    data,
 	})
 }
 
 func AddToken(c *gin.Context) {
-	token := model.Token{}
-	err := c.ShouldBindJSON(&token)
+	request := tokenRequest{}
+	err := c.ShouldBindJSON(&request)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	// tokenOf 回填被 request.DeptId 遮蔽的 dept_id；创建语义下未传即 0。
+	token := request.tokenOf()
 	if len(token.Name) > 50 {
-		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
+		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
+	params := tokenAuditParams(c)
+	params["name"] = token.Name
 	// 非无限额度时，检查额度值是否超出有效范围
 	if !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
+			common.ApiErrorT(c, "Quota value cannot be negative")
 			return
 		}
-		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
+		maxQuotaValue := maxTokenQuota()
 		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
+			common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
 			return
 		}
 	}
@@ -223,16 +384,21 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	if int(count) >= maxTokens {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": fmt.Sprintf("已达到最大令牌数量限制 (%d)", maxTokens),
-		})
+		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
+	}
+	if token.Group == "auto" {
+		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+			return
+		}
+	} else {
+		token.CrossGroupRetry = false
+		_ = token.SetAutoGroups(nil)
 	}
 	key, err := common.GenerateKey()
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgTokenGenerateFailed)
-		common.SysLog("failed to generate token key: " + err.Error())
+		common.ApiErrorT(c, "Failed to generate token")
+		common.SysLog(common.LogText("failed to generate token key: %s", err.Error()))
 		return
 	}
 	if !applyAdminTokenPolicy(c, &token) {
@@ -266,13 +432,19 @@ func AddToken(c *gin.Context) {
 		ChannelRouteId:      token.ChannelRouteId,
 		Groups:              token.Groups,
 		SmartRouteEnabled:   token.SmartRouteEnabled,
+		// 上游新增：令牌级 auto 分组快照，由上面的 setTokenAutoGroups 写入 token。
+		// 不带进 cleanToken 的话这份选择不会落库。
+		AutoGroups: token.AutoGroups,
 	}
 	cleanToken.NormalizeGroups()
+	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
 	err = cleanToken.Insert()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	params["id"] = cleanToken.Id
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -282,44 +454,51 @@ func AddToken(c *gin.Context) {
 func DeleteToken(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
-	err := model.DeleteTokenById(id, userId)
+	token, err := model.GetTokenByIds(id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	params := tokenAuditParams(c)
+	params["id"], params["name"] = token.Id, token.Name
+	err = token.Delete()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 	})
 }
 
-type tokenUpdateRequest struct {
-	model.Token
-	TraceDisabled *bool `json:"trace_disabled"`
-}
-
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	var req tokenUpdateRequest
-	err := c.ShouldBindJSON(&req)
-	token := req.Token
+	request := tokenRequest{}
+	err := c.ShouldBindJSON(&request)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	token := request.Token
+	params := tokenAuditParams(c)
+	if token.Id > 0 {
+		params["id"] = token.Id
+	}
 	if len(token.Name) > 50 {
-		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
+		common.ApiErrorT(c, "Token name is too long")
 		return
 	}
 	if !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
+			common.ApiErrorT(c, "Quota value cannot be negative")
 			return
 		}
-		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
+		maxQuotaValue := maxTokenQuota()
 		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
+			common.ApiErrorT(c, "Quota value exceeds valid range, maximum is {{max}}", map[string]any{"max": logger.FormatQuota(maxQuotaValue)})
 			return
 		}
 	}
@@ -328,13 +507,15 @@ func UpdateToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	params["name"] = cleanToken.Name
+	previous := *cleanToken
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
-			common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
+			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
 			return
 		}
 		if cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
-			common.ApiErrorI18n(c, i18n.MsgTokenExhaustedCannotEable)
+			common.ApiErrorT(c, "Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
 			return
 		}
 	}
@@ -344,11 +525,9 @@ func UpdateToken(c *gin.Context) {
 		if !applyAdminTokenPolicy(c, &token) {
 			return
 		}
+		// 未带 dept_id 时保留原归属；带了就按传入值（显式 0 = 移出部门）。
+		deptId := request.resolveDeptId(cleanToken.DeptId)
 		// 部门额度校验
-		deptId := token.DeptId
-		if deptId == 0 {
-			deptId = cleanToken.DeptId
-		}
 		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
 			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
 				return
@@ -370,25 +549,69 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
 		cleanToken.AllowIps = token.AllowIps
+		if request.AllowUserQuotaQuery != nil {
+			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
+		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.Groups = token.Groups
-		cleanToken.DeptId = token.DeptId
+		cleanToken.DeptId = deptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
-		if req.TraceDisabled != nil {
-			cleanToken.TraceDisabled = *req.TraceDisabled
+		if request.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *request.TraceDisabled
 		}
 		cleanToken.NormalizeGroups()
+		// 上游：非 auto 分组时清掉 auto 快照与跨组重试；auto 且本次请求显式带了
+		// auto_groups 才重设（AutoGroups.Set 区分「未传」与「传空数组」）。
+		// 注意这段要放在 CrossGroupRetry 赋值之后，否则非 auto 的清零会被覆盖。
+		if token.Group != "auto" {
+			cleanToken.CrossGroupRetry = false
+			_ = cleanToken.SetAutoGroups(nil)
+		} else if request.AutoGroups.Set {
+			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+				return
+			}
+		}
 	}
 	err = cleanToken.Update()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	params["name"] = cleanToken.Name
+	if statusOnly != "" {
+		params["from"], params["to"] = previous.Status, cleanToken.Status
+	} else {
+		changedFields := []string{}
+		for _, field := range []struct {
+			name    string
+			changed bool
+		}{
+			{"name", previous.Name != cleanToken.Name},
+			{"expired_time", previous.ExpiredTime != cleanToken.ExpiredTime},
+			{"remain_quota", previous.RemainQuota != cleanToken.RemainQuota},
+			{"unlimited_quota", previous.UnlimitedQuota != cleanToken.UnlimitedQuota},
+			{"model_limits_enabled", previous.ModelLimitsEnabled != cleanToken.ModelLimitsEnabled},
+			{"model_limits", previous.ModelLimits != cleanToken.ModelLimits},
+			{"allow_ips", (previous.AllowIps == nil) != (cleanToken.AllowIps == nil) ||
+				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
+			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
+			{"trace_disabled", previous.TraceDisabled != cleanToken.TraceDisabled},
+			{"group", previous.Group != cleanToken.Group},
+			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
+			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
+		} {
+			if field.changed {
+				changedFields = append(changedFields, field.name)
+			}
+		}
+		params["changed_fields"] = changedFields
+	}
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -455,8 +678,13 @@ func validateTokenQuotaAgainstDept(c *gin.Context, deptId int, excludeTokenId in
 
 func DeleteTokenBatch(c *gin.Context) {
 	tokenBatch := TokenBatch{}
-	if err := c.ShouldBindJSON(&tokenBatch); err != nil || len(tokenBatch.Ids) == 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+	if err := c.ShouldBindJSON(&tokenBatch); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	params := tokenBatchAuditParams(c, tokenBatch.Ids)
+	if len(tokenBatch.Ids) == 0 {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	userId := c.GetInt("id")
@@ -465,6 +693,8 @@ func DeleteTokenBatch(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	params["count"] = count
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -474,12 +704,17 @@ func DeleteTokenBatch(c *gin.Context) {
 
 func GetTokenKeysBatch(c *gin.Context) {
 	tokenBatch := TokenBatch{}
-	if err := c.ShouldBindJSON(&tokenBatch); err != nil || len(tokenBatch.Ids) == 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+	if err := c.ShouldBindJSON(&tokenBatch); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	params := tokenBatchAuditParams(c, tokenBatch.Ids)
+	if len(tokenBatch.Ids) == 0 {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if len(tokenBatch.Ids) > 100 {
-		common.ApiErrorI18n(c, i18n.MsgBatchTooMany, map[string]any{"Max": 100})
+		common.ApiErrorT(c, "Too many items in batch request, maximum is {{max}}", map[string]any{"max": 100})
 		return
 	}
 	userId := c.GetInt("id")
@@ -489,9 +724,14 @@ func GetTokenKeysBatch(c *gin.Context) {
 		return
 	}
 	keysMap := make(map[int]string)
+	returnedIDs := make([]int, 0, len(tokens))
 	for _, t := range tokens {
 		keysMap[t.Id] = t.GetFullKey()
+		returnedIDs = append(returnedIDs, t.Id)
 	}
+	params["count"] = len(tokens)
+	params["returned_ids"] = returnedIDs
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{"keys": keysMap})
 }
 
@@ -515,9 +755,9 @@ func applyAdminTokenPolicy(c *gin.Context, token *model.Token) bool {
 }
 
 // buildMaskedTokenResponsesForAdmin 管理员视图：复用 buildMaskedTokenResponses + 批量填充 username
-func buildMaskedTokenResponsesForAdmin(tokens []*model.Token) []*model.Token {
+func buildMaskedTokenResponsesForAdmin(tokens []*model.Token) []*tokenResponse {
 	if len(tokens) == 0 {
-		return []*model.Token{}
+		return []*tokenResponse{}
 	}
 
 	// 复用现有逻辑：填充 dept_name + 掩码 key
@@ -627,12 +867,14 @@ func UpdateTokenAdmin(c *gin.Context) {
 	}
 
 	statusOnly := c.Query("status_only")
-	var req tokenUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// 绑到 tokenRequest 而非裸 model.Token：需要 DeptId 指针区分“未传”和显式 0，
+	// 否则不带 dept_id 的管理员编辑会把令牌静默踢出部门（同 UpdateToken）。
+	request := tokenRequest{}
+	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	token := req.Token
+	token := request.Token
 
 	if len(token.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
@@ -644,7 +886,7 @@ func UpdateTokenAdmin(c *gin.Context) {
 			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
 			return
 		}
-		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
+		maxQuotaValue := maxTokenQuota()
 		if token.RemainQuota > maxQuotaValue {
 			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
 			return
@@ -676,11 +918,9 @@ func UpdateTokenAdmin(c *gin.Context) {
 		if !applyAdminTokenPolicy(c, &token) {
 			return
 		}
+		// 未带 dept_id 时保留原归属；带了就按传入值（显式 0 = 移出部门）。
+		deptId := request.resolveDeptId(cleanToken.DeptId)
 		// 部门额度校验
-		deptId := token.DeptId
-		if deptId == 0 {
-			deptId = cleanToken.DeptId
-		}
 		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
 			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
 				return
@@ -703,14 +943,14 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.Groups = token.Groups
-		cleanToken.DeptId = token.DeptId
+		cleanToken.DeptId = deptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
-		if req.TraceDisabled != nil {
-			cleanToken.TraceDisabled = *req.TraceDisabled
+		if request.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *request.TraceDisabled
 		}
 		cleanToken.NormalizeGroups()
 	}
@@ -769,8 +1009,8 @@ func applyTokenQuotaAdjust(c *gin.Context, token *model.Token, delta int, req Ad
 	}
 
 	if delta > 0 {
-		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
-		if token.RemainQuota+delta > maxQuotaValue {
+		maxQuotaValue := maxTokenQuota()
+		if delta > common.MaxWalletQuota || token.RemainQuota < -common.MaxWalletQuota || token.RemainQuota > maxQuotaValue-delta {
 			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
 			return
 		}
@@ -917,17 +1157,27 @@ func recordAdminTokenKeyAccess(c *gin.Context, action string, ownerId int, token
 		return // 自己访问自己的令牌不记录，避免噪音
 	}
 	adminName := c.GetString("username")
+	// 上游把 adminInfo 从裸 map 换成了结构化的 *AuditAdminInfo + *AuditOperation：
+	// 管理员身份进 AdminInfo，被操作对象进 Op.Params，并传入 gin.Context 以便
+	// 记录 actor role / request id。原先放在 map 里的 admin_id / admin_name 由
+	// AdminInfo 承载，不再手工拼 key。
 	model.RecordLogWithAdminInfo(ownerId, model.LogTypeManage,
 		fmt.Sprintf("管理员 %s(ID:%d) 查看了令牌 %s(ID:%d) 的明文密钥",
 			adminName, adminId, tokenName, tokenId),
-		map[string]interface{}{
-			"admin_id":   adminId,
-			"admin_name": adminName,
-			"action":     action,
-			"token_id":   tokenId,
-			"token_name": tokenName,
-			"ip":         c.ClientIP(),
-		})
+		&model.AuditAdminInfo{
+			AdminID:       adminId,
+			AdminUsername: adminName,
+			AdminRole:     c.GetInt("role"),
+		},
+		&model.AuditOperation{
+			Action: action,
+			Params: model.AuditFields{
+				"token_id":   tokenId,
+				"token_name": tokenName,
+				"ip":         c.ClientIP(),
+			},
+		},
+		c)
 }
 
 // GetTokenKeyAdmin 管理员跨用户获取单个令牌的明文密钥

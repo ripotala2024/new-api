@@ -282,7 +282,7 @@ const (
 )
 
 // CurrencyConfig 是主站 GET /api/status 的计费展示配置子集，字段含义与主站前端
-// web/default/src/lib/currency.ts 的 getCurrencyDisplay 一致：
+// web/src/lib/currency.ts 的 getCurrencyDisplay 一致：
 //
 //	显示值 = quota / QuotaPerUnit * 汇率
 //

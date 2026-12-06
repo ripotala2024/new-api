@@ -8,11 +8,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +47,15 @@ func TestResponseText2Usage_RespectsChannelEstimateTokenBilling(t *testing.T) {
 
 func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.TokenDept{}, &model.Channel{}, &model.Log{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+	oldDB, oldLogs, oldRedis, oldBatch := model.DB, model.LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled
+	model.DB, model.LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = db, db, false, false
+	t.Cleanup(func() { model.DB, model.LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = oldDB, oldLogs, oldRedis, oldBatch; _ = sqlDB.Close() })
 
 	previousClient, previousWaits := httpClient, upstreamUsageBackfillWaits
 	httpClient = &http.Client{Timeout: time.Second}
@@ -64,7 +75,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 
 	seedAccount := func(t *testing.T, id int, quota int) (*model.User, *model.Token, *model.TokenDept, *model.Channel) {
 		t.Helper()
-		user := &model.User{Id: id, Username: "u_est_" + string(rune('a'+id)), Quota: quota, Status: common.UserStatusEnabled}
+		user := &model.User{Id: id, Username: "u_est_" + string(rune('a'+id)), AffCode: "est-fixture-" + string(rune('a'+id)), Quota: quota, Status: common.UserStatusEnabled}
 		require.NoError(t, model.DB.Create(user).Error)
 		dept := &model.TokenDept{Id: id, UserId: id, Name: "dept", QuotaLimit: 100000, UsedQuota: 0, Status: common.TokenStatusEnabled}
 		require.NoError(t, model.DB.Create(dept).Error)
@@ -99,6 +110,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 			OriginModelName:             "gpt-4o",
 			StartTime:                   time.Now(),
 			DisableEstimateTokenBilling: true,
+			DeferredTokenReservation: true,
 			PriceData: types.PriceData{
 				ModelRatio:      1,
 				CompletionRatio: 2,
@@ -109,7 +121,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 				ChannelBaseUrl:       upstream.URL,
 				ApiKey:               "sk-up",
 				UpstreamModelName:    "gpt-4o",
-				EstimateTokenBilling: false,
+				EstimateTokenBilling: common.GetPointer(false),
 			},
 		}
 
@@ -162,6 +174,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 			OriginModelName:             "gpt-4o",
 			StartTime:                   time.Now(),
 			DisableEstimateTokenBilling: true,
+			DeferredTokenReservation: true,
 			PriceData: types.PriceData{
 				ModelRatio:      1,
 				CompletionRatio: 2,
@@ -172,7 +185,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 				ChannelBaseUrl:       upstream.URL,
 				ApiKey:               "sk-up",
 				UpstreamModelName:    "gpt-4o",
-				EstimateTokenBilling: false,
+				EstimateTokenBilling: common.GetPointer(false),
 			},
 		}
 
@@ -212,6 +225,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 			OriginModelName:             "gpt-4o",
 			StartTime:                   time.Now(),
 			DisableEstimateTokenBilling: true,
+			DeferredTokenReservation: true,
 			PriceData: types.PriceData{
 				ModelRatio:      1,
 				CompletionRatio: 2,
@@ -220,7 +234,7 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 			ChannelMeta: &relaycommon.ChannelMeta{
 				ChannelId:            channel.Id,
 				UpstreamModelName:    "gpt-4o",
-				EstimateTokenBilling: false,
+				EstimateTokenBilling: common.GetPointer(false),
 			},
 		}
 
@@ -239,4 +253,13 @@ func TestPostTextConsumeQuota_EstimateTokenBillingDisabled(t *testing.T) {
 		require.NoError(t, model.DB.First(&gotDept, dept.Id).Error)
 		assert.Equal(t, 700, gotDept.UsedQuota)
 	})
+}
+
+func TestDeferredEstimateReservationRetainsFixedPricingAndRetryChecks(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyChannelEstimateTokenBilling, false)
+	info := &relaycommon.RelayInfo{DeferredTokenReservation: true, PriceData: types.PriceData{QuotaToPreConsume: 100}}
+	require.Nil(t, PrepareTieredBillingForSelectedGroup(c, info))
+	assert.Nil(t, info.Billing, "disabled channel must not reserve a local estimate")
+	require.NotNil(t, ValidateDeferredTokenBilling(info, -1))
 }

@@ -2,9 +2,12 @@ package qiniuvideo
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
 )
 
 // TaskAdaptor 对接七牛 AI 推理平台的 fal.ai 兼容队列协议。
@@ -28,22 +30,29 @@ import (
 //  3. 状态与结果分属两个地址：{id}/status 查进度，{id} 取结果
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
-	ChannelType int
-	apiKey      string
-	baseURL     string
+	apiKey  string
+	baseURL string
 }
 
+var _ channel.TaskAdaptor = (*TaskAdaptor)(nil)
+
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
-	a.ChannelType = info.ChannelType
 	a.baseURL = strings.TrimRight(info.ChannelBaseUrl, "/")
 	a.apiKey = info.ApiKey
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionTextGenerate); taskErr != nil {
+	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionTextToVideo); taskErr != nil {
 		return taskErr
 	}
-	return validateUpstreamEnums(c)
+	req, err := relaycommon.GetTaskRequest(c)
+	if err != nil {
+		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+	}
+	if _, err := parseRequestedDuration(&req); err != nil {
+		return service.TaskErrorWrapperLocal(err, "invalid_seconds", http.StatusBadRequest)
+	}
+	return validateUpstreamEnums(&req)
 }
 
 // validateUpstreamEnums 前置拦截上游有枚举校验的参数。
@@ -52,21 +61,16 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 // 那种失败不生成 task_id，既不落 tasks 表也不产生消费日志，客户报障时后台
 // 查不到任何痕迹（实测 aspect_ratio='INVALID' 即如此）。在本地拦下可以省掉
 // 一次无效上游往返，并给出比上游英文报错更明确的提示。
-func validateUpstreamEnums(c *gin.Context) *dto.TaskError {
-	var req relaycommon.TaskSubmitReq
-	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
-		// 请求体解析失败交由后续环节处理，此处不重复报错。
-		return nil
-	}
-	if ratio := resolveAspectRatio(&req); ratio != "" &&
-		!common.StringsContains(supportedAspectRatios, ratio) {
+func validateUpstreamEnums(req *relaycommon.TaskSubmitReq) *dto.TaskError {
+	if ratio := resolveAspectRatio(req); ratio != "" &&
+		!slices.Contains(supportedAspectRatios, ratio) {
 		return service.TaskErrorWrapperLocal(
 			fmt.Errorf("aspect_ratio 仅支持 %s，收到 %q",
 				strings.Join(supportedAspectRatios, "、"), ratio),
 			"invalid_aspect_ratio", http.StatusBadRequest)
 	}
-	if res := resolveResolution(&req); res != "" &&
-		!common.StringsContains(supportedResolutions, res) {
+	if res := resolveResolution(req); res != "" &&
+		!slices.Contains(supportedResolutions, res) {
 		return service.TaskErrorWrapperLocal(
 			fmt.Errorf("resolution 仅支持 %s，收到 %q",
 				strings.Join(supportedResolutions, "、"), res),
@@ -85,6 +89,9 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	if modelName == "" {
 		return "", errors.New("upstream model name is empty")
 	}
+	if !isQueuePathSegment(modelName) || !isQueuePathSegment(queryModelPath(modelName)) {
+		return "", errors.New("invalid Qiniu upstream model name")
+	}
 	return a.baseURL + queuePathPrefix + submitModelPath(modelName), nil
 }
 
@@ -92,24 +99,24 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 //
 // 上游对 Authorization 的三种形式（裸 key、Bearer、Key 前缀）均接受，
 // 这里取裸值以对齐七牛官方示例。
-func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
+func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
 	req.Header.Set("Authorization", a.apiKey)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	return nil
 }
 
-func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
+func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, _ *relaycommon.RelayInfo) (io.Reader, error) {
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
-		return nil, errors.Wrap(err, "get_task_request_failed")
+		return nil, fmt.Errorf("get_task_request_failed: %w", err)
 	}
 
 	payload := buildRequestPayload(&req)
 
 	body, err := common.Marshal(payload)
 	if err != nil {
-		return nil, errors.Wrap(err, "marshal_request_body_failed")
+		return nil, fmt.Errorf("marshal_request_body_failed: %w", err)
 	}
 	return bytes.NewReader(body), nil
 }
@@ -174,53 +181,50 @@ func (a *TaskAdaptor) GetChannelName() string {
 	return "qiniu_video"
 }
 
-func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *dto.TaskError) {
+func (a *TaskAdaptor) ParseResponse(_ *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*channel.TaskSubmitResponse, *dto.TaskError) {
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
-		return
+		return nil, service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusBadGateway)
 	}
-	_ = resp.Body.Close()
 
 	var submitResp submitResponse
 	if err := common.Unmarshal(responseBody, &submitResp); err != nil {
-		taskErr = service.TaskErrorWrapper(
-			errors.Wrapf(err, "body: %s", responseBody),
-			"unmarshal_response_body_failed", http.StatusInternalServerError)
-		return
+		return nil, service.TaskErrorWrapper(err, "unmarshal_response_body_failed", http.StatusBadGateway)
 	}
 
-	if submitResp.RequestID == "" {
-		// 带上上游原因，便于区分并发超限（429 concurrent_limit_exceeded_error）
-		// 与模型不可用（model not found or disabled）。
-		reason := firstNonEmpty(extractErrorMessage(responseBody), "request_id is empty")
-		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", reason), "invalid_response", http.StatusInternalServerError)
-		return
+	if !isQueuePathSegment(submitResp.RequestID) {
+		reason := firstNonEmpty(extractErrorMessage(responseBody), "invalid or missing request_id")
+		return nil, service.TaskErrorWrapper(errors.New(reason), "invalid_response", http.StatusBadGateway)
 	}
 
 	// 对客户端只暴露平台任务 ID，不透上游 request_id。
-	c.JSON(http.StatusOK, gin.H{"request_id": info.PublicTaskID, "task_id": info.PublicTaskID})
-	return submitResp.RequestID, responseBody, nil
+	return &channel.TaskSubmitResponse{
+		UpstreamTaskID: submitResp.RequestID,
+		TaskData:       responseBody,
+		ClientResponse: gin.H{"request_id": info.PublicTaskID, "task_id": info.PublicTaskID},
+	}, nil
 }
 
 // FetchTask 查询任务。
 //
 // 先打 {id}/status 拿状态；完成后再打 {id} 取视频地址。两段式查询无法合并：
 // status 在未完成时返回 202 且不含结果，结果地址在未完成时返回的是进度体。
-func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy string) (*http.Response, error) {
-	taskID, ok := body["task_id"].(string)
-	if !ok || strings.TrimSpace(taskID) == "" {
-		return nil, fmt.Errorf("invalid task_id")
+func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy string) (*http.Response, error) {
+	if task == nil {
+		return nil, errors.New("missing Qiniu task")
+	}
+	taskID := task.GetUpstreamTaskID()
+	if !isQueuePathSegment(taskID) {
+		return nil, errors.New("invalid Qiniu task_id")
 	}
 
-	modelName, _ := body["model"].(string)
-	modelName = strings.TrimSpace(modelName)
-	if modelName == "" {
+	modelName := queryModelPath(task.Properties.UpstreamModelName)
+	if !isQueuePathSegment(modelName) {
 		// 轮询上下文缺失模型名时无法拼出队列路径，这是配置问题而非瞬时错误。
-		return nil, fmt.Errorf("model name is required to build qiniu queue url")
+		return nil, errors.New("a valid upstream model name is required to build a Qiniu queue URL")
 	}
 
-	root := strings.TrimRight(baseUrl, "/") + queuePathPrefix + queryModelPath(modelName) + requestsPathSegment + taskID
+	root := strings.TrimRight(baseURL, "/") + queuePathPrefix + url.PathEscape(modelName) + requestsPathSegment + url.PathEscape(taskID)
 
 	client, err := service.GetHttpClientWithProxy(proxy)
 	if err != nil {
@@ -233,7 +237,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	}
 
 	// 202 表示仍在队列或执行中，直接把进度响应交给 ParseTaskResult。
-	if statusResp.StatusCode == http.StatusAccepted {
+	if statusResp.StatusCode == http.StatusAccepted || statusResp.StatusCode/100 != 2 {
 		return statusResp, nil
 	}
 
@@ -254,7 +258,17 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	}
 
 	// 完成后取结果体，里面有 url 与真实 duration（计费纠偏依赖后者）。
-	return doGet(client, root, key)
+	resultResp, err := doGet(client, root, key)
+	if err != nil {
+		return nil, err
+	}
+	// The queue confirmed completion. A missing result object on the second
+	// request must not be interpreted as a missing task and refunded immediately.
+	if resultResp.StatusCode == http.StatusNotFound || resultResp.StatusCode == http.StatusGone {
+		_ = resultResp.Body.Close()
+		return rebuildResponse(statusResp, statusBody), nil
+	}
+	return resultResp, nil
 }
 
 func doGet(client *http.Client, url, key string) (*http.Response, error) {
@@ -277,7 +291,7 @@ func rebuildResponse(resp *http.Response, body []byte) *http.Response {
 //
 // 两种形状都可能到达：未完成时是 {status,queue_position}，完成时是 {video:{...}}。
 // 以 video.url 是否存在作为首要判据，再回落到 status 字段。
-func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {
+func (a *TaskAdaptor) ParseTaskResult(_ *model.Task, _ *http.Response, respBody []byte) (*relaycommon.TaskInfo, error) {
 	taskResult := relaycommon.TaskInfo{Code: 0}
 
 	// 结果体优先：拿到 url 即可判定成功，无需再看 status。
@@ -291,7 +305,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 
 	var status statusResponse
 	if err := common.Unmarshal(respBody, &status); err != nil {
-		return nil, errors.Wrap(err, "unmarshal task result failed")
+		return nil, fmt.Errorf("unmarshal task result failed: %w", err)
 	}
 
 	switch strings.ToUpper(strings.TrimSpace(status.Status)) {

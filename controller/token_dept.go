@@ -214,6 +214,17 @@ func UpdateTokenDeptTokens(c *gin.Context) {
 		return
 	}
 
+	// Capture the source depts BEFORE reassigning: a token pulled in from another
+	// dept would otherwise leave that dept's used_quota still counting its usage,
+	// permanently over-reserving the source dept's budget. Startup's
+	// RecalcAllTokenDeptUsedQuotas masked this (a restart self-heals), but the
+	// drift persists for the whole uptime.
+	affectedDeptIds, err := model.GetDeptIdsOfTokens(req.TokenIds, userId)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
+		return
+	}
+
 	if err := model.UnlinkTokensFromDept(id); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
 		return
@@ -226,9 +237,21 @@ func UpdateTokenDeptTokens(c *gin.Context) {
 		}
 	}
 
-	if err := model.RecalcTokenDeptUsedQuota(id); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
-		return
+	// Always recalc the target dept, plus every source dept we took tokens from.
+	recalcIds := append([]int{id}, affectedDeptIds...)
+	seen := make(map[int]bool, len(recalcIds))
+	for _, deptId := range recalcIds {
+		if deptId <= 0 || seen[deptId] {
+			continue
+		}
+		seen[deptId] = true
+		if err := model.RecalcTokenDeptUsedQuota(deptId); err != nil {
+			common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
+			return
+		}
+		if common.RedisEnabled {
+			_ = model.CacheDeleteTokenDept(deptId)
+		}
 	}
 	common.ApiSuccess(c, nil)
 }

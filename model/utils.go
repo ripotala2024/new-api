@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -23,9 +24,13 @@ const (
 
 var batchUpdateStores []map[int]int
 var batchUpdateLocks []sync.Mutex
+// batchUpdateBarrier prevents a reconciliation transaction from racing with
+// in-memory batch deltas. Normal writers take the read side; reconciliation
+// briefly takes the write side after flushing pending deltas.
+var batchUpdateBarrier sync.RWMutex
 
 func init() {
-	for i := 0; i < BatchUpdateTypeCount; i++ {
+	for range BatchUpdateTypeCount {
 		batchUpdateStores = append(batchUpdateStores, make(map[int]int))
 		batchUpdateLocks = append(batchUpdateLocks, sync.Mutex{})
 	}
@@ -41,19 +46,38 @@ func InitBatchUpdater() {
 }
 
 func addNewRecord(type_ int, id int, value int) {
+	batchUpdateBarrier.RLock()
+	defer batchUpdateBarrier.RUnlock()
 	batchUpdateLocks[type_].Lock()
 	defer batchUpdateLocks[type_].Unlock()
-	if _, ok := batchUpdateStores[type_][id]; !ok {
+	old, ok := batchUpdateStores[type_][id]
+	if !ok {
 		batchUpdateStores[type_][id] = value
-	} else {
-		batchUpdateStores[type_][id] += value
+		return
 	}
+
+	sum := old + value
+	if (value > 0 && sum < old) || (value < 0 && sum > old) {
+		common.SysError(common.LogText("batch update overflow: type=%d id=%d old=%d value=%d", type_, id, old, value))
+		if value > 0 {
+			sum = math.MaxInt
+		} else {
+			sum = math.MinInt
+		}
+	}
+	batchUpdateStores[type_][id] = sum
 }
 
 func batchUpdate() {
+	batchUpdateBarrier.Lock()
+	defer batchUpdateBarrier.Unlock()
+	batchUpdateLocked()
+}
+
+func batchUpdateLocked() {
 	// check if there's any data to update
 	hasData := false
-	for i := 0; i < BatchUpdateTypeCount; i++ {
+	for i := range BatchUpdateTypeCount {
 		batchUpdateLocks[i].Lock()
 		if len(batchUpdateStores[i]) > 0 {
 			hasData = true
@@ -67,9 +91,9 @@ func batchUpdate() {
 		return
 	}
 
-	common.SysLog("batch update started")
+	common.SysLog(common.LogText("batch update started"))
 	stores := make([]map[int]int, BatchUpdateTypeCount)
-	for i := 0; i < BatchUpdateTypeCount; i++ {
+	for i := range BatchUpdateTypeCount {
 		batchUpdateLocks[i].Lock()
 		stores[i] = batchUpdateStores[i]
 		batchUpdateStores[i] = make(map[int]int)
@@ -85,7 +109,7 @@ func batchUpdate() {
 			case BatchUpdateTypeTokenQuota:
 				err := increaseTokenQuota(key, value)
 				if err != nil {
-					common.SysLog("failed to batch update token quota: " + err.Error())
+					common.SysLog(common.LogText("failed to batch update token quota: %s", err.Error()))
 				}
 			case BatchUpdateTypeChannelUsedQuota:
 				updateChannelUsedQuota(key, value)
@@ -115,7 +139,21 @@ func batchUpdate() {
 	for key := range userIDs {
 		updateUserQuotaUsedQuotaAndRequestCount(key, userQuotaStore[key], usedQuotaStore[key], requestCountStore[key])
 	}
-	common.SysLog("batch update finished")
+	common.SysLog(common.LogText("batch update finished"))
+}
+
+// withBatchUpdateBarrier flushes the in-memory batch delta store and keeps
+// normal batch writers out while fn applies a correction. This makes a
+// reconciliation see all deltas that were already accepted by the batch mode
+// before it changes the same durable balances.
+func withBatchUpdateBarrier(fn func() error) error {
+	if !common.BatchUpdateEnabled {
+		return fn()
+	}
+	batchUpdateBarrier.Lock()
+	defer batchUpdateBarrier.Unlock()
+	batchUpdateLocked()
+	return fn()
 }
 
 func RecordExist(err error) (bool, error) {

@@ -20,6 +20,8 @@ type UsageReconciliation struct {
 	LogId        int    `json:"log_id"`
 	UserId       int    `json:"user_id"`
 	TokenId      int    `json:"token_id"`
+	TokenKey      string `json:"-" gorm:"type:varchar(512);default:''"`
+	TokenDeptId   int    `json:"token_dept_id" gorm:"default:0"`
 	ChannelId    int    `json:"channel_id"`
 	OperatorId   int    `json:"operator_id"`
 	OldQuota     int    `json:"old_quota"`
@@ -29,28 +31,16 @@ type UsageReconciliation struct {
 	CreatedAt    int64  `json:"created_at"`
 	OriginalLog  string `json:"-" gorm:"type:text;not null"`
 	CorrectedLog string `json:"-" gorm:"type:text;not null"`
+	// CacheSyncStatus records the durable post-commit cache projection. The
+	// financial SQL transaction is authoritative; a pending status is retried
+	// after a process crash instead of re-applying money.
+	CacheSyncStatus   string `json:"cache_sync_status" gorm:"type:varchar(16);default:'not_required';index"`
+	CacheSyncAttempts int    `json:"cache_sync_attempts" gorm:"default:0"`
+	CacheSyncError    string `json:"cache_sync_error,omitempty" gorm:"type:text"`
+	CacheSyncedAt     int64  `json:"cache_synced_at,omitempty"`
 }
 
 var ErrUsageReconciliationConflict = errors.New("usage reconciliation conflict")
-
-func UsageBackfillStatusFromOther(raw string) string {
-	var other struct {
-		AdminInfo struct {
-			UsageBackfill struct {
-				Status string `json:"status"`
-			} `json:"usage_backfill"`
-		} `json:"admin_info"`
-	}
-	if common.UnmarshalJsonStr(raw, &other) != nil {
-		return ""
-	}
-	switch other.AdminInfo.UsageBackfill.Status {
-	case "success", "failed", "skipped", "not_needed", "warning":
-		return other.AdminInfo.UsageBackfill.Status
-	default:
-		return ""
-	}
-}
 
 func GetLocalConsumeLogByRequestId(requestId string) (*Log, error) {
 	var rows []Log
@@ -89,8 +79,18 @@ func GetUsageReconciliation(requestId string) (*UsageReconciliation, error) {
 // totals atomically. It never increases request_count. Concurrent duplicates
 // return the winning receipt without executing another adjustment.
 func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageReconciliation, bool, error) {
-	if original.RequestId == "" || original.RequestId != corrected.RequestId || original.Quota < 0 || corrected.Quota < 0 {
+	if original == nil || corrected == nil || original.RequestId == "" ||
+		original.RequestId != corrected.RequestId || original.Id <= 0 || original.Id != corrected.Id ||
+		original.UserId <= 0 || original.UserId != corrected.UserId ||
+		original.TokenId <= 0 || original.TokenId != corrected.TokenId ||
+		original.ChannelId != corrected.ChannelId || original.SourceId != 0 || corrected.SourceId != 0 ||
+		original.Type != LogTypeConsume || corrected.Type != LogTypeConsume ||
+		original.Quota < 0 || corrected.Quota < 0 ||
+		original.Quota > common.MaxQuota || corrected.Quota > common.MaxQuota {
 		return nil, false, errors.New("invalid reconciliation")
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return nil, false, errors.New("usage reconciliation requires a transactional SQL log database")
 	}
 	before, err := common.Marshal(original)
 	if err != nil {
@@ -103,7 +103,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	receipt := &UsageReconciliation{RequestId: original.RequestId, LogId: original.Id, UserId: original.UserId,
 		TokenId: original.TokenId, ChannelId: original.ChannelId, OperatorId: operatorId,
 		OldQuota: original.Quota, NewQuota: corrected.Quota, Delta: corrected.Quota - original.Quota,
-		CreatedAt: time.Now().Unix(), OriginalLog: string(before), CorrectedLog: string(after)}
+		CreatedAt: time.Now().Unix(), OriginalLog: string(before), CorrectedLog: string(after),
+		CacheSyncStatus: usageReconciliationCacheSyncStatus()}
 	nonce := common.GetUUID()
 	receipt.OperationKey = nonce
 	var other struct {
@@ -116,10 +117,12 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if err := common.UnmarshalJsonStr(original.Other, &other); err != nil {
 		return nil, false, err
 	}
+	cacheFencePrepared := false
 	alreadyApplied := false
 	var token Token
 	var deptID int
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	apply := func() error {
+		return DB.Transaction(func(tx *gorm.DB) error {
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(receipt)
 		if insert.Error != nil {
 			return insert.Error
@@ -137,6 +140,35 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
 			return err
+		}
+		if receipt.TokenKey == "" {
+			receipt.TokenKey, receipt.TokenDeptId = token.Key, token.DeptId
+			if err := tx.Model(receipt).Updates(map[string]any{"token_key": receipt.TokenKey, "token_dept_id": receipt.TokenDeptId}).Error; err != nil {
+				return err
+			}
+		}
+		if receipt.TokenKey != token.Key || receipt.TokenDeptId != token.DeptId {
+			return fmt.Errorf("%w: token identity changed during reconciliation", ErrUsageReconciliationConflict)
+		}
+		if receipt.Delta != 0 && common.RedisEnabled {
+			// Redis is a projection, not the financial boundary. If the cache is
+			// unavailable (including during startup or a transient outage), keep
+			// the SQL correction in the same transaction and persist the failed
+			// projection for the retry worker. Mark the transaction as owning any
+			// partial fence before preparation so a later SQL rollback releases it.
+			cacheFencePrepared = true
+			if err := prepareUsageReconciliationCache(receipt); err != nil {
+				receipt.CacheSyncAttempts++
+				receipt.CacheSyncStatus = UsageReconciliationCacheSyncFailed
+				receipt.CacheSyncError = err.Error()
+				if updateErr := tx.Model(receipt).Updates(map[string]any{
+					"cache_sync_status":   receipt.CacheSyncStatus,
+					"cache_sync_attempts": receipt.CacheSyncAttempts,
+					"cache_sync_error":    receipt.CacheSyncError,
+				}).Error; updateErr != nil {
+					return updateErr
+				}
+			}
 		}
 		delta := receipt.Delta
 		if delta != 0 {
@@ -156,6 +188,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 				updates["quota"] = gorm.Expr("quota - ?", delta)
 				if delta > 0 {
 					userQuery = userQuery.Where("quota >= ?", delta)
+				} else if delta < 0 {
+					userQuery = userQuery.Where("quota <= ?", common.MaxWalletQuota+delta)
 				}
 			case "subscription":
 				var sub UserSubscription
@@ -215,25 +249,25 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			return tx.Model(receipt).Update("log_updated", true).Error
 		}
 		return nil
-	})
+		})
+	}
+	if common.BatchUpdateEnabled {
+		err = withBatchUpdateBarrier(apply)
+	} else {
+		err = apply()
+	}
 	if err != nil {
+		if cacheFencePrepared {
+			_ = releaseUsageReconciliationCacheFence(receipt)
+		}
 		return nil, false, err
 	}
-	if !alreadyApplied && common.RedisEnabled && receipt.Delta != 0 {
-		// Update cached quota by the same delta, preserving any concurrent/batched consumption.
-		if other.BillingSource == "" || other.BillingSource == "wallet" {
-			if err := cacheIncrUserQuota(original.UserId, int64(-receipt.Delta)); err != nil {
-				_ = InvalidateUserCache(original.UserId)
-			}
-		}
-		if err := cacheIncrTokenQuota(token.Key, int64(-receipt.Delta)); err != nil {
-			_ = cacheDeleteToken(token.Key)
-		}
-		if deptID > 0 {
-			if err := CacheIncrTokenDeptUsedQuota(deptID, int64(receipt.Delta)); err != nil {
-				_ = CacheDeleteTokenDept(deptID)
-			}
-		}
+	if receipt.CacheSyncStatus == UsageReconciliationCacheSyncPending || receipt.CacheSyncStatus == UsageReconciliationCacheSyncFailed {
+		// The SQL correction is already committed. Cache projection failures are
+		// durable and retried by the background worker; never apply money twice.
+		_ = SyncUsageReconciliationCache(receipt)
+	} else if cacheFencePrepared {
+		_ = releaseUsageReconciliationCacheFence(receipt)
 	}
 	return receipt, alreadyApplied, nil
 }
@@ -263,7 +297,10 @@ func projectUsageReconciliationLog(db *gorm.DB, receipt *UsageReconciliation) er
 			current.UsageBackfillStatus == corrected.UsageBackfillStatus {
 			return nil
 		}
-		if current.Quota != original.Quota {
+		originalWithRecovery, err := preserveUsageLookupRecovery(current.Other, original.Other)
+		if err != nil { return err }
+		if current.Quota != original.Quota || current.PromptTokens != original.PromptTokens ||
+			current.CompletionTokens != original.CompletionTokens || current.Other != originalWithRecovery {
 			return ErrUsageReconciliationConflict
 		}
 		result := row.Session(&gorm.Session{}).Where("quota = ? AND other = ?", current.Quota, current.Other).

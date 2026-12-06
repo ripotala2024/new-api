@@ -13,6 +13,7 @@ web/classic/dist
 web/node_modules
 web/dist
 .env
+/.env.local
 one-api
 new-api
 /__debug_bin*
@@ -172,6 +173,5 @@ docker-compose.override.yml
 
 # 本地临时数据与探测产物
 /tmp/
-
 # 调试脚本本地凭证
 /scripts/debug/.env

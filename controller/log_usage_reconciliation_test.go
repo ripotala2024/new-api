@@ -24,7 +24,7 @@ func setupUsageAdjustmentControllerTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.TokenDept{}))
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.TokenDept{}, &model.AuditLog{}))
 	oldDB, oldLogs, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
 	t.Cleanup(func() { model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogs, oldRedis })

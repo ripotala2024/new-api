@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 // MatchIntentRoute 按 exact > prefix > glob > regex > default 优先级匹配；同类型按列表先序。

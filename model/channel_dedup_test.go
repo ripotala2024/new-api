@@ -45,7 +45,7 @@ func TestGetRandomSatisfiedChannel_ExcludesUsedWithinTier(t *testing.T) {
 	})
 
 	for i := 0; i < 50; i++ {
-		ch, err := GetRandomSatisfiedChannel("g", "m", 0, "", map[int]bool{147: true})
+		ch, err := GetRandomSatisfiedChannel("g", "m", 0, nil, map[int]bool{147: true})
 		require.NoError(t, err)
 		require.NotNil(t, ch)
 		assert.Equal(t, 84, ch.Id, "excluded channel 147 must never be selected")
@@ -59,7 +59,7 @@ func TestGetRandomSatisfiedChannel_FallsToLowerTierWhenTopUsed(t *testing.T) {
 		2: {10, 100}, // lower tier
 	})
 
-	ch, err := GetRandomSatisfiedChannel("g", "m", 0, "", map[int]bool{1: true})
+	ch, err := GetRandomSatisfiedChannel("g", "m", 0, nil, map[int]bool{1: true})
 	require.NoError(t, err)
 	require.NotNil(t, ch)
 	assert.Equal(t, 2, ch.Id, "should fall back to lower priority tier when top tier is used")
@@ -72,7 +72,7 @@ func TestGetRandomSatisfiedChannel_AllUsedAllowsRepeat(t *testing.T) {
 		2: {10, 100},
 	})
 
-	ch, err := GetRandomSatisfiedChannel("g", "m", 0, "", map[int]bool{1: true, 2: true})
+	ch, err := GetRandomSatisfiedChannel("g", "m", 0, nil, map[int]bool{1: true, 2: true})
 	require.NoError(t, err)
 	require.NotNil(t, ch, "dedup must never block a retryable request")
 }
@@ -82,7 +82,7 @@ func TestGetRandomSatisfiedChannel_NilExcludeBehavesAsBefore(t *testing.T) {
 		1: {10, 100},
 	})
 
-	ch, err := GetRandomSatisfiedChannel("g", "m", 0, "", nil)
+	ch, err := GetRandomSatisfiedChannel("g", "m", 0, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, ch)
 	assert.Equal(t, 1, ch.Id)

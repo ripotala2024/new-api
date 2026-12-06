@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The catch-up PR validates its exact candidate. Other PRs validate the event
+# commit, including the committed merge for a closed-and-merged PR.
+jobs:
+  backend:
+    name: Backend vet, build, and test
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
+
+      - name: Check management script syntax
+        run: |
+          bash -n manage.sh
+          for file in scripts/manage/*.sh; do bash -n "$file"; done
+
+      - name: Create frontend embed placeholder
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+
+      - name: Vet root module
+        run: go vet ./...
+
+      - name: Vet relaykit independently
+        working-directory: relaykit
+        run: go vet ./...
+
+      - name: Vet tokenkit independently
+        working-directory: tokenkit
+        run: go vet ./...
+
+      - name: Vet pluginkit independently
+        working-directory: pluginkit
+        run: go vet ./...
+
+      - name: Build root module
+        run: go build ./...
+
+      - name: Build relaykit independently
+        working-directory: relaykit
+        run: go build ./...
+
+      - name: Build tokenkit independently
+        working-directory: tokenkit
+        run: go build ./...
+
+      - name: Build pluginkit independently
+        working-directory: pluginkit
+        run: go build ./...
+
+      - name: Test private cross-service route registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -count=1 -v ./router -run '^TestUpstreamPrivateRouteContract$' | tee "$RUNNER_TEMP/private-route-contract.log"
+          grep -q '^--- PASS: TestUpstreamPrivateRouteContract ' "$RUNNER_TEMP/private-route-contract.log"
+
+      - name: Test root, relaykit, tokenkit, and pluginkit modules
+        run: make test
+
+  frontend:
+    name: Frontend typecheck and test
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun check -b
+
+      - name: Build production frontend
+        run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Test
+        run: bun run test
+
+  integration-images:
+    name: Integration image build (${{ matrix.component }})
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: new-api
+            context: .
+            dockerfile: Dockerfile
+          - component: ops-site
+            context: ops-site
+            dockerfile: ops-site/Dockerfile
+          - component: analytics-site
+            context: analytics-site
+            dockerfile: analytics-site/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and verify the candidate image
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          image="integration-$COMPONENT:$CANDIDATE"
+          artifact="integration-$COMPONENT-$CANDIDATE-linux-amd64"
+          output="$RUNNER_TEMP/$artifact"
+          mkdir -p "$output"
+          if [ "$COMPONENT" = new-api ]; then
+            fixture=$(mktemp -d "$RUNNER_TEMP/new-api-build-context.XXXXXX")
+            mkdir -p "$fixture/input/web"
+            cp .dockerignore "$fixture/input/"
+            touch "$fixture/input/.env" "$fixture/input/.env.local" \
+              "$fixture/input/web/.env" "$fixture/input/web/.env.production.local" \
+              "$fixture/input/.env.example" "$fixture/input/web/.env.example"
+            printf 'FROM scratch\nCOPY . /\n' | docker buildx build \
+              --output "type=local,dest=$fixture/output" --file - "$fixture/input"
+            test -f "$fixture/output/.env.example"
+            test -f "$fixture/output/web/.env.example"
+            for path in .env .env.local web/.env web/.env.production.local; do
+              test ! -e "$fixture/output/$path"
+            done
+          fi
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=$CANDIDATE" \
+            --build-arg "VERSION=$CANDIDATE" \
+            --file "$DOCKERFILE" --tag "$image" "$CONTEXT"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$CANDIDATE"
+          if [ "$COMPONENT" = new-api ]; then
+            expected="$CANDIDATE"
+            docker run --rm --network none "$image" --version | tee "$output/version.txt"
+          else
+            expected="$COMPONENT $CANDIDATE"
+            docker run --rm --network none "$image" version | tee "$output/version.txt"
+          fi
+          grep -Fxq "$expected" "$output/version.txt"
+          docker image inspect --format '{"id":{{json .Id}},"tags":{{json .RepoTags}},"os":{{json .Os}},"architecture":{{json .Architecture}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}}}' "$image" | tee "$output/image.json"
+          cd "$output"
+          docker save "$image" | gzip -1 > "$artifact.tar.gz"
+          sha256sum "$artifact.tar.gz" > SHA256SUMS
+          {
+            echo "### $COMPONENT"
+            echo "- Candidate: \`$CANDIDATE\`"
+            echo "- Local image ID: \`$(docker image inspect --format '{{.Id}}' "$image")\`"
+            echo "- Archive: \`$artifact.tar.gz\`"
+            echo "- SHA-256: \`$(cut -d' ' -f1 SHA256SUMS)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the test image archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-${{ matrix.component }}-${{ github.event.pull_request.head.sha }}-linux-amd64
+          path: ${{ runner.temp }}/integration-${{ matrix.component }}-${{ github.event.pull_request.head.sha }}-linux-amd64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

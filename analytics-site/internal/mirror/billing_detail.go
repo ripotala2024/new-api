@@ -120,7 +120,8 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	b.CacheRead=tokenCount(d["cache_tokens"]);if b.CacheRead==nil&&intValue(r["cache_tokens"])>0{b.CacheRead=tokenCount(r["cache_tokens"])}
 	b.CacheWrite=tokenCount(d["cache_creation_tokens"]);if b.CacheWrite==nil&&intValue(r["cache_creation_tokens"])>0{b.CacheWrite=tokenCount(r["cache_creation_tokens"])}
 	five,one:=tokenCount(d["cache_creation_tokens_5m"]),tokenCount(d["cache_creation_tokens_1h"])
-	split:=valueOf(five)+valueOf(one)
+	twelve := tokenCount(d["cache_creation_tokens_12h"])
+	split := valueOf(five) + valueOf(one) + valueOf(twelve)
 	write:=valueOf(b.CacheWrite)
 	if split>write{write=split;b.CacheWrite=ptrInt(write)}
 	if normalized:=tokenCount(d["cache_write_tokens"]);normalized!=nil&&*normalized>write{b.CacheWrite=normalized;write=*normalized}
@@ -139,7 +140,17 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	if total:=tokenCount(d["input_tokens_total"]);total!=nil&&b.TotalInput!=nil&&*total!=*b.TotalInput{b.UncachedInput=nil;b.TotalInput=nil}
 	if intValue(r["type"])!=2 {b.Mode="not_consumption";b.Status="not_applicable";b.Reason="该日志不是消费结算记录。";return b}
 	billingMode:=textValue(d["billing_mode"])
+	if d["cache_creation_tokens_12h"] != nil && twelve == nil {
+		b.Reason = "12 小时缓存创建用量无效，无法可靠重算。"
+		return b
+	}
 	switch {
+	case tokenCount(d["usage_adjustment_new_quota"]) != nil:
+		b.Mode = "manual_adjustment"
+		b.Status = "not_applicable"
+		b.Reason = "本条日志已人工调账，费用以修正后的记录额度为准。"
+		b.Expression, b.MatchedTier = "", ""
+		return b
 	case billingMode=="tiered_expr":
 		b.Mode="tiered";b.Reason="按日志中记录的命中档位与表达式展示；缺少完整冻结的表达式执行上下文，不重算结算金额。";return b
 	case billingMode!=""&&billingMode!="ratio":
@@ -162,11 +173,19 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	if *b.CompletionTokens>0&&b.CompletionRatio==nil||*b.CacheRead>0&&b.CacheRatio==nil{
 		b.Reason="缺少有实际用量的输出或缓存读取倍率。";return b
 	}
-	if split>0&&b.UsageSemantic!="anthropic"{
-		b.Reason="存在分段缓存创建用量，但当前历史语义不支持可靠拆分。";return b
+	if (valueOf(five)+valueOf(one) > 0 && b.UsageSemantic != "anthropic") ||
+		(valueOf(twelve) > 0 && b.UsageSemantic != "inclusive") {
+		b.Reason = "存在分段缓存创建用量，但当前历史语义不支持可靠拆分。"
+		return b
 	}
-	if write>0&&write-split>0&&b.CacheCreationRatio==nil||valueOf(five)>0&&nonnegative(d["cache_creation_ratio_5m"])==nil||valueOf(one)>0&&nonnegative(d["cache_creation_ratio_1h"])==nil{
-		b.Reason="缺少有实际用量的缓存创建倍率。";return b
+	fiveRatio, oneRatio := nonnegative(d["cache_creation_ratio_5m"]), nonnegative(d["cache_creation_ratio_1h"])
+	twelveRatio := nonnegative(d["cache_creation_ratio_12h"])
+	if (write-split > 0 && b.CacheCreationRatio == nil) ||
+		(valueOf(five) > 0 && fiveRatio == nil) ||
+		(valueOf(one) > 0 && oneRatio == nil) ||
+		(valueOf(twelve) > 0 && twelveRatio == nil) {
+		b.Reason = "缺少有实际用量的缓存创建倍率。"
+		return b
 	}
 	base:=*b.ModelRatio*2 // Existing New API CSV pricing convention, USD / 1M.
 	if math.IsInf(base,0){return b}
@@ -182,8 +201,15 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	add("output","输出",*b.CompletionTokens,b.CompletionRatio)
 	add("cache_read","缓存读取",*b.CacheRead,b.CacheRatio)
 	if write-split>0||split==0{add("cache_write","缓存创建",write-split,b.CacheCreationRatio)}
-	if valueOf(five)>0{add("cache_write_5m","缓存创建 · 5 分钟",*five,nonnegative(d["cache_creation_ratio_5m"]))}
-	if valueOf(one)>0{add("cache_write_1h","缓存创建 · 1 小时",*one,nonnegative(d["cache_creation_ratio_1h"]))}
+	if valueOf(five) > 0 {
+		add("cache_write_5m", "缓存创建 · 5 分钟", *five, fiveRatio)
+	}
+	if valueOf(one) > 0 {
+		add("cache_write_1h", "缓存创建 · 1 小时", *one, oneRatio)
+	}
+	if valueOf(twelve) > 0 {
+		add("cache_write_12h", "缓存创建 · 12 小时", *twelve, twelveRatio)
+	}
 	if math.IsNaN(pre)||math.IsInf(pre,0)||math.IsNaN(post)||math.IsInf(post,0){
 		b.Lines=[]BillingLine{};b.Reason="历史倍率超出可计算范围。";return b
 	}
@@ -191,7 +217,7 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	// Tools/media/audio and additional ratios have their own settlement rules.
 	// Don't turn an incomplete base-price sum into a claim of billing error.
 	extras:=false
-	for _,k:=range []string{"image","web_search","file_search","audio","ws","audio_input_seperate_price","image_generation_call","has_other_ratios","violation_fee"}{if v,_:=d[k].(bool);v{extras=true}}
+	for _,k:=range []string{"image","web_search","file_search","audio","ws","audio_input_seperate_price","image_generation_call","has_other_ratios","has_tool_surcharges","violation_fee"}{if v,_:=d[k].(bool);v{extras=true}}
 	for _,k:=range []string{"audio_input","audio_output","fee_quota"}{if v,ok:=billingNumber(d[k]);ok&&*v>0{extras=true}}
 	if extras{b.Status="partial";b.DifferenceQuota=nil;b.Reason="存在额外计费项目或附加倍率；以下为可核实的 Token 基础费用，不与实际结算强行对账。"}
 	return b

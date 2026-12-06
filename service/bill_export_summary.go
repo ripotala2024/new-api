@@ -94,7 +94,9 @@ func billRowCounts(row billSnapshotRow) (billCounts, error) {
 	input := int64(row.Log.PromptTokens)
 	output := int64(row.Log.CompletionTokens)
 	read := int64(row.Aux.CacheTokens)
-	created := int64(row.Aux.CacheCreationTokens)
+	// Aggregate and TTL fields may describe the same cache writes.
+	created := max(int64(row.Aux.CacheCreationTokens), int64(row.Aux.CacheWriteTokens),
+		int64(row.Aux.CacheCreation5m)+int64(row.Aux.CacheCreation1h)+int64(row.Aux.CacheCreation12h))
 	if input < 0 || output < 0 || read < 0 || created < 0 {
 		return c, nil
 	}

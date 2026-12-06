@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -10,7 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -108,10 +109,12 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 }
 
 func buildReconciledUsageLog(log *model.Log, other map[string]any, usage *dto.Usage, backfill map[string]any, localCount bool, operatorID int) (*model.Log, error) {
-	newQuota, err := repriceReconciledUsage(log, other, usage)
+	usage = effectiveBillingUsage(usage)
+	replay, err := replayReconciledUsage(log, other, usage)
 	if err != nil {
 		return nil, err
 	}
+	newQuota := replay.quota
 	admin, _ := other["admin_info"].(map[string]any)
 	if admin == nil {
 		admin = map[string]any{}
@@ -132,6 +135,15 @@ func buildReconciledUsageLog(log *model.Log, other map[string]any, usage *dto.Us
 	other["cache_creation_tokens_5m"] = usage.ClaudeCacheCreation5mTokens
 	other["cache_creation_tokens_1h"] = usage.ClaudeCacheCreation1hTokens
 	other["cache_write_tokens"] = max(usage.PromptTokensDetails.CachedCreationTokens, usage.ClaudeCacheCreation5mTokens+usage.ClaudeCacheCreation1hTokens)
+	delete(other, "cache_creation_tokens_12h")
+	if replay.tierResult != nil {
+		clearReconciliationTierResult(other)
+		fields := model.NewLogOther()
+		InjectTieredBillingInfo(fields, &relaycommon.RelayInfo{TieredBillingSnapshot: replay.tierSnapshot}, replay.tierResult)
+		for key, value := range fields.Snapshot() {
+			other[key] = value
+		}
+	}
 	delete(other, "input_tokens_total")
 	if usage.InputTokens > 0 {
 		other["input_tokens_total"] = usage.InputTokens
@@ -161,11 +173,11 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 	if err != nil || amount.IsNegative() || amount.Exponent() < -6 || strings.ContainsAny(amountUSD, "eE") {
 		return nil, errors.New("amount_usd must be a non-negative decimal with at most 6 decimal places")
 	}
-	if inputTokens < 0 || cacheTokens < 0 || (cacheCreationTokens != nil && *cacheCreationTokens < 0) || (outputTokens != nil && *outputTokens < 0) {
+	if inputTokens < 0 || inputTokens > common.MaxQuota || cacheTokens < 0 || cacheTokens > common.MaxQuota || (cacheCreationTokens != nil && (*cacheCreationTokens < 0 || *cacheCreationTokens > common.MaxQuota)) || (outputTokens != nil && (*outputTokens < 0 || *outputTokens > common.MaxQuota)) {
 		return nil, errors.New("token counts must be non-negative")
 	}
 	quota := amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Round(0)
-	if !quota.Equal(quota.Truncate(0)) || quota.GreaterThan(decimal.NewFromInt(math.MaxInt)) {
+	if !quota.Equal(quota.Truncate(0)) || quota.GreaterThan(decimal.NewFromInt(common.MaxQuota)) {
 		return nil, errors.New("adjusted quota is out of range")
 	}
 	newQuota := int(quota.IntPart())
@@ -216,6 +228,7 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 		// Clear split TTL fields so log views and snapshots read the adjusted total.
 		delete(other, "cache_creation_tokens_5m")
 		delete(other, "cache_creation_tokens_1h")
+		delete(other, "cache_creation_tokens_12h")
 		adjustmentAudit["old_cache_creation_tokens"] = oldCacheCreation
 		adjustmentAudit["new_cache_creation_tokens"] = newCacheCreation
 	}
@@ -226,6 +239,16 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 		adjustmentAudit["new_output_tokens"] = *outputTokens
 	}
 	admin["usage_adjustment"] = adjustmentAudit
+	// A manually entered final amount is not an expression replay. Keep the
+	// historical expression in the original receipt, not stale computed inputs.
+	clearReconciliationTierResult(other)
+	delete(other, "input_tokens_total")
+	if other["billing_source"] == "subscription" {
+		other["subscription_consumed"] = newQuota
+		other["subscription_post_delta"] = newQuota - reconciliationInt(other, "subscription_pre_consumed")
+		delete(other, "subscription_used")
+		delete(other, "subscription_remain")
+	}
 	data, err := common.Marshal(other)
 	if err != nil {
 		return nil, err
@@ -264,6 +287,12 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 	if model.ProjectUsageReconciliation(receipt) != nil {
 		status = "applied_log_pending"
 	}
+	if receipt != nil && (receipt.CacheSyncStatus == model.UsageReconciliationCacheSyncPending ||
+		receipt.CacheSyncStatus == model.UsageReconciliationCacheSyncFailed) {
+		// The financial receipt is committed; only the Redis projection is
+		// waiting for retry and must never cause a second money operation.
+		status = "applied_cache_pending"
+	}
 	result := &UsageReconciliationResult{Receipt: receipt, AlreadyApplied: already, Status: status, FinancialApplied: true}
 	result.OriginalTokens = billingTokensFromSnapshot(receipt.OriginalLog)
 	result.CorrectedTokens = billingTokensFromSnapshot(receipt.CorrectedLog)
@@ -288,10 +317,7 @@ func intFromAnyMap(m map[string]any, key string) int {
 func extractCacheCreationFromMap(other map[string]any) int {
 	c5 := intFromAnyMap(other, "cache_creation_tokens_5m")
 	c1 := intFromAnyMap(other, "cache_creation_tokens_1h")
-	if c5 > 0 || c1 > 0 {
-		return c5 + c1
-	}
-	return intFromAnyMap(other, "cache_creation_tokens")
+	return max(intFromAnyMap(other, "cache_creation_tokens"), intFromAnyMap(other, "cache_write_tokens"), c5+c1+intFromAnyMap(other, "cache_creation_tokens_12h"))
 }
 
 func billingTokensFromSnapshot(snapshot string) *billingTokens {
@@ -301,20 +327,23 @@ func billingTokensFromSnapshot(snapshot string) *billingTokens {
 		CacheCreation   int `json:"cache_creation_tokens"`
 		CacheCreation5m int `json:"cache_creation_tokens_5m"`
 		CacheCreation1h int `json:"cache_creation_tokens_1h"`
+		CacheCreation12h int `json:"cache_creation_tokens_12h"`
+		CacheWrite int `json:"cache_write_tokens"`
 	}
 	if common.UnmarshalJsonStr(snapshot, &entry) != nil || common.UnmarshalJsonStr(entry.Other, &usage) != nil {
 		return nil
 	}
-	cacheCreation := usage.CacheCreation
-	if usage.CacheCreation5m > 0 || usage.CacheCreation1h > 0 {
-		cacheCreation = usage.CacheCreation5m + usage.CacheCreation1h
-	}
+	cacheCreation := max(usage.CacheCreation, usage.CacheWrite, usage.CacheCreation5m+usage.CacheCreation1h+usage.CacheCreation12h)
 	return &billingTokens{
 		Input:         entry.PromptTokens,
 		Cache:         usage.Cache,
 		CacheCreation: cacheCreation,
 		Output:        entry.CompletionTokens,
 	}
+}
+
+func reconciliationKeyFingerprint(key string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 }
 
 func reconciliationChannelKey(channel *model.Channel, other map[string]any) (string, error) {
@@ -326,7 +355,7 @@ func reconciliationChannelKey(channel *model.Channel, other map[string]any) (str
 			keys = channel.GetKeys()
 		}
 		for _, key := range keys {
-			if common.Sha256([]byte(key)) == fingerprint {
+			if reconciliationKeyFingerprint(key) == fingerprint {
 				return key, nil
 			}
 		}
@@ -344,34 +373,69 @@ func reconciliationInt(values map[string]any, key string) int {
 	return int(value)
 }
 
+type reconciliationReplay struct {
+	quota int
+	tierSnapshot *billingexpr.BillingSnapshot
+	tierResult *billingexpr.TieredResult
+}
+
+func clearReconciliationTierResult(other map[string]any) {
+	for _, key := range []string{"billing_tokens", "image_cache_tokens", "matched_tier", "billing_unit", "fixed_price", "request_rules", "image_count"} {
+		delete(other, key)
+	}
+}
+
 func repriceReconciledUsage(log *model.Log, other map[string]any, recovered *dto.Usage) (int, error) {
-	// The upstream lookup contract currently supplies text/cache dimensions. Do not
-	// silently reprice image/audio requests with missing dimensions.
-	for _, key := range []string{"image", "image_output", "audio_input_token_count", "audio", "audio_input_seperate_price"} {
-		if value, ok := other[key]; ok && value != false && value != float64(0) {
-			return 0, errors.New("multimodal logs need a complete usage snapshot before reconciliation")
+	result, err := replayReconciledUsage(log, other, effectiveBillingUsage(recovered))
+	if err != nil {
+		return 0, err
+	}
+	return result.quota, nil
+}
+
+func replayReconciledUsage(log *model.Log, other map[string]any, recovered *dto.Usage) (reconciliationReplay, error) {
+	var result reconciliationReplay
+	if log == nil || recovered == nil || log.Quota < 0 || log.Quota > common.MaxQuota {
+		return result, errors.New("invalid historical usage or quota")
+	}
+	// Never guess missing modality/TTL dimensions from a legacy lookup.
+	for _, key := range []string{"image", "image_output", "audio_input_token_count", "audio", "audio_input_seperate_price", "image_cache_tokens", "cache_creation_tokens_12h"} {
+		if value, ok := other[key]; ok && value != false && value != float64(0) && value != nil {
+			return result, errors.New("multimodal or extended-cache logs need a complete usage snapshot before reconciliation")
 		}
 	}
-	if recovered.PromptTokensDetails.AudioTokens != 0 || recovered.CompletionTokenDetails.ImageTokens != 0 {
-		return 0, errors.New("multimodal usage reconciliation requires complete billing dimensions")
+	if recovered.PromptTokensDetails.AudioTokens != 0 || recovered.PromptTokensDetails.ImageTokens != 0 ||
+		recovered.CompletionTokenDetails.AudioTokens != 0 || recovered.CompletionTokenDetails.ImageTokens != 0 ||
+		recovered.PromptTokensDetails.CacheWrite12hTokens() != 0 {
+		return result, errors.New("multimodal usage reconciliation requires complete billing dimensions")
 	}
 	admin, _ := other["admin_info"].(map[string]any)
+	if admin["quota_saturation"] != nil || admin["reconciliation_replay_block"] != nil {
+		return result, errors.New("historical billing snapshot requires manual audit")
+	}
 	var price types.PriceData
 	if snapshot, exists := admin["reconciliation_pricing"]; exists {
 		data, err := common.Marshal(snapshot)
-		if err != nil {
-			return 0, err
+		if err != nil { return result, err }
+		if err := common.Unmarshal(data, &price); err != nil { return result, err }
+		// Old PriceData exported OtherRatios; the new version deliberately does not.
+		var old struct { OtherRatios map[string]float64 }
+		if err := common.Unmarshal(data, &old); err != nil { return result, err }
+		ratios := old.OtherRatios
+		if saved, ok := admin["reconciliation_other_ratios"]; ok {
+			data, err := common.Marshal(saved)
+			if err != nil { return result, err }
+			if err := common.Unmarshal(data, &ratios); err != nil { return result, err }
 		}
-		if err := common.Unmarshal(data, &price); err != nil {
-			return 0, err
-		}
-	} else {
-		// Legacy logs may be replayed only when all prices needed by the new usage
-		// are known. Never guess a TTL-specific cache price or use today's settings.
-		for _, key := range []string{"model_ratio", "group_ratio", "completion_ratio", "model_price"} {
-			if _, ok := other[key].(float64); !ok {
-				return 0, fmt.Errorf("missing historical price: %s", key)
+		for _, ratio := range ratios {
+			if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+				return result, errors.New("invalid historical additional multiplier")
 			}
+		}
+		price.ReplaceOtherRatios(ratios)
+	} else {
+		for _, key := range []string{"model_ratio", "group_ratio", "completion_ratio", "model_price"} {
+			if _, ok := other[key].(float64); !ok { return result, fmt.Errorf("missing historical price: %s", key) }
 		}
 		price.ModelRatio = other["model_ratio"].(float64)
 		price.GroupRatioInfo.GroupRatio = other["group_ratio"].(float64)
@@ -382,84 +446,90 @@ func repriceReconciledUsage(log *model.Log, other map[string]any, recovered *dto
 		price.CacheCreationRatio, _ = other["cache_creation_ratio"].(float64)
 		price.CacheCreation5mRatio, _ = other["cache_creation_ratio_5m"].(float64)
 		price.CacheCreation1hRatio, _ = other["cache_creation_ratio_1h"].(float64)
-		for key, required := range map[string]bool{
-			"cache_ratio":             recovered.PromptTokensDetails.CachedTokens > 0,
-			"cache_creation_ratio":    recovered.PromptTokensDetails.CachedCreationTokens > 0,
-			"cache_creation_ratio_5m": recovered.ClaudeCacheCreation5mTokens > 0,
-			"cache_creation_ratio_1h": recovered.ClaudeCacheCreation1hTokens > 0,
+		for _, field := range []struct { key string; needed bool }{
+			{"cache_ratio", recovered.PromptTokensDetails.CachedTokens > 0 || reconciliationInt(other, "cache_tokens") > 0},
+			{"cache_creation_ratio", recovered.PromptTokensDetails.CachedCreationTokens > 0 || reconciliationInt(other, "cache_creation_tokens") > 0},
+			{"cache_creation_ratio_5m", recovered.ClaudeCacheCreation5mTokens > 0 || reconciliationInt(other, "cache_creation_tokens_5m") > 0},
+			{"cache_creation_ratio_1h", recovered.ClaudeCacheCreation1hTokens > 0 || reconciliationInt(other, "cache_creation_tokens_1h") > 0},
 		} {
-			if _, exists := other[key]; required && !exists {
-				return 0, fmt.Errorf("missing historical price: %s", key)
-			}
+			if _, exists := other[field.key]; field.needed && !exists { return result, fmt.Errorf("missing historical price: %s", field.key) }
 		}
 	}
-	for _, value := range []float64{price.ModelRatio, price.GroupRatioInfo.GroupRatio, price.CompletionRatio, price.CacheRatio, price.CacheCreationRatio, price.CacheCreation5mRatio, price.CacheCreation1hRatio} {
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			return 0, errors.New("invalid historical pricing snapshot")
-		}
+	for _, value := range []float64{price.ModelRatio, price.GroupRatioInfo.GroupRatio, price.CompletionRatio, price.CacheRatio, price.CacheCreationRatio, price.CacheCreation5mRatio, price.CacheCreation1hRatio, price.CacheCreation12hRatio, price.ImageRatio, price.AudioRatio, price.AudioCompletionRatio} {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 { return result, errors.New("invalid historical pricing snapshot") }
 	}
+	if math.IsNaN(price.ModelPrice) || math.IsInf(price.ModelPrice, 0) || (price.UsePrice && price.ModelPrice < 0) {
+		return result, errors.New("invalid historical fixed price")
+	}
+	unit, hasUnit := admin["reconciliation_quota_per_unit"].(float64)
+	if !hasUnit {
+		// Ratio-based text pricing does not depend on the quota conversion unit.
+		// Historical fixed and expression prices must have the frozen unit.
+		if price.UsePrice || other["billing_mode"] == "tiered_expr" { return result, errors.New("missing historical quota conversion snapshot") }
+		unit = common.QuotaPerUnit
+	}
+	if unit <= 0 || math.IsNaN(unit) || math.IsInf(unit, 0) { return result, errors.New("invalid historical quota conversion snapshot") }
 	original := &dto.Usage{PromptTokens: log.PromptTokens, CompletionTokens: log.CompletionTokens,
 		ClaudeCacheCreation5mTokens: reconciliationInt(other, "cache_creation_tokens_5m"), ClaudeCacheCreation1hTokens: reconciliationInt(other, "cache_creation_tokens_1h")}
 	original.PromptTokensDetails.CachedTokens = reconciliationInt(other, "cache_tokens")
-	original.PromptTokensDetails.CachedCreationTokens = reconciliationInt(other, "cache_creation_tokens")
+	original.PromptTokensDetails.CachedCreationTokens = extractCacheCreationFromMap(other)
 	original.UsageSemantic, _ = other["usage_semantic"].(string)
 	if original.UsageSemantic == "" {
-		if other["claude"] == true {
-			original.UsageSemantic = "anthropic"
-		} else {
-			original.UsageSemantic = "openai"
+		if other["claude"] == true { original.UsageSemantic = "anthropic" } else { original.UsageSemantic = "openai" }
+	}
+	if recovered.UsageSemantic == "" { recovered.UsageSemantic = original.UsageSemantic }
+	if original.UsageSemantic != recovered.UsageSemantic || (original.UsageSemantic != "anthropic" && original.UsageSemantic != "openai") {
+		return result, errors.New("historical and recovered usage semantics differ or are unsupported")
+	}
+	for _, usage := range []*dto.Usage{original, recovered} {
+		for _, count := range []int{usage.PromptTokens, usage.CompletionTokens, usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.CachedCreationTokens, usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens} {
+			if count < 0 || count > common.MaxQuota { return result, errors.New("invalid historical or recovered token counts") }
 		}
 	}
-	if recovered.UsageSemantic == "" {
-		recovered.UsageSemantic = original.UsageSemantic
+	// New snapshots include the exact decimal surcharge before rounding. Older
+	// private-main logs preserve their previously settled non-token residual.
+	surcharge := decimal.Zero
+	frozenSurcharge, hasSurcharge := admin["reconciliation_tool_surcharge_quota"].(string)
+	if hasSurcharge {
+		var err error
+		surcharge, err = decimal.NewFromString(frozenSurcharge)
+		if err != nil || surcharge.IsNegative() || surcharge.GreaterThan(decimal.NewFromInt(common.MaxQuota)) { return result, errors.New("invalid historical tool surcharge") }
 	}
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, OriginModelName: log.ModelName, PriceData: price}
 	ctx, _ := gin.CreateTestContext(nil)
-	oldSummary := calculateTextQuotaSummary(ctx, info, original)
-	newSummary := calculateTextQuotaSummary(ctx, info, recovered)
-	for _, value := range []decimal.Decimal{oldSummary.CalculatedQuota, newSummary.CalculatedQuota} {
-		if value.IsNegative() || value.GreaterThan(decimal.NewFromInt(int64(math.MaxInt))) {
-			return 0, errors.New("reconciled quota out of range")
-		}
-	}
+	oldSummary := calculateTextQuotaSummaryWithReplay(ctx, info, original, unit, &surcharge)
+	newSummary := calculateTextQuotaSummaryWithReplay(ctx, info, recovered, unit, &surcharge)
 	oldBase, newBase := oldSummary.Quota, newSummary.Quota
 	if other["billing_mode"] == "tiered_expr" {
 		encoded, _ := other["expr_b64"].(string)
 		expr, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || len(expr) == 0 {
-			return 0, errors.New("missing historical billing expression")
-		}
-		if _, err := billingexpr.CompileFromCache(string(expr)); err != nil {
-			return 0, err
-		}
+		if err != nil || len(expr) == 0 { return result, errors.New("missing historical billing expression") }
+		if _, err := billingexpr.CompileFromCache(string(expr)); err != nil { return result, err }
 		used := billingexpr.UsedVars(string(expr))
-		for _, name := range []string{"param", "header", "u", "hour", "minute", "weekday", "month", "day"} {
-			if used[name] {
-				return 0, errors.New("request-dependent billing expression cannot be replayed without frozen request facts")
-			}
+		for _, name := range []string{"param", "header", "u", "hour", "minute", "weekday", "month", "day", "image_count", "now", "date", "duration"} {
+			if used[name] { return result, errors.New("request-dependent billing expression cannot be replayed without frozen request facts") }
 		}
-		unit, ok := admin["reconciliation_quota_per_unit"].(float64)
-		if !ok || unit <= 0 {
-			return 0, errors.New("missing historical quota conversion snapshot")
+		for _, name := range []string{"img", "img_cr", "img_o", "ao", "ai", "cc12h"} {
+			if used[name] { return result, errors.New("billing expression requires usage dimensions unavailable in legacy lookup") }
 		}
-		snapshot := &billingexpr.BillingSnapshot{ExprString: string(expr), ExprHash: billingexpr.ExprHashString(string(expr)),
-			GroupRatio: price.GroupRatioInfo.GroupRatio, QuotaPerUnit: unit, ExprVersion: billingexpr.ExprVersion(string(expr))}
+		group := price.GroupRatioInfo.GroupRatio
+		if frozenGroup, ok := admin["reconciliation_tier_group_ratio"].(float64); ok { group = frozenGroup }
+		if math.IsNaN(group) || math.IsInf(group, 0) || group < 0 { return result, errors.New("invalid historical expression group ratio") }
+		snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: string(expr), ExprHash: billingexpr.ExprHashString(string(expr)), GroupRatio: group, QuotaPerUnit: unit, ExprVersion: billingexpr.ExprVersion(string(expr))}
+		info.TieredBillingSnapshot = snapshot
 		oldResult, err := billingexpr.ComputeTieredQuota(snapshot, BuildTieredTokenParams(original, original.UsageSemantic == "anthropic", used))
-		if err != nil {
-			return 0, err
-		}
+		if err != nil { return result, err }
 		newResult, err := billingexpr.ComputeTieredQuota(snapshot, BuildTieredTokenParams(recovered, recovered.UsageSemantic == "anthropic", used))
-		if err != nil {
-			return 0, err
-		}
-		oldBase, newBase = oldResult.ActualQuotaAfterGroup, newResult.ActualQuotaAfterGroup
+		if err != nil { return result, err }
+		if oldResult.Clamp != nil || newResult.Clamp != nil { return result, errors.New("reconciled quota out of range") }
+		oldBase = composeTieredTextQuota(info, oldSummary, oldResult.ActualQuotaAfterGroup, &oldResult)
+		newBase = composeTieredTextQuota(info, newSummary, newResult.ActualQuotaAfterGroup, &newResult)
+		result.tierSnapshot, result.tierResult = snapshot, &newResult
 	}
-	// Preserve the previously settled non-token surcharge; do not charge tools again.
-	if oldBase < 0 || newBase < 0 || oldBase > log.Quota {
-		return 0, errors.New("historical bill does not match the pricing snapshot")
+	if info.QuotaClamp != nil || oldBase < 0 || newBase < 0 || oldBase > log.Quota || (hasSurcharge && oldBase != log.Quota) {
+		return result, errors.New("historical bill does not match the pricing snapshot or quota is out of range")
 	}
-	if newBase > math.MaxInt-(log.Quota-oldBase) {
-		return 0, errors.New("reconciled quota out of range")
-	}
-	return log.Quota - oldBase + newBase, nil
+	if newBase > common.MaxQuota-(log.Quota-oldBase) { return result, errors.New("reconciled quota out of range") }
+	result.quota = log.Quota-oldBase+newBase
+	return result, nil
 }

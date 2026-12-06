@@ -1,20 +1,24 @@
 package controller
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// 本文件测的是 init() 填充后的包级 channelId2Models 与 openAIModels，不需要数据库。
-// 既有 model_list_test.go 是带 SQLite fixture 的 HTTP handler 测试，故另开文件。
+// The video model catalogue tests do not need database fixtures.
 
 func TestChannelId2ModelsIncludesVideoOnlyChannels(t *testing.T) {
 	require.Contains(t, channelId2Models[constant.ChannelTypeDoubaoVideo], "doubao-seedance-1-0-pro-250528")
@@ -27,6 +31,38 @@ func TestChannelId2ModelsJimengMergesImageAndVideo(t *testing.T) {
 	models := channelId2Models[constant.ChannelTypeJimeng]
 	assert.Contains(t, models, "jimeng_high_aes_general_v21_L")
 	assert.Contains(t, models, "jimeng_vgfm_t2v_l20")
+}
+
+func TestDashboardListModelsKeepsJimengImageModels(t *testing.T) {
+	registry := jsplugin.DefaultRegistry
+	enabled := registry.Enabled()
+	t.Cleanup(func() { registry.SetEnabled(enabled) })
+
+	for _, tc := range []struct {
+		name          string
+		pluginEnabled bool
+		wantModels    []string
+	}{
+		{"enabled", true, []string{"jimeng_high_aes_general_v21_L", "jimeng_vgfm_t2v_l20"}},
+		{"disabled", false, []string{"jimeng_high_aes_general_v21_L"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry.SetEnabled(tc.pluginEnabled)
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/models", nil)
+			DashboardListModels(ctx)
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response struct {
+				Success bool             `json:"success"`
+				Data    map[int][]string `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success)
+			assert.ElementsMatch(t, tc.wantModels, response.Data[constant.ChannelTypeJimeng])
+		})
+	}
 }
 
 func TestChannelId2ModelsHasNoDuplicates(t *testing.T) {

@@ -106,3 +106,27 @@ func TestBillExportSummaryLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestBillRowCountsDeduplicatesCacheWriteRepresentations(t *testing.T) {
+	row := billSnapshotRow{
+		Log: model.Log{Type: model.LogTypeConsume, PromptTokens: 100, CompletionTokens: 10, Quota: 1000},
+		Aux: LogExportOther{UsageSemantic: "openai", CacheTokens: 20, CacheCreationTokens: 30, CacheWriteTokens: 30, CacheCreation5m: 10, CacheCreation1h: 20},
+		AuxValid: true,
+	}
+	counts, err := billRowCounts(row)
+	require.NoError(t, err)
+	assert.Equal(t, int64(50), counts[billInput])
+	assert.Equal(t, int64(30), counts[billCacheCreate])
+	assert.Equal(t, int64(1000), counts[billConsume])
+	row.Aux.CacheCreationTokens = 0
+	row.Aux.CacheWriteTokens = 0
+	counts, err = billRowCounts(row)
+	require.NoError(t, err)
+	assert.Equal(t, int64(50), counts[billInput])
+	assert.Equal(t, int64(30), counts[billCacheCreate])
+	row.Aux.UsageSemantic = "anthropic"
+	counts, err = billRowCounts(row)
+	require.NoError(t, err)
+	assert.Equal(t, int64(100), counts[billInput])
+	assert.Equal(t, int64(30), counts[billCacheCreate])
+}

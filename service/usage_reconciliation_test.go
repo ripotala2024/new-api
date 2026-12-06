@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -19,6 +19,13 @@ import (
 	"time"
 )
 
+func reconciliationTestJSON(t *testing.T, value any) string {
+	t.Helper()
+	data, err := common.Marshal(value)
+	require.NoError(t, err)
+	return string(data)
+}
+
 func reconciliationProductionPricing() types.PriceData {
 	return types.PriceData{ModelPrice: -1, ModelRatio: 4, CompletionRatio: 5, CacheRatio: 0.025,
 		CacheCreationRatio: 1.25, CacheCreation5mRatio: 1.25, CacheCreation1hRatio: 2,
@@ -28,7 +35,7 @@ func reconciliationProductionPricing() types.PriceData {
 func TestRepriceReconciledUsageUsesHistoricalPrices(t *testing.T) {
 	price := reconciliationProductionPricing()
 	var other map[string]any
-	require.NoError(t, common.UnmarshalJsonStr(common.GetJsonString(map[string]any{
+	require.NoError(t, common.UnmarshalJsonStr(reconciliationTestJSON(t, map[string]any{
 		"usage_semantic": "anthropic", "admin_info": map[string]any{"reconciliation_pricing": price},
 	}), &other))
 	log := &model.Log{PromptTokens: 2035250, Quota: 7164080, ModelName: "claude-fable-5-2"}
@@ -52,7 +59,7 @@ func TestRepriceReconciledUsageExpressionAndUnsafeReplay(t *testing.T) {
 	price := types.PriceData{ModelPrice: -1, ModelRatio: 1, CompletionRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
 	var other map[string]any
 	expr := `p * 2 + c * 10 + cr * 0.2 + cc * 2.5`
-	require.NoError(t, common.UnmarshalJsonStr(common.GetJsonString(map[string]any{
+	require.NoError(t, common.UnmarshalJsonStr(reconciliationTestJSON(t, map[string]any{
 		"billing_mode": "tiered_expr", "expr_b64": base64.StdEncoding.EncodeToString([]byte(expr)), "usage_semantic": "anthropic",
 		"admin_info": map[string]any{"reconciliation_pricing": price, "reconciliation_quota_per_unit": 500000},
 	}), &other))
@@ -105,9 +112,9 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "local-token", RemainQuota: 92835920, UsedQuota: 7164080}).Error)
 	other := map[string]any{"usage_semantic": "anthropic", "billing_source": "wallet", "cache_tokens": 0,
 		"admin_info": map[string]any{"token_dept_id": 0, "local_count_tokens": true, "reconciliation_pricing": reconciliationProductionPricing(),
-			"upstream_key_fingerprint": common.Sha256([]byte("original-key")), "usage_backfill": map[string]any{"status": "failed"}}}
+			"upstream_key_fingerprint": reconciliationKeyFingerprint("original-key"), "usage_backfill": map[string]any{"status": "failed"}}}
 	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "billed-original", UpstreamRequestId: "upstream-original", Type: model.LogTypeConsume,
-		PromptTokens: 2035250, Quota: 7164080, IsStream: true, Other: common.GetJsonString(other), UsageBackfillStatus: "failed"}
+		PromptTokens: 2035250, Quota: 7164080, IsStream: true, Other: reconciliationTestJSON(t, other), UsageBackfillStatus: "failed"}
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/log/usage_backfill/reconcile", nil)
@@ -186,7 +193,7 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	admin := map[string]any{"token_dept_id": 1, "billing_settlement_status": "failed"}
 	other := map[string]any{"billing_source": "wallet", "cache_tokens": 12, "cache_creation_tokens_5m": 40, "cache_creation_tokens_1h": 10, "admin_info": admin}
 	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "adjust-one", Type: model.LogTypeConsume,
-		PromptTokens: 1000, CompletionTokens: 8, Quota: 1000, Other: common.GetJsonString(other)}
+		PromptTokens: 1000, CompletionTokens: 8, Quota: 1000, Other: reconciliationTestJSON(t, other)}
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Set("id", 9)
@@ -201,7 +208,7 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	assert.Equal(t, entry.Other, unchanged.Other)
 
 	admin["billing_settlement_status"] = "settled"
-	require.NoError(t, db.Model(entry).Update("other", common.GetJsonString(other)).Error)
+	require.NoError(t, db.Model(entry).Update("other", reconciliationTestJSON(t, other)).Error)
 	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, &cacheCreation, &output)
 	require.NoError(t, err)
 	assert.Equal(t, 500, result.Receipt.NewQuota)
@@ -239,7 +246,7 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	assert.Equal(t, 9500, user.Quota)
 
 	legacy := *entry
-	legacy.Id, legacy.RequestId, legacy.Quota, legacy.Other = 0, "adjust-legacy", 0, common.GetJsonString(other)
+	legacy.Id, legacy.RequestId, legacy.Quota, legacy.Other = 0, "adjust-legacy", 0, reconciliationTestJSON(t, other)
 	require.NoError(t, db.Create(&legacy).Error)
 	result, err = AdjustLogUsage(c, legacy.RequestId, "0", 20, 3, nil, nil)
 	require.NoError(t, err)
@@ -250,9 +257,28 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 
 func TestReconciliationChannelKeyIdentity(t *testing.T) {
 	channel := &model.Channel{Key: "replacement\noriginal", ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
-	key, err := reconciliationChannelKey(channel, map[string]any{"admin_info": map[string]any{"upstream_key_fingerprint": common.Sha256([]byte("original"))}})
+	key, err := reconciliationChannelKey(channel, map[string]any{"admin_info": map[string]any{"upstream_key_fingerprint": reconciliationKeyFingerprint("original")}})
 	require.NoError(t, err)
 	assert.Equal(t, "original", key)
 	_, err = reconciliationChannelKey(channel, map[string]any{"admin_info": map[string]any{"multi_key_index": float64(0)}})
 	require.ErrorContains(t, err, "fingerprint")
+}
+
+func TestReconciliationFrozenRatiosAndSurcharge(t *testing.T) {
+	price := types.PriceData{ModelPrice: -1, ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	other := map[string]any{}
+	require.NoError(t, common.UnmarshalJsonStr(reconciliationTestJSON(t, map[string]any{
+		"usage_semantic": "openai", "admin_info": map[string]any{
+			"reconciliation_pricing": price, "reconciliation_other_ratios": map[string]float64{"factor": 1.5},
+			"reconciliation_quota_per_unit": 500000, "reconciliation_tool_surcharge_quota": "0.6",
+		},
+	}), &other))
+	log := &model.Log{PromptTokens: 100, CompletionTokens: 10, Quota: 181}
+	recovered := &dto.Usage{PromptTokens: 50, CompletionTokens: 5, UsageSemantic: "openai"}
+	got, err := repriceReconciledUsage(log, other, recovered)
+	require.NoError(t, err)
+	assert.Equal(t, 91, got)
+	log.Quota++
+	_, err = repriceReconciledUsage(log, other, recovered)
+	require.ErrorContains(t, err, "historical bill does not match")
 }

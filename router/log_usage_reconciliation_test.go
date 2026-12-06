@@ -1,115 +1,120 @@
 package router
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/gin-contrib/sessions"
-	"github.com/gin-contrib/sessions/cookie"
-	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
-func TestUsageRecoveryRoutesRequireAdminAccessToken(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}, &model.UsageReconciliation{}))
-	oldDB, oldLogs, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
-	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
-	t.Cleanup(func() {
-		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogs, oldRedis
-		_ = sqlDB.Close()
-	})
-	adminKey, userKey := "admin-system-token", "ordinary-system-token"
-	require.NoError(t, db.Create(&model.User{Id: 1, Username: "admin", AffCode: "recovery-admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AccessToken: &adminKey}).Error)
-	require.NoError(t, db.Create(&model.User{Id: 2, Username: "ordinary", AffCode: "recovery-user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AccessToken: &userKey}).Error)
-	require.NoError(t, db.Create(&model.Log{RequestId: "failed-log", Type: model.LogTypeConsume, CreatedAt: time.Now().Unix(), UsageBackfillStatus: "failed"}).Error)
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	engine.Use(sessions.Sessions("session", cookie.NewStore([]byte("usage-recovery-test-session-secret"))))
-	SetApiRouter(engine)
-	for _, target := range []struct{ method, path, body string }{
-		{http.MethodGet, "/api/log/usage_backfill/failed", ""},
-		{http.MethodPost, "/api/log/usage_backfill/reconcile", `{"request_id":"missing"}`},
-		{http.MethodPost, "/api/log/usage_adjustment", `{"request_id":"missing","amount_usd":"1","input_tokens":1,"cache_tokens":1}`},
+func TestUsageRecoveryRoutesRequireScopedAdminAccessToken(t *testing.T) {
+	db, engine := newUsagePATRouteFixture(t)
+	reader, _ := usageRoutePAT(t, 1, 0, "log:read")
+	writer, _ := usageRoutePAT(t, 1, 0, "billing:write")
+	ordinary, _ := usageRoutePAT(t, 2, 0, "log:read", "billing:write")
+	rootReader, _ := usageRoutePAT(t, 3, 0, "log:read")
+	unrelated, _ := usageRoutePAT(t, 1, 0, "profile:read")
+
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "fixture-relay-token"}).Error)
+	now := time.Now().Unix()
+	entry := model.Log{UserId: 1, TokenId: 1, RequestId: "adjust-output", Type: model.LogTypeConsume,
+		CompletionTokens: 8, Other: `{}`, CreatedAt: now}
+	require.NoError(t, db.Create(&entry).Error)
+	require.NoError(t, db.Create(&model.Log{RequestId: "failed-log", Type: model.LogTypeConsume, CreatedAt: now, UsageBackfillStatus: "failed"}).Error)
+
+	const failedPath = "/api/log/usage_backfill/failed"
+	const reconcilePath = "/api/log/usage_backfill/reconcile"
+	const adjustPath = "/api/log/usage_adjustment"
+	const adjustment = `{"request_id":"adjust-output","amount_usd":"0","input_tokens":1,"cache_tokens":0,"output_tokens":0}`
+
+	for _, tc := range []struct {
+		name, raw, uid, code string
+		status int
+	}{
+		{"anonymous", "", "", "AUTH_UNAUTHORIZED", 401},
+		{"ordinary role despite scopes", ordinary, "2", "AUTH_INSUFFICIENT_PRIVILEGE", 403},
+		{"wrong UID", reader, "2", "ACCESS_TOKEN_USER_MISMATCH", 403},
+		{"billing only", writer, "1", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"unrelated scope", unrelated, "1", "ACCESS_TOKEN_SCOPE_DENIED", 403},
 	} {
-		for _, identity := range []struct {
-			key string
-			id  int
-		}{{"", 0}, {userKey, 2}, {adminKey, 2}} {
-			req := httptest.NewRequest(target.method, target.path, bytes.NewBufferString(target.body))
-			req.Header.Set("Content-Type", "application/json")
-			if identity.key != "" {
-				req.Header.Set("Authorization", "Bearer "+identity.key)
-				req.Header.Set("New-Api-User", fmt.Sprint(identity.id))
-			}
-			w := httptest.NewRecorder()
-			engine.ServeHTTP(w, req)
-			var response struct {
-				Success bool `json:"success"`
-			}
-			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
-			assert.False(t, response.Success)
-		}
+		t.Run("list/"+tc.name, func(t *testing.T) {
+			assertUsagePATDenied(t, callUsagePATRoute(engine, http.MethodGet, failedPath, tc.raw, tc.uid, ""), tc.status, tc.code)
+		})
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/log/usage_backfill/failed", nil)
-	req.Header.Set("Authorization", "Bearer "+adminKey)
-	req.Header.Set("New-Api-User", "1")
-	w := httptest.NewRecorder()
-	engine.ServeHTTP(w, req)
-	assert.Equal(t, 200, w.Code)
-	var response struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Items []model.Log `json:"items"`
-			Start int64       `json:"start_timestamp"`
-			End   int64       `json:"end_timestamp"`
-		} `json:"data"`
+	for _, tc := range []struct {
+		name, raw, uid, code string
+		status int
+	}{
+		{"anonymous", "", "", "AUTH_UNAUTHORIZED", 401},
+		{"ordinary role despite scopes", ordinary, "2", "AUTH_INSUFFICIENT_PRIVILEGE", 403},
+		{"wrong UID", writer, "2", "ACCESS_TOKEN_USER_MISMATCH", 403},
+		{"admin reader", reader, "1", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"root reader", rootReader, "3", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+		{"unrelated scope", unrelated, "1", "ACCESS_TOKEN_SCOPE_DENIED", 403},
+	} {
+		t.Run("write/"+tc.name, func(t *testing.T) {
+			// Valid adjustment against an existing record. A generic
+			// handler validation failure is not evidence of authorization.
+			assertUsagePATDenied(t, callUsagePATRoute(engine, http.MethodPost, adjustPath, tc.raw, tc.uid, adjustment), tc.status, tc.code)
+			assertUsagePATDenied(t, callUsagePATRoute(engine, http.MethodPost, reconcilePath, tc.raw, tc.uid, `{"request_id":"adjust-output"}`), tc.status, tc.code)
+		})
 	}
-	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
-	require.True(t, response.Success)
-	require.Len(t, response.Data.Items, 1)
-	assert.Equal(t, "failed-log", response.Data.Items[0].RequestId)
-	assert.EqualValues(t, 60, response.Data.End-response.Data.Start)
 	var count int64
 	require.NoError(t, db.Model(&model.UsageReconciliation{}).Count(&count).Error)
 	assert.Zero(t, count)
+	var before model.Log
+	require.NoError(t, db.First(&before, entry.Id).Error)
+	assert.Equal(t, entry.CompletionTokens, before.CompletionTokens)
+	assert.Equal(t, entry.Other, before.Other)
 
-	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "relay-token"}).Error)
-	entry := model.Log{UserId: 1, TokenId: 1, RequestId: "adjust-output", Type: model.LogTypeConsume,
-		CompletionTokens: 8, Other: `{}`}
-	require.NoError(t, db.Create(&entry).Error)
-	for _, tc := range []struct {
-		output string
-		status int
-	}{
-		{"-1", http.StatusBadRequest},
-		{"1.5", http.StatusBadRequest},
-		{"0", http.StatusOK},
-	} {
-		body := fmt.Sprintf(`{"request_id":"adjust-output","amount_usd":"0","input_tokens":1,"cache_tokens":0,"output_tokens":%s}`, tc.output)
-		req := httptest.NewRequest(http.MethodPost, "/api/log/usage_adjustment", bytes.NewBufferString(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+adminKey)
-		req.Header.Set("New-Api-User", "1")
-		w := httptest.NewRecorder()
-		engine.ServeHTTP(w, req)
-		require.Equal(t, tc.status, w.Code, w.Body.String())
+	for _, tc := range []struct{ raw, uid string }{{reader, "1"}, {rootReader, "3"}} {
+		resp := callUsagePATRoute(engine, http.MethodGet, failedPath, tc.raw, tc.uid, "")
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var result struct {
+			Success bool `json:"success"`
+			Data struct {
+				Items []model.Log `json:"items"`
+				Start int64 `json:"start_timestamp"`
+				End int64 `json:"end_timestamp"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		require.Len(t, result.Data.Items, 1)
+		assert.Equal(t, "failed-log", result.Data.Items[0].RequestId)
+		assert.EqualValues(t, 60, result.Data.End-result.Data.Start)
+	}
+
+	// A billing-only PAT may reach the reconciliation handler; an unknown
+	// request must fail without creating a receipt or contacting an upstream.
+	resp := callUsagePATRoute(engine, http.MethodPost, reconcilePath, writer, "1", `{"request_id":"missing"}`)
+	require.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
+	for _, output := range []string{"-1", "1.5"} {
+		body := fmt.Sprintf(`{"request_id":"adjust-output","amount_usd":"0","input_tokens":1,"cache_tokens":0,"output_tokens":%s}`, output)
+		resp := callUsagePATRoute(engine, http.MethodPost, adjustPath, writer, "1", body)
+		require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	}
+	require.NoError(t, db.Model(&model.UsageReconciliation{}).Count(&count).Error)
+	assert.Zero(t, count)
+
+	// Preserve the private regression for explicit zero output tokens, with
+	// a positive authorization control and an idempotent replay.
+	for range 2 {
+		resp := callUsagePATRoute(engine, http.MethodPost, adjustPath, writer, "1", adjustment)
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var result struct { Success bool `json:"success"` }
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &result))
+		require.True(t, result.Success)
 	}
 	var corrected model.Log
 	require.NoError(t, db.First(&corrected, entry.Id).Error)
 	assert.Zero(t, corrected.CompletionTokens)
 	assert.Contains(t, corrected.Other, `"new_output_tokens":0`)
+	require.NoError(t, db.Model(&model.UsageReconciliation{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }

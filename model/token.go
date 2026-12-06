@@ -3,11 +3,13 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -27,19 +29,51 @@ type Token struct {
 	AllowIps           *string `json:"allow_ips" gorm:"default:''"`
 	UsedQuota          int     `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string  `json:"group" gorm:"default:''"`
-	CrossGroupRetry    bool    `json:"cross_group_retry"`       // 跨分组重试，仅auto分组有效
-	Groups             string  `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，顺序即路由优先级；不变式：非空时 groups[0] == Group（由 NormalizeGroups 保证）
-	SmartRouteEnabled  bool    `json:"smart_route_enabled"`     // 智能路由开关：控制多分组令牌的跨组行为。true=组内渠道耗尽后跨到下一个支持该模型的分组降级重试；false=锁定首个匹配分组，组内耗尽即返回错误
-	DeptId             int     `json:"dept_id" gorm:"type:int;default:0;index"`
-	DeptName           string  `json:"dept_name" gorm:"-"`
-	Username           string  `json:"username" gorm:"-"`
-	Remark             string  `json:"remark" gorm:"type:varchar(200);default:''"`
-	TraceDisabled      bool    `json:"trace_disabled"` // 是否关闭该令牌的新会话轨迹采集
+	CrossGroupRetry    bool    `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
+	// AutoGroups（上游）与 Groups（我方）是两套独立能力，消费方不同，故并存：
+	//   AutoGroups: 令牌级 auto 分组快照，供 GetRequestAutoGroups 在 TokenGroup=="auto" 时使用
+	//   Groups:     手动多分组路由的有序候选，供 channel_select 在 TokenGroup!="auto" 时使用
+	AutoGroups        string `json:"-" gorm:"type:text"`
+	Groups            string `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，顺序即路由优先级；不变式：非空时 groups[0] == Group（由 NormalizeGroups 保证）
+	SmartRouteEnabled bool   `json:"smart_route_enabled"`     // 智能路由开关：控制多分组令牌的跨组行为。true=组内渠道耗尽后跨到下一个支持该模型的分组降级重试；false=锁定首个匹配分组，组内耗尽即返回错误
+	DeptId            int    `json:"dept_id" gorm:"type:int;default:0;index"`
+	DeptName          string `json:"dept_name" gorm:"-"`
+	Username          string `json:"username" gorm:"-"`
+	Remark            string `json:"remark" gorm:"type:varchar(200);default:''"`
+	TraceDisabled     bool   `json:"trace_disabled" gorm:"default:false"` // 是否关闭该令牌的新会话轨迹采集
 	// 管理员令牌策略字段（仅 RoleAdminUser 及以上可写；零值即未启用）
 	RPMLimit            int            `json:"rpm_limit" gorm:"default:0"`
 	ChannelRouteEnabled bool           `json:"channel_route_enabled" gorm:"default:false"`
 	ChannelRouteId      int            `json:"channel_route_id" gorm:"default:0"`
 	DeletedAt           gorm.DeletedAt `gorm:"index"`
+	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
+	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
+	CacheExpiresAt      int64  `json:"-" gorm:"-"`
+	CacheMAC            string `json:"-" gorm:"-"`
+}
+
+func (token *Token) GetAutoGroups() ([]string, error) {
+	if token.AutoGroups == "" {
+		return nil, nil
+	}
+	var groups []string
+	if err := common.UnmarshalJsonStr(token.AutoGroups, &groups); err != nil {
+		return nil, err
+	}
+	return groups, nil
+}
+
+func (token *Token) SetAutoGroups(groups []string) error {
+	if len(groups) == 0 {
+		token.AutoGroups = ""
+		return nil
+	}
+	data, err := common.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	token.AutoGroups = string(data)
+	return nil
 }
 
 func (token *Token) Clean() {
@@ -136,8 +170,8 @@ func (token *Token) GetIpLimits() []string {
 	if cleanIps == "" {
 		return ipLimits
 	}
-	ips := strings.Split(cleanIps, "\n")
-	for _, ip := range ips {
+	ips := strings.SplitSeq(cleanIps, "\n")
+	for ip := range ips {
 		ip = strings.TrimSpace(ip)
 		ip = strings.ReplaceAll(ip, ",", "")
 		if ip != "" {
@@ -178,20 +212,20 @@ func sanitizeLikePattern(input string) (string, error) {
 func validateLikePattern(input string) error {
 	// 1. 连续的 % 直接拒绝
 	if strings.Contains(input, "%%") {
-		return errors.New("搜索模式中不允许包含连续的 % 通配符")
+		return common.NewMessage("The search pattern cannot contain consecutive % wildcards")
 	}
 
 	// 2. 统计 % 数量，不得超过 2
 	count := strings.Count(input, "%")
 	if count > 2 {
-		return errors.New("搜索模式中最多允许包含 2 个 % 通配符")
+		return common.NewMessage("The search pattern can contain at most 2 % wildcards")
 	}
 
 	// 3. 含 % 时，去掉 % 后关键词长度必须 >= 2
 	if count > 0 {
 		stripped := strings.ReplaceAll(input, "%", "")
 		if len(stripped) < 2 {
-			return errors.New("使用模糊搜索时，关键词长度至少为 2 个字符")
+			return common.NewMessage("Fuzzy search keywords must be at least 2 characters long")
 		}
 	}
 
@@ -219,11 +253,11 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	if hasFuzzy {
 		count, err := CountUserTokens(userId)
 		if err != nil {
-			common.SysLog("failed to count user tokens: " + err.Error())
-			return nil, 0, errors.New("获取令牌数量失败")
+			common.SysLog(common.LogText("failed to count user tokens: %s", err.Error()))
+			return nil, 0, common.NewMessage("Failed to get the token count")
 		}
 		if int(count) > maxTokens {
-			return nil, 0, errors.New("令牌数量超过上限，仅允许精确搜索，请勿使用 % 通配符")
+			return nil, 0, common.NewMessage("Token count exceeds the limit. Only exact search is allowed, do not use the % wildcard")
 		}
 	}
 
@@ -248,15 +282,15 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	// 先查匹配总数（用于分页，受 maxTokens 上限保护，避免全表 COUNT）
 	err = baseQuery.Limit(maxTokens).Count(&total).Error
 	if err != nil {
-		common.SysError("failed to count search tokens: " + err.Error())
-		return nil, 0, errors.New("搜索令牌失败")
+		common.SysError(common.LogText("failed to count search tokens: %s", err.Error()))
+		return nil, 0, common.NewMessage("Failed to search tokens")
 	}
 
 	// 再分页查数据
 	err = baseQuery.Order("id desc").Offset(offset).Limit(limit).Find(&tokens).Error
 	if err != nil {
-		common.SysError("failed to search tokens: " + err.Error())
-		return nil, 0, errors.New("搜索令牌失败")
+		common.SysError(common.LogText("failed to search tokens: %s", err.Error()))
+		return nil, 0, common.NewMessage("Failed to search tokens")
 	}
 	return tokens, total, nil
 }
@@ -277,7 +311,7 @@ func ValidateUserToken(key string) (token *Token, err error) {
 				token.Status = common.TokenStatusExpired
 				err := token.SelectUpdate()
 				if err != nil {
-					common.SysLog("failed to update token status" + err.Error())
+					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
 				}
 			}
 			return token, ErrTokenInvalid
@@ -287,14 +321,14 @@ func ValidateUserToken(key string) (token *Token, err error) {
 				token.Status = common.TokenStatusExhausted
 				err := token.SelectUpdate()
 				if err != nil {
-					common.SysLog("failed to update token status" + err.Error())
+					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
 				}
 			}
 			return token, ErrTokenInvalid
 		}
 		return token, nil
 	}
-	common.SysLog("ValidateUserToken: failed to get token: " + err.Error())
+	common.SysLog(common.LogText("ValidateUserToken: failed to get token: %s", err.Error()))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrTokenInvalid
 	}
@@ -303,7 +337,7 @@ func ValidateUserToken(key string) (token *Token, err error) {
 
 func GetTokenByIds(id int, userId int) (*Token, error) {
 	if id == 0 || userId == 0 {
-		return nil, errors.New("id 或 userId 为空！")
+		return nil, common.NewMessage("Token ID or user ID is empty")
 	}
 	token := Token{Id: id, UserId: userId}
 	var err error = nil
@@ -313,32 +347,15 @@ func GetTokenByIds(id int, userId int) (*Token, error) {
 
 func GetTokenById(id int) (*Token, error) {
 	if id == 0 {
-		return nil, errors.New("id 为空！")
+		return nil, errors.New("token id is empty")
 	}
 	token := Token{Id: id}
 	var err error = nil
 	err = DB.First(&token, "id = ?", id).Error
-	if shouldUpdateRedis(true, err) {
-		gopool.Go(func() {
-			if err := cacheSetToken(token); err != nil {
-				common.SysLog("failed to update user status cache: " + err.Error())
-			}
-		})
-	}
 	return &token, err
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
-	defer func() {
-		// Update Redis cache asynchronously on successful DB read
-		if shouldUpdateRedis(fromDB, err) && token != nil {
-			gopool.Go(func() {
-				if err := cacheSetToken(*token); err != nil {
-					common.SysLog("failed to update user status cache: " + err.Error())
-				}
-			})
-		}
-	}()
 	if !fromDB && common.RedisEnabled {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
@@ -347,9 +364,22 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 		// Don't return error - fall through to DB
 	}
-	fromDB = true
-	err = DB.Where(commonKeyCol+" = ?", key).First(&token).Error
-	return token, err
+	token = &Token{}
+	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+		return nil, err
+	}
+	if common.RedisEnabled {
+		// 用数据库快照初始化或修复元数据，Lua 保留正在使用的额度计数。
+		// 初始化失败不影响本次读取。
+		if initialized, cacheErr := cacheInitToken(*token); cacheErr != nil {
+			common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
+		} else if initialized == 2 && !fromDB {
+			if refreshed, readErr := cacheGetTokenByKey(key); readErr == nil {
+				return refreshed, nil
+			}
+		}
+	}
+	return token, nil
 }
 
 func (token *Token) Insert() error {
@@ -360,73 +390,47 @@ func (token *Token) Insert() error {
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
-	defer func() {
-		if shouldUpdateRedis(true, err) {
-			gopool.Go(func() {
-				// cacheSetToken 整值覆盖 Redis hash，而 token 里的额度字段是调用方
-				// 读取时的旧快照；若直接写入会把期间的并发扣费从缓存里抹掉（DB 侧已
-				// 通过 Select 白名单排除额度字段，缓存侧必须同样防护）。
-				cached := *token
-				if quota, usedQuota, qErr := getTokenQuotaFields(token.Id); qErr == nil {
-					cached.RemainQuota = quota
-					cached.UsedQuota = usedQuota
-				} else {
-					// 读不到权威值时宁可让缓存失效回源，也不写入可能过期的额度
-					if dErr := cacheDeleteToken(token.Key); dErr != nil {
-						common.SysLog("failed to invalidate token cache: " + dErr.Error())
-					}
-					return
-				}
-				if err := cacheSetToken(cached); err != nil {
-					common.SysLog("failed to update token cache: " + err.Error())
-				}
-			})
-		}
-	}()
-	// 刻意不含 remain_quota：余额是并发热字段（扣费走 increase/decreaseTokenQuota
-	// 的原子增量），若在此整值覆盖，会把「读表单 → 管理员填写 → 保存」窗口内发生的
-	// 扣费全部抹掉，造成少扣费。余额调整必须走 AdjustTokenQuota。
-	err = DB.Model(token).Select("name", "status", "expired_time", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark", "trace_disabled",
+	// 缓存侧改用上游的 fence 机制：cacheSetToken/cacheDeleteToken 已被上游删除，
+	// 新设计是「写库前失效缓存并设置 fence」，防止并发读者把过期快照写回缓存。
+	// 这同时取代了我方原来的 defer 回填逻辑（回填的目的——避免用旧额度快照覆盖
+	// 缓存——由 fence + cacheInitToken 只填冷哈希共同保证）。
+	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
+	}
+	// 白名单刻意不含 remain_quota（与上游不同）：余额是并发热字段（扣费走
+	// increase/decreaseTokenQuota 的原子增量），若在此整值覆盖，会把「读表单 →
+	// 管理员填写 → 保存」窗口内发生的扣费全部抹掉，造成少扣费。余额调整必须走
+	// AdjustTokenQuota。该约束由 TestTokenUpdate_DoesNotOverwriteRemainQuota 锁定。
+	// 其余为两侧字段并集：auto_groups/allow_user_quota_query 来自上游，
+	// groups/dept_id/remark/rpm_limit/channel_route_*/smart_route_enabled 为我方。
+	return DB.Model(token).Select("name", "status", "expired_time", "unlimited_quota",
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry",
+		"auto_groups", "allow_user_quota_query", "groups", "dept_id", "remark", "trace_disabled",
 		"rpm_limit", "channel_route_enabled", "channel_route_id", "smart_route_enabled").Updates(token).Error
-	return err
 }
 
 func (token *Token) SelectUpdate() (err error) {
-	defer func() {
-		if shouldUpdateRedis(true, err) {
-			gopool.Go(func() {
-				err := cacheSetToken(*token)
-				if err != nil {
-					common.SysLog("failed to update token cache: " + err.Error())
-				}
-			})
-		}
-	}()
+	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before status update: %s", cacheErr.Error()))
+	}
 	// This can update zero values
 	return DB.Model(token).Select("accessed_time", "status").Updates(token).Error
 }
 
 func (token *Token) Delete() (err error) {
-	// 如果属于分组，减少分组 UsedQuota
+	// 保留我方部门额度回滚：删除令牌时要把它已用的额度从部门累计里扣回，
+	// 上游无此能力（无部门概念）。
 	if token.DeptId > 0 && token.UsedQuota > 0 {
 		_ = UpdateTokenDeptUsedQuota(token.DeptId, -token.UsedQuota)
 		if common.RedisEnabled {
 			_ = cacheIncrTokenDeptUsedQuota(token.DeptId, -int64(token.UsedQuota))
 		}
 	}
-	defer func() {
-		if shouldUpdateRedis(true, err) {
-			gopool.Go(func() {
-				err := cacheDeleteToken(token.Key)
-				if err != nil {
-					common.SysLog("failed to delete token cache: " + err.Error())
-				}
-			})
-		}
-	}()
-	err = DB.Delete(token).Error
-	return err
+	// 缓存失效改用上游 fence（cacheDeleteToken 已被上游删除）。
+	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
+	}
+	return DB.Delete(token).Error
 }
 
 func (token *Token) IsModelLimitsEnabled() bool {
@@ -462,7 +466,7 @@ func DisableModelLimits(tokenId int) error {
 func DeleteTokenById(id int, userId int) (err error) {
 	// Why we need userId here? In case user want to delete other's token.
 	if id == 0 || userId == 0 {
-		return errors.New("id 或 userId 为空！")
+		return common.NewMessage("Token ID or user ID is empty")
 	}
 	token := Token{Id: id, UserId: userId}
 	err = DB.Where(token).First(&token).Error
@@ -474,26 +478,33 @@ func DeleteTokenById(id int, userId int) (err error) {
 
 func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 	if quota < 0 {
-		return errors.New("quota 不能为负数！")
+		return errors.New("quota cannot be negative")
+	}
+	batched := common.BatchUpdateEnabled
+	// A failed synchronous database write must not schedule a cache credit.
+	if !batched {
+		if err := increaseTokenQuota(tokenId, quota); err != nil {
+			return err
+		}
 	}
 	if common.RedisEnabled {
 		gopool.Go(func() {
-			err := cacheIncrTokenQuota(key, int64(quota))
-			if err != nil {
-				common.SysLog("failed to increase token quota: " + err.Error())
+			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
+			// 绝不创建只有配额字段的残缺哈希。
+			if _, err := cacheApplyTokenQuotaDelta(tokenId, key, int64(quota)); err != nil {
+				common.SysLog(common.LogText("failed to increase token quota: %s", err.Error()))
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
+	if batched {
 		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
-		return nil
 	}
-	return increaseTokenQuota(tokenId, quota)
+	return nil
 }
 
 func increaseTokenQuota(id int, quota int) (err error) {
 	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
+		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),
 			"accessed_time": common.GetTimestamp(),
@@ -504,26 +515,30 @@ func increaseTokenQuota(id int, quota int) (err error) {
 
 func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 	if quota < 0 {
-		return errors.New("quota 不能为负数！")
+		return errors.New("quota cannot be negative")
+	}
+	batched := common.BatchUpdateEnabled
+	if !batched {
+		if err := decreaseTokenQuota(id, quota); err != nil {
+			return err
+		}
 	}
 	if common.RedisEnabled {
 		gopool.Go(func() {
-			err := cacheDecrTokenQuota(key, int64(quota))
-			if err != nil {
-				common.SysLog("failed to decrease token quota: " + err.Error())
+			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
+				common.SysLog(common.LogText("failed to decrease token quota: %s", err.Error()))
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
+	if batched {
 		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
-		return nil
 	}
-	return decreaseTokenQuota(id, quota)
+	return nil
 }
 
 func decreaseTokenQuota(id int, quota int) (err error) {
 	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
+		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
 			"used_quota":    gorm.Expr("used_quota + ?", quota),
 			"accessed_time": common.GetTimestamp(),
@@ -550,60 +565,82 @@ type TokenQuotaAdjustResult struct {
 	Delta  int
 }
 
-// AdjustTokenQuota 以原子增量方式调整令牌余额，用于管理员手工充值/扣减。
-//
-// 与 Increase/DecreaseTokenQuota 的区别：那两者服务于计费路径，会反向调整
-// used_quota（扣费时已用额度上升）。管理员调整余额属于外部注资，不是消费，
-// 因此这里只动 remain_quota，保持「已用额度」统计不失真。
-//
-// delta 为正表示增加、为负表示扣减。写入使用 remain_quota = remain_quota + ?
-// 的 SQL 表达式，而非读改写，因此与并发扣费不会互相覆盖。
-// 扣减时附加 remain_quota >= -delta 条件，使余额不足的请求影响 0 行并报错，
-// 避免把余额改成负数（该条件由数据库在行锁内判定，并发下同样成立）。
-//
-// key 用于同步 Redis 缓存，同样走 HIncrBy 原子增量而非整值覆盖。刻意不接入
-// BatchUpdateEnabled 的延迟聚合：管理员调整额度需要立即生效并立即回显结果。
-func AdjustTokenQuota(id int, key string, delta int) (result TokenQuotaAdjustResult, err error) {
-	if delta == 0 {
-		return result, errors.New("调整额度不能为 0！")
+// TokenQuotaAdjustmentLimit keeps the manual token balance limit aligned
+// with the controller and the JavaScript-safe wallet domain.
+func TokenQuotaAdjustmentLimit() int {
+	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0
 	}
-	before, _, err := getTokenQuotaFields(id)
+	limit, err := common.WalletQuotaFromDecimalStrict(
+		decimal.NewFromInt(1_000_000_000).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+	)
 	if err != nil {
-		return result, err
+		return common.MaxWalletQuota
 	}
+	return limit
+}
 
-	tx := DB.Model(&Token{}).Where("id = ?", id)
-	if delta < 0 {
-		tx = tx.Where("remain_quota >= ?", -delta)
+// AdjustTokenQuota changes only the durable remaining quota, never used_quota.
+// The read, guarded increment and receipt are in one row-lock transaction:
+// concurrent billing cannot be attributed to this adjustment's audit record.
+// Redis synchronization remains post-commit; pending cache reservations are
+// not part of the durable receipt and require separate reconciliation tests.
+func AdjustTokenQuota(id int, key string, delta int) (TokenQuotaAdjustResult, error) {
+	var receipt TokenQuotaAdjustResult
+	if id <= 0 || delta == 0 || delta > common.MaxWalletQuota || delta < -common.MaxWalletQuota {
+		return receipt, errors.New("令牌调整额度无效")
 	}
-	res := tx.Updates(map[string]interface{}{
-		"remain_quota": gorm.Expr("remain_quota + ?", delta),
+	limit := TokenQuotaAdjustmentLimit()
+	if limit <= 0 {
+		return receipt, errors.New("令牌额度配置无效")
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var token Token
+		if err := lockForUpdate(tx).Select("id", commonKeyCol, "remain_quota", "unlimited_quota").First(&token, id).Error; err != nil {
+			return err
+		}
+		if token.Key != key || token.UnlimitedQuota {
+			return errors.New("令牌身份或额度模式已变化，请刷新后重试")
+		}
+		before := token.RemainQuota
+		if before < -common.MaxWalletQuota || before > common.MaxWalletQuota {
+			return errors.New("令牌原始余额超出有效范围")
+		}
+		if delta < 0 && before < -delta {
+			return errors.New("令牌余额不足，无法扣减！")
+		}
+		if delta > 0 && before > limit-delta {
+			return errors.New("令牌余额超过允许上限")
+		}
+		after := before + delta
+		// In addition to the row lock, guard the exact observed snapshot.
+		// SQLite uses its single-writer transaction instead of FOR UPDATE.
+		res := tx.Model(&Token{}).
+			Where("id = ? AND remain_quota = ? AND unlimited_quota = ?", id, before, false).
+			Where(commonKeyCol+" = ?", key).
+			Update("remain_quota", gorm.Expr("remain_quota + ?", delta))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errors.New("令牌余额或身份已变化，请刷新后重试")
+		}
+		receipt = TokenQuotaAdjustResult{Before: before, After: after, Delta: delta}
+		return nil
 	})
-	if res.Error != nil {
-		return result, res.Error
-	}
-	if res.RowsAffected == 0 {
-		if delta < 0 {
-			return result, errors.New("令牌余额不足，无法扣减！")
-		}
-		return result, errors.New("令牌不存在！")
-	}
-
-	if common.RedisEnabled && key != "" {
-		// 同步失败不回滚 DB：DB 已是权威值，缓存删除后下次鉴权回源即可自愈。
-		if cErr := cacheIncrTokenQuota(key, int64(delta)); cErr != nil {
-			common.SysLog("failed to sync token quota cache, invalidating: " + cErr.Error())
-			if dErr := cacheDeleteToken(key); dErr != nil {
-				common.SysLog("failed to invalidate token cache: " + dErr.Error())
-			}
-		}
-	}
-
-	after, _, err := getTokenQuotaFields(id)
 	if err != nil {
-		return result, err
+		return TokenQuotaAdjustResult{}, err
 	}
-	return TokenQuotaAdjustResult{Before: before, After: after, Delta: delta}, nil
+
+	// Preserve the upstream mutation fence. Never overwrite a hot cache
+	// with a snapshot or turn a committed SQL update into a retryable error.
+	// Redis/pre-consume/batch consistency is a separate acceptance gate.
+	if common.RedisEnabled && key != "" {
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			common.SysLog("failed to invalidate token cache after quota adjust: " + err.Error())
+		}
+	}
+	return receipt, nil
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
@@ -616,7 +653,7 @@ func CountUserTokens(userId int) (int64, error) {
 // BatchDeleteTokens 删除指定用户的一组令牌，返回成功删除数量
 func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	if len(ids) == 0 {
-		return 0, errors.New("ids 不能为空！")
+		return 0, common.NewMessage("Token IDs cannot be empty")
 	}
 
 	tx := DB.Begin()
@@ -625,6 +662,9 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Find(&tokens).Error; err != nil {
 		tx.Rollback()
 		return 0, err
+	}
+	if err := invalidateTokensCache(tokens); err != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before batch delete: %s", err.Error()))
 	}
 
 	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
@@ -648,14 +688,6 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 
 	if err := tx.Commit().Error; err != nil {
 		return 0, err
-	}
-
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			for _, t := range tokens {
-				_ = cacheDeleteToken(t.Key)
-			}
-		})
 	}
 
 	return len(tokens), nil
@@ -687,7 +719,7 @@ func InvalidateUserTokensCache(userId int) error {
 		return nil
 	}
 	if userId <= 0 {
-		return errors.New("userId 无效")
+		return errors.New("invalid user id")
 	}
 	var tokens []Token
 	if err := DB.Unscoped().
@@ -696,12 +728,19 @@ func InvalidateUserTokensCache(userId int) error {
 		Find(&tokens).Error; err != nil {
 		return err
 	}
+	return invalidateTokensCache(tokens)
+}
+
+func invalidateTokensCache(tokens []Token) error {
+	if !common.RedisEnabled {
+		return nil
+	}
 	var firstErr error
 	for _, t := range tokens {
 		if t.Key == "" {
 			continue
 		}
-		if err := cacheDeleteToken(t.Key); err != nil && firstErr == nil {
+		if err := invalidateTokenCacheForMutation(t.Key); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -832,7 +871,8 @@ func DeleteTokenByIdForAdmin(id int) error {
 		return err
 	}
 	if token.Key != "" {
-		_ = cacheDeleteToken(token.Key)
+		// cacheDeleteToken 已被上游删除，改用 fence 版失效。
+		_ = invalidateTokenCacheForMutation(token.Key)
 	}
 	return nil
 }

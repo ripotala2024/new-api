@@ -1,6 +1,8 @@
 # 原 /api/log/self/ranking 兼容迁移（隔离镜像试点）
 
-本版只修改 analytics-site，New API 路由、Controller、模型、认证及客户端不变。GET 原路径由 Nginx 精确匹配分流；禁止直接将整个 /api/ 转发到旁路。当前不允许生产切换，先完成同源、统计、权限和资源验收。默认关闭。
+> **上游升级鉴权补充（隔离验收）**：个人排行的 scoped PAT（`nap_`）必须经固定源站 `GET /api/analytics/auth/self-ranking`（UserAuth + `usage:read`），而非 `profile:read` 的 `/api/user/self`；返回用途绑定的最小身份，不返回个人资料。无 UID 的现代 bearer 调用也走新接口，提供 UID 时必须匹配。旧非 PAT 且提供 UID 的调用保留旧认证路径；新接口缺失、拒绝或故障绝不回退。链路兼容日志的 PAT 走专用短时 trace-lookup receipt，不直接转发长期 PAT。按源站→分析站→运管站顺序升级独立环境，分别验证最小 scope、退役、禁用、撤销和缓存命中仍校验鉴权。切流与合并仍须人工批准。
+
+GET 原路径由 Nginx 精确匹配分流；禁止直接将整个 /api/ 转发到旁路。当前不允许生产切换，先完成同源、统计、权限和资源验收。默认关闭。
 
 ## 1. 旧契约及已实现内容
 
@@ -9,7 +11,7 @@
 - scope=token/group/model；period=today/week/month/last7/last30/last90/last180/all/custom；日期/秒级时间、非法自定义日期退化、闭区间、传统 limit=0/50/100/200 和分页 page/page_size（最大100，单日、00:00:00 起、次日零点归一为前日23:59:59）。last30 按旧滚动窗口而非 Portal 自然日。显式超大页码乘法溢出拒绝。
 - success/data 与分页可选对象，id/name/user_name/group、额度原始整数、原价浮点、四项 token + total_tokens、request/error counts、error_rate 百分数、平均用时、三项重试指标。model_details 仅 token+include_models=true 时非空返回，按 token_id+group 匹配，模型明细不增加 original_quota。无数据返回 null，保持旧 nil slice 语义；排序 quota DESC，相同金额补稳定键（旧 SQL 未定义并列次序）。
 - 保持旧整数 JSON number（不沿用 Portal 为 JavaScript 大整数提供字符串的契约）。不会截断或近似统计。
-- 身份调用固定内网 origin 的 GET /api/user/self，原 Authorization、session cookie、New-Api-User、语言头。检查 HTTP + success + id 相等 + enabled status/合法角色；无凭证和伪造 ID 不得命中缓存。HTTP 200 success=false 原鉴权错误照常返回；故障失败关闭。禁止跳转、环境代理、客户端指定验证地址、用户 ID/role 查询参数改变权限。不会持久化凭证或返回用户资料。该路径与 Portal 管理员认证完全隔离。
+- 身份调用使用固定内网 origin。现代凭据走 `GET /api/analytics/auth/self-ranking`，旧凭据带 UID 的调用走 `GET /api/user/self`。验证 HTTP 状态、成功标记、启用状态、合法角色、所提供的 UID 与源站身份，以及现代凭据的用途标记。每次请求均先认证再读取缓存。认证失败时保留受信错误码并返回通用消息。禁止跳转、环境代理、客户端指定验证地址、用户 ID/role 查询参数改变权限。该路径与 Portal 管理员认证隔离。
 
 ## 2. 计算和缓存
 
@@ -36,7 +38,7 @@ ANALYTICS_SELF_RANKING_TIMEZONE=Asia/Shanghai
 ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS=300
 ```
 
-确认已覆盖历史；旧事实文件 schema 保持兼容，但原始身份信息不足时必须重放（见 §6）。all 从认证的源保留起点查到快照，非全站管理员的180天回退；显式历史范围未完整导入返回失败，实时窗口允许使用新鲜的已发布水位（默认最多滞后300s），响应附 X-Analytics-Snapshot/X-Analytics-Data-As-Of，JSON 结构不变。原 PG 直接读可能更实时，后者是已明确的旁路时效差异。不要设置过晚的 SOURCE_FROM 以伪装历史覆盖；源 PG 保留策略改变后需复核。普通同步的历史更正回扫延迟、源删除不自动推断、时区及归档一致性必须确认。
+确认已覆盖历史；旧事实文件 schema 保持兼容，但原始身份信息不足时必须重放（见 §6）。all 从认证的源保留起点查到快照，非全站管理员的180天回退；显式历史范围未完整导入返回失败，实时窗口允许使用新鲜的已发布水位（默认最多滞后300s），响应附 X-Analytics-Snapshot/X-Analytics-Data-As-Of，JSON 结构不变。源站直接查询以 `SITE_NAME` 和自产日志身份筛选个人排行，继续包含来源标记为空的旧本地记录。与分析站比较前，确认分析站可信来源和源站查询范围一致，并校验归档同号用户及相同 Request ID 的结果。普通同步的历史更正回扫延迟、源删除不自动推断、时区及归档一致性必须确认。
 
 ## 4. 兼容门禁（不得把现有快照视为已经通过）
 

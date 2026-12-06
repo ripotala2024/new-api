@@ -3,6 +3,10 @@
 *.md
 .vscode
 .gitignore
+# Local credentials used by dev.sh and service-specific tools.
+**/.env
+**/.env.local
+**/.env.*.local
 Makefile
 docs
 .eslintcache
@@ -24,8 +28,5 @@ node_modules
 *.db-journal
 *.log
 /web/node_modules
-/web/default/node_modules
-/web/default/dist
-/web/classic/node_modules
-/web/classic/dist
+/web/dist
 !THIRD-PARTY-LICENSES.md

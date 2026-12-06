@@ -17,6 +17,7 @@ FRONTEND_PID_FILE="$SCRIPT_DIR/.dev-frontend.pid"
 BACKEND_LOG="$SCRIPT_DIR/.dev-backend.log"
 FRONTEND_LOG="$SCRIPT_DIR/.dev-frontend.log"
 DEV_PORTS=(3000 3001 5173)
+DEV_ENV_FILE="$SCRIPT_DIR/.env.local"
 
 # ---- PID 工具 ----
 _pid() { [ -f "$1" ] && cat "$1" || echo ""; }
@@ -33,6 +34,34 @@ kill_port() {
     fi
 }
 
+# ---- 首次初始化本地凭据 ----
+cmd_init_env() {
+    if [[ -e "$DEV_ENV_FILE" || -L "$DEV_ENV_FILE" ]]; then
+        return 0
+    fi
+
+    local pg_password redis_password session_secret
+    pg_password=$(openssl rand -hex 32) || return 1
+    redis_password=$(openssl rand -hex 32) || return 1
+    session_secret=$(openssl rand -hex 32) || return 1
+
+    # 十六进制口令可直接用于连接 URL；noclobber 防止覆盖现有本机配置。
+    (
+        umask 077
+        set -o noclobber
+        printf '%s\n' \
+            "DEV_POSTGRES_PASSWORD=$pg_password" \
+            "DEV_REDIS_PASSWORD=$redis_password" \
+            "SESSION_SECRET=$session_secret" \
+            "SQL_DSN=postgresql://root:$pg_password@127.0.0.1:5432/new-api" \
+            "REDIS_CONN_STRING=redis://:$redis_password@127.0.0.1:6379/0" \
+            'TZ=Asia/Shanghai' \
+            'BATCH_UPDATE_ENABLED=true' \
+            'ERROR_LOG_ENABLED=true' >"$DEV_ENV_FILE"
+    ) || return 1
+    printf '%s\n' '已创建仅本机可读的 .env.local。'
+}
+
 # ---- 环境检查与准备（start 复用）----
 _check_env() {
     # Go
@@ -41,30 +70,33 @@ _check_env() {
 
     # 数据库容器
     docker ps --filter "name=pg" --format "{{.Names}}" | grep -qE "(postgres|pg)" \
-        || { echo -e "${RED}✗ PostgreSQL 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d postgres)"; exit 1; }
+        || { echo -e "${RED}✗ 开发基础设施未运行${NC}（先执行 ./dev.sh init-env，再执行 docker compose --env-file .env.local -f docker-compose.infra.yml up -d）"; exit 1; }
     docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis" \
-        || { echo -e "${RED}✗ Redis 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d redis)"; exit 1; }
+        || { echo -e "${RED}✗ 开发基础设施未运行${NC}（先执行 ./dev.sh init-env，再执行 docker compose --env-file .env.local -f docker-compose.infra.yml up -d）"; exit 1; }
 
-    # 环境变量
-    if [ -f ".env.local" ]; then
-        set -a; source <(grep -v '^#' .env.local | grep '='); set +a
-    else
-        export SQL_DSN="postgresql://root:123456@localhost:5432/new-api"
-        export REDIS_CONN_STRING="redis://:@localhost:6379"
-        export SESSION_SECRET="local-dev-secret"
-        export TZ="Asia/Shanghai"
-    fi
+    # 仅加载本机配置，不回退到共享口令。
+    cmd_init_env || exit 1
+    set -a
+    source "$DEV_ENV_FILE" || exit 1
+    set +a
+    : "${DEV_POSTGRES_PASSWORD:?请迁移旧的 .env.local 后重新生成本地凭据}"
+    : "${DEV_REDIS_PASSWORD:?请迁移旧的 .env.local 后重新生成本地凭据}"
+    : "${SESSION_SECRET:?请配置本地会话密钥}"
+    : "${SQL_DSN:?请配置本地 PostgreSQL 连接}"
+    : "${REDIS_CONN_STRING:?请配置本地 Redis 连接}"
 
-    # 前端占位文件
-    mkdir -p web/default/dist web/classic/dist
-    [ -f "web/default/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/default/dist/index.html
-    [ -f "web/classic/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/classic/dist/index.html
+    # 前端占位文件：main.go 用 go:embed web/dist，产物不存在时编译就失败。
+    # 上游合流后前端统一到单树 web/，web/default 与 web/classic 都已删除。
+    mkdir -p web/dist
+    [ -f "web/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/dist/index.html
 }
 
 cmd_start() {
-    local theme="${1:-${FRONTEND_THEME:-classic}}"
-    if [ "$theme" != "default" ] && [ "$theme" != "classic" ]; then
-        echo -e "${RED}✗ 无效主题: $theme (可选: default, classic)${NC}"; exit 1
+    # 主题参数已随 classic 下线移除：只剩一份前端，theme 只能是 default。
+    # 仍接受一个位置参数是为了兼容 `./dev.sh start classic` 这类旧调用 ——
+    # 直接报错会让习惯旧用法的人卡住，这里只提示一句然后照常启动。
+    if [ -n "${1:-}" ]; then
+        echo -e "${YELLOW}[dev] 主题参数已废弃（classic 已下线，只有一份前端），忽略 '$1'${NC}"
     fi
 
     if _running "$BACKEND_PID_FILE" && _running "$FRONTEND_PID_FILE"; then
@@ -72,21 +104,21 @@ cmd_start() {
         return
     fi
 
-    echo -e "${BLUE}== New-API 开发环境启动 (主题: $theme) ==${NC}"
+    echo -e "${BLUE}== New-API 开发环境启动 ==${NC}"
 
-    echo -e "${YELLOW}[1/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
-    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
-
-    echo -e "${YELLOW}[2/5]${NC} 环境检查..."
+    echo -e "${YELLOW}[1/5]${NC} 环境检查..."
     _check_env
+
+    echo -e "${YELLOW}[2/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
+    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
 
     echo -e "${YELLOW}[3/5]${NC} 编译后端..."
     if [ ! -f "new-api" ] || [ "main.go" -nt "new-api" ]; then
         go build -o new-api . || { echo -e "${RED}✗ 后端编译失败${NC}"; exit 1; }
     fi
 
-    echo -e "${YELLOW}[4/5]${NC} 启动前端 ($theme)..."
-    nohup bash -c "cd 'web/$theme' && exec bun run dev" >"$FRONTEND_LOG" 2>&1 &
+    echo -e "${YELLOW}[4/5]${NC} 启动前端..."
+    nohup bash -c "cd web && exec bun run dev" >"$FRONTEND_LOG" 2>&1 &
     echo $! > "$FRONTEND_PID_FILE"
     sleep 3
     if ! _running "$FRONTEND_PID_FILE"; then
@@ -133,7 +165,7 @@ cmd_status() {
     _running "$FRONTEND_PID_FILE" && fe="运行中 (pid=$(_pid "$FRONTEND_PID_FILE"))"
     echo -e "${BLUE}----------------------------------------${NC}"
     echo -e "  后端:   ${BLUE}http://localhost:3000${NC}  [$be]"
-    echo -e "  前端:   ${BLUE}http://localhost:5173${NC}  (classic) / ${BLUE}:3001${NC} (default)  [$fe]"
+    echo -e "  前端:   ${BLUE}http://localhost:5173${NC}  [$fe]"
     echo -e "  日志:   后端 $BACKEND_LOG | 前端 $FRONTEND_LOG"
     echo -e "${BLUE}----------------------------------------${NC}"
 }
@@ -148,26 +180,28 @@ cmd_log() {
 
 _usage() {
     cat <<EOF
-用法: dev.sh <command> [theme]
+用法: dev.sh <command>
 
 命令:
-  start [theme]    后台启动前后端（theme: classic[默认] | default），打印状态即返回
+  init-env         生成未跟踪的本地开发凭据（不覆盖已有文件）
+  start            后台启动前后端，打印状态即返回
   stop             停止前后端
-  restart [theme]  重启
+  restart          重启
   status           查看运行状态
   log [be|fe]      实时查看日志（默认前后端都看）
 
-也可用环境变量 FRONTEND_THEME 指定主题。
+主题参数与 FRONTEND_THEME 已废弃：classic 已随上游合流下线，只剩一份前端。
 EOF
 }
 
 case "${1:-}" in
+    init-env) cmd_init_env ;;
     start)   shift; cmd_start "$@" ;;
     stop)    cmd_stop ;;
     restart) shift; cmd_restart "$@" ;;
     status)  cmd_status ;;
     log)     shift; cmd_log "$@" ;;
-    classic|default)  cmd_start "$1" ;;   # 兼容旧用法 ./dev.sh classic
+    classic|default)  cmd_start "$1" ;;   # 兼容旧用法 ./dev.sh classic（参数被忽略）
     "")      cmd_start ;;                  # 无参数默认 start
     *)       _usage ;;
 esac

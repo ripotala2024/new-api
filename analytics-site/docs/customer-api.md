@@ -1,5 +1,7 @@
 # 对客 API 服务中心
 
+> **上游升级鉴权补充（隔离验收）**：个人排行的 scoped PAT（`nap_`）必须经固定源站 `GET /api/analytics/auth/self-ranking`（UserAuth + `usage:read`），而非 `profile:read` 的 `/api/user/self`；返回用途绑定的最小身份，不返回个人资料。无 UID 的现代 bearer 调用也走新接口，提供 UID 时必须匹配。旧非 PAT 且提供 UID 的调用保留旧认证路径；新接口缺失、拒绝或故障绝不回退。链路兼容日志的 PAT 走专用短时 trace-lookup receipt，不直接转发长期 PAT。按源站→分析站→运管站顺序升级独立环境，分别验证最小 scope、退役、禁用、撤销和缓存命中仍校验鉴权。切流与合并仍须人工批准。
+
 两个接口保持原 New API 路径与鉴权契约：个人排行仅查本人，Request ID 日志要求 New API 管理员权限，仅返回仓库保留的脱敏字段。分析站不代理任意 URL、不接受客户端指定鉴权服务器，也不修改 Nginx。
 
 在「系统设置 → 运行配置 → 对客 API」填写同一 New API 实例的鉴权地址、已认证日志保留起点，再用一个开关启用两个接口。默认关闭，保存后重启分析站生效。侧栏「API 服务」只在实际有接口启用时显示；保存但未重启不会改变菜单。统一启用仍要求镜像模式，以及部署方分别设置 `ANALYTICS_SELF_RANKING_ACK=isolated-compatibility-test` 和 `ANALYTICS_LOG_COMPAT_ACK=isolated-redacted-compatibility-test`，详见 [运行配置](runtime-config.md#对客-api单源配置) 与 [个人排行验收](self-ranking.md)。

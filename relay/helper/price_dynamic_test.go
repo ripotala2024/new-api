@@ -1,32 +1,13 @@
 package helper
 
 import (
-	"strings"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
-
-func types_PriceDataNil() types.PriceData {
-	return types.PriceData{}
-}
-
-func types_PriceDataWithHit(tierIdx, lower, upper int, in, out float64, overflow bool) types.PriceData {
-	return types.PriceData{
-		DynamicPricing: &types.DynamicPricingHit{
-			TierIndex:   tierIdx,
-			LowerBound:  lower,
-			UpperBound:  upper,
-			InputRatio:  in,
-			OutputRatio: out,
-			Overflow:    overflow,
-		},
-	}
-}
 
 func newTestContext() *gin.Context {
 	gin.SetMode(gin.TestMode)
@@ -42,7 +23,7 @@ func TestApplyDynamicPricing_NotConfigured(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "not-configured"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 100, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 100, &mr, &cr)
 	if hit != nil || mr != 3.0 || cr != 6.0 {
 		t.Fatalf("no rule should keep ratios, got hit=%v mr=%v cr=%v", hit, mr, cr)
 	}
@@ -55,7 +36,7 @@ func TestApplyDynamicPricing_HitFirstTier(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 100_000, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 100_000, &mr, &cr)
 	if hit == nil || hit.TierIndex != 0 {
 		t.Fatalf("expect tier0 hit, got %+v", hit)
 	}
@@ -72,7 +53,7 @@ func TestApplyDynamicPricing_HitAtZero(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 0, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 0, &mr, &cr)
 	if hit == nil || hit.TierIndex != 0 || hit.LowerBound != 0 {
 		t.Fatalf("expect tier0 lower=0, got %+v", hit)
 	}
@@ -86,7 +67,7 @@ func TestApplyDynamicPricing_HitAtUpperBoundary(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 256_000, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 256_000, &mr, &cr)
 	if hit == nil || hit.TierIndex != 0 {
 		t.Fatalf("256000 should hit tier0, got %+v", hit)
 	}
@@ -100,7 +81,7 @@ func TestApplyDynamicPricing_HitAtLowerBoundaryOfNext(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 256_001, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 256_001, &mr, &cr)
 	if hit == nil || hit.TierIndex != 1 {
 		t.Fatalf("256001 should hit tier1, got %+v", hit)
 	}
@@ -117,7 +98,7 @@ func TestApplyDynamicPricing_AsymmetricRatio(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 10, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 10, &mr, &cr)
 	if hit == nil {
 		t.Fatalf("expect hit")
 	}
@@ -136,7 +117,7 @@ func TestApplyDynamicPricing_Overflow(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 2_000_000, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 2_000_000, &mr, &cr)
 	if hit == nil || !hit.Overflow || hit.TierIndex != 1 {
 		t.Fatalf("expect overflow top tier, got %+v", hit)
 	}
@@ -151,7 +132,7 @@ func TestApplyDynamicPricing_InfinityTierHit(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 5_000_000, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 5_000_000, &mr, &cr)
 	if hit == nil || hit.TierIndex != 1 || hit.Overflow {
 		t.Fatalf("expect inf tier hit no overflow, got %+v", hit)
 	}
@@ -171,38 +152,11 @@ func TestApplyDynamicPricing_InvalidInputRatio(t *testing.T) {
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 10, &mr, &cr)
+	hit := applyDynamicPricing(c, info, info.OriginModelName, 10, &mr, &cr)
 	if hit != nil || mr != 3.0 || cr != 6.0 {
 		t.Fatalf("invalid ratio should skip, got hit=%v mr=%v cr=%v", hit, mr, cr)
 	}
 }
 
-func TestBuildDynamicPricingSuffix_Nil(t *testing.T) {
-	if s := BuildDynamicPricingSuffix(types_PriceDataNil()); s != "" {
-		t.Fatalf("nil DynamicPricing should return empty suffix, got %q", s)
-	}
-}
-
-func TestBuildDynamicPricingSuffix_Hit(t *testing.T) {
-	pd := types_PriceDataWithHit(1, 256001, 1000000, 4, 4, false)
-	s := BuildDynamicPricingSuffix(pd)
-	if s == "" {
-		t.Fatalf("expect non-empty")
-	}
-}
-
-func TestBuildDynamicPricingSuffix_Overflow(t *testing.T) {
-	pd := types_PriceDataWithHit(1, 256001, 1000000, 4, 4, true)
-	s := BuildDynamicPricingSuffix(pd)
-	if s == "" || !strings.Contains(s, "超档兜底") {
-		t.Fatalf("overflow suffix should include 超档兜底, got %q", s)
-	}
-}
-
-func TestBuildDynamicPricingSuffix_InfinityUpper(t *testing.T) {
-	pd := types_PriceDataWithHit(2, 1000001, -1, 8, 8, false)
-	s := BuildDynamicPricingSuffix(pd)
-	if !strings.Contains(s, "+∞") {
-		t.Fatalf("infinity tier should render +∞, got %q", s)
-	}
-}
+// BuildDynamicPricingSuffix 的用例随函数迁到
+// service/dynamic_pricing_log_test.go（本包 import service 会成环）。

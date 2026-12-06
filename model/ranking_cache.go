@@ -20,6 +20,11 @@ func buildRankingCacheKey(scope, period, startDate, endDate string, userId int, 
 // withCount 为 true 时返回分组总数（分页模式使用）
 func GetRankingWithCache(scope, period, startDate, endDate string, startTime, endTime int64, userId int, username string, limit, offset int, includeModels, withCount bool) ([]*RankingItem, int, error) {
 	cacheKey := buildRankingCacheKey(scope, period, startDate, endDate, userId, username, limit, offset, includeModels)
+	if userId > 0 {
+		// Archived rows could enter the legacy self cache. Start a fresh,
+		// site-specific namespace for the restricted query.
+		cacheKey = fmt.Sprintf("self-local-v2:%q:%t:%s", common.SiteName, withCount, cacheKey)
+	}
 
 	// 1. 尝试读缓存
 	if common.RedisEnabled {
@@ -40,7 +45,7 @@ func GetRankingWithCache(scope, period, startDate, endDate string, startTime, en
 	var items []*RankingItem
 	var total int
 	var err error
-	if scope == "channel" {
+	if scope == "channel" && userId == 0 {
 		items, total, err = GetRankingWithChannelNames(startTime, endTime, username, limit, offset, withCount)
 	} else {
 		items, total, err = GetRanking(scope, startTime, endTime, userId, username, limit, offset, withCount)

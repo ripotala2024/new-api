@@ -3,13 +3,14 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,7 +21,35 @@ const (
 
 // PreConsumeBilling 根据用户计费偏好创建 BillingSession 并执行预扣费。
 // 会话存储在 relayInfo.Billing 上，供后续 Settle / Refund 使用。
+// 会话已存在时（任务重试换到另一个渠道）把预扣补到 preConsumedQuota，
+// 和首次预扣一样必须由余额覆盖。
 func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	if relayInfo != nil && relayInfo.QuotaClamp != nil {
+		return types.NewErrorWithStatusCode(
+			relayInfo.QuotaClamp,
+			types.ErrorCodeModelPriceError,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+	if preConsumedQuota < 0 {
+		return types.NewErrorWithStatusCode(
+			fmt.Errorf("pre-consume quota cannot be negative: %d", preConsumedQuota),
+			types.ErrorCodeModelPriceError,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+	if relayInfo != nil && relayInfo.Billing != nil {
+		if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
+			var apiErr *types.NewAPIError
+			if errors.As(err, &apiErr) {
+				return apiErr
+			}
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+		return nil
+	}
 	session, apiErr := NewBillingSession(c, relayInfo, preConsumedQuota)
 	if apiErr != nil {
 		return apiErr
@@ -41,19 +70,19 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		delta := actualQuota - preConsumed
 
 		if delta > 0 {
-			logger.LogInfo(ctx, fmt.Sprintf("预扣费后补扣费：%s（实际消耗：%s，预扣费：%s）",
+			logger.LogInfo(ctx, common.LogText("charging the difference after pre-consume: %s (actual %s, pre-consumed %s)",
 				logger.FormatQuota(delta),
 				logger.FormatQuota(actualQuota),
 				logger.FormatQuota(preConsumed),
 			))
 		} else if delta < 0 {
-			logger.LogInfo(ctx, fmt.Sprintf("预扣费后返还扣费：%s（实际消耗：%s，预扣费：%s）",
+			logger.LogInfo(ctx, common.LogText("refunding the difference after pre-consume: %s (actual %s, pre-consumed %s)",
 				logger.FormatQuota(-delta),
 				logger.FormatQuota(actualQuota),
 				logger.FormatQuota(preConsumed),
 			))
 		} else {
-			logger.LogInfo(ctx, fmt.Sprintf("预扣费与实际消耗一致，无需调整：%s（按次计费）",
+			logger.LogInfo(ctx, common.LogText("pre-consumed quota matches the actual quota, no adjustment: %s (per-request billing)",
 				logger.FormatQuota(actualQuota),
 			))
 		}
@@ -73,18 +102,47 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		return nil
 	}
 
-	// 回退：无 BillingSession 时使用后结算路径（如免费模型、关闭预估 token 计费的后扣场景）
+	// 回退：无 BillingSession 时使用旧路径
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
-	if quotaDelta == 0 {
-		return nil
+	if quotaDelta != 0 {
+		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
 	}
-	if relayInfo.DisableEstimateTokenBilling && relayInfo.BillingSource == "" && actualQuota > 0 {
-		return settlePostOnlyBilling(relayInfo, actualQuota)
-	}
-	return postConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true, false)
+	return nil
 }
 
-// settlePostOnlyBilling 在跳过预扣费（关闭预估 token 计费）时按用户计费偏好执行后扣结算。
+
+// ValidateDeferredTokenBilling preserves pricing bounds and department
+// admission checks even though estimated quota is not reserved.
+func ValidateDeferredTokenBilling(info *relaycommon.RelayInfo, estimatedQuota int) *types.NewAPIError {
+	if info == nil {
+		return types.NewError(errors.New("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+	if info.QuotaClamp != nil {
+		return types.NewErrorWithStatusCode(info.QuotaClamp, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if estimatedQuota < 0 || estimatedQuota > common.MaxQuota {
+		return types.NewErrorWithStatusCode(errors.New("estimated quota out of range"), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return checkTokenDeptQuota(info)
+}
+
+// settleTextBilling leaves department aggregation to PostTextConsumeQuota.
+// Other callers keep the existing PostConsumeQuota contract.
+func settleTextBilling(ctx *gin.Context, info *relaycommon.RelayInfo, actualQuota int) error {
+	if info.Billing != nil {
+		return SettleBilling(ctx, info, actualQuota)
+	}
+	if info.DeferredTokenReservation && info.FinalPreConsumedQuota == 0 && info.BillingSource == "" && actualQuota > 0 {
+		return settlePostOnlyBilling(info, actualQuota)
+	}
+	delta := actualQuota - info.FinalPreConsumedQuota
+	if delta == 0 {
+		return nil
+	}
+	_, err := postConsumeQuotaWithDepartment(info, delta, info.FinalPreConsumedQuota, true, false)
+	return err
+}
+
 func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) error {
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
@@ -92,7 +150,7 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 		if strings.TrimSpace(relayInfo.RequestId) == "" {
 			return false, errors.New("requestId is empty")
 		}
-		res, err := model.PreConsumeUserSubscription(relayInfo.RequestId, relayInfo.UserId, relayInfo.OriginModelName, 0, int64(actualQuota))
+		res, err := model.PreConsumeUserSubscription(relayInfo.RequestId, relayInfo.UserId, relayInfo.GetBillingModelName(), 0, int64(actualQuota))
 		if err != nil {
 			return false, err
 		}
@@ -117,7 +175,7 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 
 	switch pref {
 	case "wallet_only":
-		return postConsumeQuota(relayInfo, actualQuota, 0, true, false)
+		return settlePostOnlyWallet(relayInfo, actualQuota)
 	case "subscription_only":
 		_, err := trySubscription()
 		return err
@@ -125,7 +183,7 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 		// 优先尝试钱包：仅在用户仍有可用钱包额度或无活跃订阅时走钱包，否则尝试订阅
 		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
 		if err == nil && userQuota >= actualQuota {
-			return postConsumeQuota(relayInfo, actualQuota, 0, true, false)
+			return settlePostOnlyWallet(relayInfo, actualQuota)
 		}
 		hasSub, subErr := model.HasActiveUserSubscription(relayInfo.UserId)
 		if subErr == nil && hasSub {
@@ -133,7 +191,7 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 				return subConsumeErr
 			}
 		}
-		return postConsumeQuota(relayInfo, actualQuota, 0, true, false)
+		return settlePostOnlyWallet(relayInfo, actualQuota)
 	case "subscription_first":
 		fallthrough
 	default:
@@ -142,7 +200,7 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 			return err
 		}
 		if !hasSub {
-			return postConsumeQuota(relayInfo, actualQuota, 0, true, false)
+			return settlePostOnlyWallet(relayInfo, actualQuota)
 		}
 		ok, subErr := trySubscription()
 		if ok {
@@ -153,8 +211,14 @@ func settlePostOnlyBilling(relayInfo *relaycommon.RelayInfo, actualQuota int) er
 			return overflowErr
 		}
 		if allowOverflow {
-			return postConsumeQuota(relayInfo, actualQuota, 0, true, false)
+			return settlePostOnlyWallet(relayInfo, actualQuota)
 		}
 		return subErr
 	}
+}
+
+func settlePostOnlyWallet(info *relaycommon.RelayInfo, actualQuota int) error {
+	info.BillingSource = BillingSourceWallet
+	_, err := postConsumeQuotaWithDepartment(info, actualQuota, 0, true, false)
+	return err
 }

@@ -42,3 +42,28 @@ func TestBillCoverageConfirmationIsDistinctFromBusy(t *testing.T) {
 		})
 	}
 }
+
+func TestBillDownloadIdentityBinding(t *testing.T) {
+	ticket := billDownloadTicket{UserID: 7, Role: int64(common.RoleAdminUser), Username: "owner"}
+	for _, tc := range []struct {
+		name     string
+		id, role int
+		username string
+		allowed  bool
+	}{
+		{"owner", 7, common.RoleAdminUser, "owner", true},
+		{"other admin", 8, common.RoleAdminUser, "other", false},
+		{"role changed", 7, common.RoleRootUser, "owner", false},
+		{"demoted", 7, common.RoleCommonUser, "owner", false},
+		{"renamed", 7, common.RoleAdminUser, "renamed", false},
+		{"anonymous", 0, 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Set("id", tc.id)
+			ctx.Set("role", tc.role)
+			ctx.Set("username", tc.username)
+			assert.Equal(t, tc.allowed, billDownloadIdentityMatches(ctx, ticket))
+		})
+	}
+}

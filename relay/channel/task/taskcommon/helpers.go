@@ -86,11 +86,6 @@ func (BaseBilling) EstimateBilling(_ *gin.Context, _ *relaycommon.RelayInfo) map
 	return nil
 }
 
-// EstimateUsageFacts returns nil (no usage expression support; keep ratio path).
-func (BaseBilling) EstimateUsageFacts(_ *gin.Context, _ *relaycommon.RelayInfo) map[string]any {
-	return nil
-}
-
 // AdjustBillingOnSubmit returns nil (no submit-time adjustment).
 func (BaseBilling) AdjustBillingOnSubmit(_ *relaycommon.RelayInfo, _ []byte) map[string]float64 {
 	return nil

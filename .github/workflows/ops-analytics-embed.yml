@@ -16,8 +16,10 @@ jobs:
         working-directory: ops-site
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: ops-site/go.mod
           cache-dependency-path: ops-site/go.sum
-      - run: go test ./internal/shell/server -count=1
+      - run: go test ./internal/shell/server ./internal/shell/upstream ./internal/feature/tokenaggr ./internal/feature/channel -count=1

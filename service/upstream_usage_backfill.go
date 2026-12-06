@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,13 +12,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 const (
@@ -58,113 +59,6 @@ func usableUpstreamUsage(result *upstreamUsageData) bool {
 			result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0)
 }
 
-// ResolveConsumeUsageLookup checks ownership before trying one extra hop for an abnormal stream.
-func ResolveConsumeUsageLookup(ctx context.Context, requestID string, tokenID int, allowUpstream bool) (*model.UpstreamUsageLookup, error) {
-	if tokenID <= 0 {
-		return nil, model.ErrUsageLookupNotFound
-	}
-	entry, err := model.FindConsumeLogForUsageLookup(ctx, requestID, tokenID)
-	if err != nil {
-		return nil, err
-	}
-	local, localErr := entry.UsageForLookup()
-	if allowUpstream && local != nil && !local.UsageRecoveredFromUpstream && local.StreamStatus != nil && local.StreamStatus.Status == "error" &&
-		entry.SourceId == 0 && entry.UpstreamRequestId != "" {
-		if recovered := recoverAbnormalLookup(ctx, entry, local); recovered != nil {
-			return recovered, nil
-		}
-	}
-	if localErr != nil {
-		return nil, localErr
-	}
-	return local, nil
-}
-
-func recoverAbnormalLookup(ctx context.Context, entry *model.Log, local *model.UpstreamUsageLookup) *model.UpstreamUsageLookup {
-	var other map[string]any
-	if common.UnmarshalJsonStr(entry.Other, &other) != nil {
-		return nil
-	}
-	channel, err := model.GetChannelById(entry.ChannelId, true)
-	if err != nil || channel.GetBaseURL() == "" {
-		return nil
-	}
-	key, err := reconciliationChannelKey(channel, other)
-	if err != nil {
-		return nil
-	}
-	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
-		ChannelBaseUrl: channel.GetBaseURL(), ApiKey: key, ChannelSetting: channel.GetSetting(),
-	}}
-	hopCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	recovered, err := fetchUpstreamUsage(hopCtx, info, entry.UpstreamRequestId, true)
-	if err != nil || !usableUpstreamUsage(recovered) || recovered.LocalCountTokens ||
-		recovered.UsageRecoveredFromUpstream || recovered.StreamStatus == nil || recovered.StreamStatus.Status != "ok" ||
-		(local.UsageSemantic != "" && local.UsageSemantic != recovered.UsageSemantic) {
-		return nil
-	}
-	if err := model.RecordUsageLookupRecovery(ctx, entry, recovered); err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("could not save recovered usage for log %d: %v", entry.Id, err))
-	}
-	if err := applyDownstreamUsageRecovery(entry, other, local, recovered); err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("could not reconcile recovered usage for log %d: %v", entry.Id, err))
-	}
-	recovered.UsageRecoveredFromUpstream = true
-	recovered.StreamStatus = local.StreamStatus
-	return recovered
-}
-
-// applyDownstreamUsageRecovery adjusts the original bill only after its first settlement completed.
-func applyDownstreamUsageRecovery(entry *model.Log, other map[string]any, local, recovered *upstreamUsageData) error {
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return nil
-	}
-	admin, _ := other["admin_info"].(map[string]any)
-	if admin["billing_settlement_status"] != "settled" || other["is_task"] == true {
-		return errors.New("original log is not eligible for automatic reconciliation")
-	}
-	// An unsuccessful log projection is retried from its receipt. An existing manual receipt also wins.
-	if receipt, err := model.GetUsageReconciliation(entry.RequestId); err == nil {
-		return model.ProjectUsageReconciliation(receipt)
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	unique, err := model.GetLocalConsumeLogByRequestId(entry.RequestId)
-	if err != nil {
-		return err
-	}
-	if unique.Id != entry.Id {
-		return model.ErrUsageReconciliationConflict
-	}
-	usage := &dto.Usage{UsageSemantic: local.UsageSemantic}
-	copyUpstreamUsage(usage, recovered)
-	const operatorID = 0 // Automatic adjustment has no administrator actor.
-	backfill := map[string]any{
-		"status": "success", "source": model.UsageBackfillSourceDownstreamLookup,
-		"reason": "usage_recovered_from_upstream", "usage_recovered_from_upstream": true,
-		"upstream_stream_status": recovered.StreamStatus.Status, "checked_at": time.Now().Unix(),
-	}
-	corrected, err := buildReconciledUsageLog(entry, other, usage, backfill, false, operatorID)
-	if err != nil {
-		return err
-	}
-	if !local.LocalCountTokens && corrected.Quota == entry.Quota && sameUpstreamTokenUsage(local, recovered) {
-		return nil
-	}
-	receipt, _, err := model.ApplyUsageReconciliation(entry, corrected, operatorID)
-	if err != nil {
-		return err
-	}
-	return model.ProjectUsageReconciliation(receipt)
-}
-
-func sameUpstreamTokenUsage(a, b *upstreamUsageData) bool {
-	first, second := *a, *b
-	first.StreamStatus, second.StreamStatus = nil, nil
-	return first == second
-}
-
 // upstreamUsageResponse 上游 /api/log/usage_by_request_id 的响应体。
 type upstreamUsageResponse struct {
 	Success bool              `json:"success"`
@@ -178,11 +72,12 @@ type upstreamUsageResponse struct {
 //   - ContextKeyLocalCountTokens：ResponseText2Usage 做估算时会打上这个标记，是权威信号；
 //   - PromptTokens <= 0：部分兜底分支（如 openai 非流式）直接填估算值而没打标记，靠这一条兜住。
 func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) {
-	if usage == nil || relayInfo == nil {
+	if ctx == nil || usage == nil || relayInfo == nil {
 		return
 	}
-	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens)
-	hasInputUsage := usage.PromptTokens > 0 || usage.PromptTokensDetails.CachedTokens > 0 || usage.PromptTokensDetails.CachedCreationTokens > 0 || usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
+	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) || relayInfo.UsageEstimateUsed || relayInfo.UsageEstimateSuppressed || (usage.BillingUsage != nil && usage.BillingUsage.Estimated)
+	billing := effectiveBillingUsage(usage)
+	hasInputUsage := billing.PromptTokens > 0 || billing.PromptTokensDetails.CachedTokens > 0 || billing.GetCacheCreationTokens() > 0 || billing.ClaudeCacheCreation5mTokens > 0 || billing.ClaudeCacheCreation1hTokens > 0
 	if !isLocalCount && hasInputUsage {
 		// 拿到了上游真实 usage，正常路径，不产生任何额外开销
 		ctx.Set("usage_backfill", map[string]any{"status": "not_needed", "reason": "upstream_usage_present", "attempts": 0, "checked_at": time.Now().Unix(), "source": "automatic"})
@@ -199,7 +94,11 @@ func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.R
 // 返回是否成功补齐。失败（上游不支持该接口、日志还没落库、网络异常等）时不修改 usage，
 // 调用方继续沿用既有的本地估算兜底逻辑。
 func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) bool {
-	if usage == nil || info == nil || info.ChannelMeta == nil {
+	if c == nil || usage == nil || info == nil {
+		return false
+	}
+	if info.ChannelMeta == nil {
+		c.Set("usage_backfill", map[string]any{"status": "skipped", "reason": "missing_lookup_parameters", "attempts": 0, "checked_at": time.Now().Unix(), "source": "automatic"})
 		return false
 	}
 	// 与写入侧保持一致：api_request.go / http.go 用 c.Set(common.UpstreamRequestIdKey, ...) 存入
@@ -214,7 +113,17 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 	if result == nil {
 		return false
 	}
-	copyUpstreamUsage(usage, result)
+	if !replaceRecoveredBillingUsage(info, usage, result) {
+		// The older lookup contract does not carry every RelayKit billing dimension.
+		// Never report success or replace an existing authoritative snapshot with
+		// a lossy one when the historical response cannot express those dimensions.
+		details, _ := c.Get("usage_backfill")
+		if audit, ok := details.(map[string]any); ok {
+			audit["status"], audit["reason"] = "warning", "incomplete_billing_dimensions"
+			c.Set("usage_backfill", audit)
+		}
+		return false
+	}
 
 	// 保留上游输出曾补算的标记，但输入和缓存已经来自上游回查。
 	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, result.LocalCountTokens)
@@ -226,28 +135,91 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 	return true
 }
 
-func copyUpstreamUsage(usage *dto.Usage, result *upstreamUsageData) {
-	usage.PromptTokens = result.PromptTokens
-	// 回查是上游已结算的完整快照，不能保留下游先前估算的输出。
-	usage.CompletionTokens = result.CompletionTokens
-	// 缓存拆分必须一并补齐：缓存读单价通常只有输入价的十分之一，
-	// 只补总量而丢掉拆分会把便宜的缓存读按满价计费，仍然算贵。
-	usage.PromptTokensDetails.CachedTokens = result.CacheReadTokens
-	usage.PromptTokensDetails.CachedCreationTokens = result.CacheCreationTokens
-	usage.ClaudeCacheCreation5mTokens = result.CacheCreationTokens5m
-	usage.ClaudeCacheCreation1hTokens = result.CacheCreationTokens1h
-	usage.CompletionTokenDetails.ImageTokens = result.ImageTokens
-	if result.AudioInputTokens > 0 {
-		usage.PromptTokensDetails.AudioTokens = result.AudioInputTokens
+// replaceRecoveredBillingUsage replaces the whole token snapshot atomically.
+// Settlement reads effectiveBillingUsage, not just the client-visible usage.
+// The old lookup endpoint can represent ordinary text and Claude cache splits,
+// but not newer modality and cache-lifetime breakdowns. Unsupported snapshots
+// are left unchanged for a later explicit reconciliation.
+func replaceRecoveredBillingUsage(info *relaycommon.RelayInfo, usage *dto.Usage, result *upstreamUsageData) bool {
+	if usage == nil || !usableUpstreamUsage(result) {
+		return false
 	}
-	if result.UsageSemantic != "" {
-		usage.UsageSemantic = result.UsageSemantic
+	previous := effectiveBillingUsage(usage)
+	semantic := result.UsageSemantic
+	if semantic == "" {
+		semantic = usageSemanticFromUsage(info, previous)
 	}
-	if result.InputTokensTotal > 0 {
-		usage.InputTokens = result.InputTokensTotal
+	if semantic != dto.BillingUsageSemanticAnthropic && semantic != dto.BillingUsageSemanticOpenAI {
+		return false
 	}
-	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	usage.UsageSource = "upstream_backfill"
+	if usage.BillingUsage != nil && previous.UsageSemantic != "" && previous.UsageSemantic != semantic {
+		return false
+	}
+	if previous.PromptTokensDetails.ImageTokens != 0 || previous.CompletionTokenDetails.ImageTokens != 0 ||
+		result.ImageTokens != 0 || previous.CompletionTokenDetails.AudioTokens != 0 ||
+		previous.PromptTokensDetails.CacheWrite12hTokens() != 0 ||
+		(previous.PromptTokensDetails.CachedTokensDetails != nil && previous.PromptTokensDetails.CachedTokensDetails.HasTokens()) ||
+		previous.Cost != nil {
+		return false
+	}
+	if semantic == dto.BillingUsageSemanticAnthropic && (previous.PromptTokensDetails.AudioTokens != 0 || result.AudioInputTokens != 0) {
+		return false
+	}
+	if info != nil && info.TieredBillingSnapshot != nil {
+		snapshot := info.TieredBillingSnapshot
+		vars := billingexpr.UsedVarsByHash(snapshot.ExprString, snapshot.ExprHash)
+		// The legacy result cannot prove the breakdown for these dimensions.
+		if vars["img"] || vars["img_cr"] || vars["img_o"] || vars["ao"] || vars["cc12h"] {
+			return false
+		}
+	}
+	if result.PromptTokens > math.MaxInt-result.CompletionTokens ||
+		result.CacheCreationTokens5m > math.MaxInt-result.CacheCreationTokens1h {
+		return false
+	}
+	cacheCreation := max(result.CacheCreationTokens, result.CacheCreationTokens5m+result.CacheCreationTokens1h)
+	next := dto.Usage{
+		PromptTokens: result.PromptTokens,
+		CompletionTokens: result.CompletionTokens,
+		TotalTokens: result.PromptTokens + result.CompletionTokens,
+		InputTokens: result.InputTokensTotal,
+		OutputTokens: result.CompletionTokens,
+		UsageSemantic: semantic,
+		UsageSource: "upstream_backfill",
+		ClaudeCacheCreation5mTokens: result.CacheCreationTokens5m,
+		ClaudeCacheCreation1hTokens: result.CacheCreationTokens1h,
+	}
+	next.PromptTokensDetails.CachedTokens = result.CacheReadTokens
+	next.PromptTokensDetails.CachedCreationTokens = cacheCreation
+	next.PromptTokensDetails.AudioTokens = result.AudioInputTokens
+	if semantic == dto.BillingUsageSemanticAnthropic {
+		if result.PromptTokens > math.MaxInt-result.CacheReadTokens ||
+			result.PromptTokens+result.CacheReadTokens > math.MaxInt-cacheCreation {
+			return false
+		}
+		next.BillingUsage = dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{
+			InputTokens: result.PromptTokens,
+			OutputTokens: result.CompletionTokens,
+			CacheReadInputTokens: result.CacheReadTokens,
+			CacheCreationInputTokens: cacheCreation,
+			CacheCreation: &dto.ClaudeCacheCreationUsage{
+				Ephemeral5mInputTokens: result.CacheCreationTokens5m,
+				Ephemeral1hInputTokens: result.CacheCreationTokens1h,
+			},
+		})
+	} else {
+		if usage.BillingUsage != nil && usage.BillingUsage.Source == dto.BillingUsageSourceOAIResponses {
+			next.BillingUsage = dto.NewOpenAIResponsesBillingUsage(&next)
+		} else {
+			next.BillingUsage = dto.NewOpenAIChatBillingUsage(&next)
+		}
+	}
+	if next.BillingUsage == nil {
+		return false
+	}
+	next.BillingUsage.Estimated = result.LocalCountTokens
+	*usage = next
+	return true
 }
 
 // waitAndFetchUpstreamUsage 按 upstreamUsageBackfillWaits 递增等待并重试回查，拿到即返回。
@@ -257,7 +229,10 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 	parent, waits, deadline := context.Background(), upstreamUsageBackfillWaits, upstreamUsageBackfillDeadline
 	manual := c.GetBool("manual_usage_backfill")
 	if manual {
-		parent, waits, deadline = c.Request.Context(), []time.Duration{0}, upstreamUsageBackfillTimeout
+		waits, deadline = []time.Duration{0}, upstreamUsageBackfillTimeout
+		if c.Request != nil {
+			parent = c.Request.Context()
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, deadline)
 	defer cancel()
@@ -361,7 +336,7 @@ func fetchUpstreamUsage(parent context.Context, info *relaycommon.RelayInfo, req
 		req.Header.Set(UsageLookupDirectHeader, "1")
 	}
 
-	client, err := GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+	client, err := GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil || client == nil {
 		return nil, &upstreamUsageLookupError{reason: "invalid_channel_proxy"}
 	}

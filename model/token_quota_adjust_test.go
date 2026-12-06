@@ -3,8 +3,12 @@ package model
 import (
 	"fmt"
 	"net/url"
+	"os"
+	"sort"
+	"sync"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,8 +26,16 @@ func setupTokenTestDB(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&Token{}))
 
 	prevDB := DB
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	DB = db
-	t.Cleanup(func() { DB = prevDB })
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, prevLogType)
+	InitCol()
+	t.Cleanup(func() {
+		DB = prevDB
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		InitCol()
+		_ = sqlDB.Close()
+	})
 }
 
 // TestAdjustTokenQuota_AtomicIncrement 锁定本功能的核心不变式：余额调整是
@@ -137,4 +149,130 @@ func TestTokenUpdate_DoesNotOverwriteRemainQuota(t *testing.T) {
 	require.NoError(t, DB.First(&got, 1).Error)
 	assert.Equal(t, "renamed", got.Name, "名称应更新成功")
 	assert.Equal(t, 700, got.RemainQuota, "余额必须保持扣费后的值，不被编辑覆盖")
+}
+
+func TestAdjustTokenQuotaReceiptMatchesLockedMutation(t *testing.T) {
+	setupTokenTestDB(t)
+	prevRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = prevRedis })
+	require.NoError(t, DB.Create(&Token{Id: 1, UserId: 1, Key: "k-locked", RemainQuota: 100, UsedQuota: 77}).Error)
+	const workers = 16
+	type outcome struct {
+		result TokenQuotaAdjustResult
+		err error
+	}
+	out := make(chan outcome, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := AdjustTokenQuota(1, "k-locked", 3)
+			out <- outcome{r, err}
+		}()
+	}
+	wg.Wait()
+	close(out)
+	var receipts []TokenQuotaAdjustResult
+	for o := range out {
+		require.NoError(t, o.err)
+		receipts = append(receipts, o.result)
+	}
+	require.Len(t, receipts, workers)
+	sort.Slice(receipts, func(i, j int) bool { return receipts[i].Before < receipts[j].Before })
+	for i, receipt := range receipts {
+		assert.Equal(t, 100+i*3, receipt.Before)
+		assert.Equal(t, receipt.Before+3, receipt.After)
+		assert.Equal(t, 3, receipt.Delta)
+	}
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, 100+workers*3, token.RemainQuota)
+	assert.Equal(t, 77, token.UsedQuota)
+}
+
+func TestAdjustTokenQuotaRejectsStaleIdentityAndBoundOverflow(t *testing.T) {
+	setupTokenTestDB(t)
+	oldUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 1
+	t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+	limit := TokenQuotaAdjustmentLimit()
+	require.Equal(t, 1_000_000_000, limit)
+	require.NoError(t, DB.Create(&Token{Id: 1, UserId: 1, Key: "k-bounded", RemainQuota: limit-1, UsedQuota: 77}).Error)
+	for _, tc := range []struct{key string; delta int}{
+		{"wrong-key", 1}, {"k-bounded", 2}, {"k-bounded", -limit},
+		{"k-bounded", common.MaxWalletQuota+1}, {"k-bounded", -common.MaxWalletQuota-1},
+	} {
+		_, err := AdjustTokenQuota(1, tc.key, tc.delta)
+		require.Error(t, err)
+	}
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, limit-1, token.RemainQuota)
+	require.NoError(t, DB.Model(&Token{}).Where("id = ?", 1).Update("unlimited_quota", true).Error)
+	_, err := AdjustTokenQuota(1, "k-bounded", 1)
+	require.Error(t, err)
+	require.NoError(t, DB.Model(&Token{}).Where("id = ?", 1).Update("unlimited_quota", false).Error)
+	receipt, err := AdjustTokenQuota(1, "k-bounded", 1)
+	require.NoError(t, err)
+	assert.Equal(t, TokenQuotaAdjustResult{Before: limit-1, After: limit, Delta: 1}, receipt)
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, limit, token.RemainQuota)
+	assert.Equal(t, 77, token.UsedQuota)
+}
+
+// TestAdjustTokenQuotaDatabaseMatrixReceipt exercises the real database
+// dialect selected by the isolated usage-recovery fixture. At the ceiling,
+// two competing increments must produce exactly one committed receipt.
+func TestAdjustTokenQuotaDatabaseMatrixReceipt(t *testing.T) {
+	setupUsageReconciliationDB(t, false)
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	prevUnit := common.QuotaPerUnit
+	dbType := common.DatabaseTypeSQLite
+	if os.Getenv("USAGE_RECOVERY_PG_TEST_DSN") != "" {
+		dbType = common.DatabaseTypePostgreSQL
+	} else if os.Getenv("USAGE_RECOVERY_MYSQL_TEST_DSN") != "" {
+		dbType = common.DatabaseTypeMySQL
+	}
+	common.SetDatabaseTypes(dbType, dbType)
+	InitCol()
+	common.QuotaPerUnit = 1
+	t.Cleanup(func() {
+		common.QuotaPerUnit = prevUnit
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		InitCol()
+	})
+	limit := TokenQuotaAdjustmentLimit()
+	require.Equal(t, 1_000_000_000, limit)
+	require.NoError(t, DB.Model(&Token{}).Where("id = ?", 1).Update("remain_quota", limit-1).Error)
+	type outcome struct {
+		receipt TokenQuotaAdjustResult
+		err     error
+	}
+	start := make(chan struct{})
+	out := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			receipt, err := AdjustTokenQuota(1, "token", 1)
+			out <- outcome{receipt: receipt, err: err}
+		}()
+	}
+	close(start)
+	successes := 0
+	for i := 0; i < 2; i++ {
+		result := <-out
+		if result.err == nil {
+			successes++
+			assert.Equal(t, TokenQuotaAdjustResult{Before: limit - 1, After: limit, Delta: 1}, result.receipt)
+		} else {
+			assert.Equal(t, TokenQuotaAdjustResult{}, result.receipt)
+		}
+	}
+	require.Equal(t, 1, successes)
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, limit, token.RemainQuota)
+	assert.Equal(t, 1000, token.UsedQuota)
 }

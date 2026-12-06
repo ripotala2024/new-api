@@ -30,7 +30,7 @@ func TestGetAllLogs_StreamStatusCoversAllErrorReasons(t *testing.T) {
 	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true,
 		Content: "ok", Other: okOther, StreamError: StreamErrorFromOther(okOther)}))
 
-	_, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error", "")
+	_, total, err := GetAllLogs(LogFilter{Type: LogTypeConsume, StreamStatus: "error"}, 0, 100)
 	require.NoError(t, err)
 	assert.EqualValues(t, len(errorReasons), total, "全部异常 end_reason（含 scanner_error）应被命中，正常流排除")
 }

@@ -34,3 +34,16 @@ func TestUpstreamError_Error(t *testing.T) {
 		t.Fatalf("Error() = %q", s)
 	}
 }
+
+func TestClassifyScopedPATError(t *testing.T) {
+	for _, tc := range []struct { status int; upstream, code string }{
+		{401, "ACCESS_TOKEN_LEGACY_RETIRED", "legacy_token_retired"},
+		{401, "ACCESS_TOKEN_EXPIRED", "access_token_expired"},
+		{403, "ACCESS_TOKEN_SCOPE_DENIED", "access_token_scope_denied"},
+		{403, "ACCESS_TOKEN_USER_MISMATCH", "access_token_user_mismatch"},
+	} {
+		err := classifyHTTP("cn", tc.status, `{"success":false,"code":"`+tc.upstream+`","message":"credential rejected"}`)
+		ue, ok := err.(*UpstreamError)
+		if !ok || ue.Code != tc.code || ue.Msg != "credential rejected" { t.Fatalf("%+v", err) }
+	}
+}

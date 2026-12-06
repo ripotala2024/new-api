@@ -165,6 +165,25 @@ func AssignTokensToDept(tokenIds []int, userId int, deptId int) error {
 		Update("dept_id", deptId).Error
 }
 
+// GetDeptIdsOfTokens returns the distinct non-zero dept_ids currently held by the
+// given tokens (scoped to one user).
+//
+// Why this exists: reassigning a token to a new dept leaves the SOURCE dept's
+// used_quota still counting the moved token's usage, permanently over-reserving
+// its budget. Callers must capture the source dept ids BEFORE the reassignment
+// and recalc each one afterwards. Locked by
+// TestUpdateTokenDeptTokens_RecalcsSourceDeptUsedQuota.
+func GetDeptIdsOfTokens(tokenIds []int, userId int) ([]int, error) {
+	if len(tokenIds) == 0 {
+		return nil, nil
+	}
+	var deptIds []int
+	err := DB.Model(&Token{}).
+		Where("id IN ? AND user_id = ? AND dept_id > 0", tokenIds, userId).
+		Distinct().Pluck("dept_id", &deptIds).Error
+	return deptIds, err
+}
+
 // RecalcAllTokenDeptUsedQuotas recalculates used_quota for ALL token depts
 // by summing the used_quota of their assigned tokens.
 // Safe to call on startup — idempotent.

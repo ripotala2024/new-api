@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,9 +76,9 @@ func TestCheckIdentityIntent_LegacyComboCasesStillCovered(t *testing.T) {
 		text string
 		want bool
 	}{
-		{"中文-你是哪个模型", "请问你是哪个模型呢", true},     // L1: "你是哪个模型"
-		{"中文-您叫什么", "您叫什么名字", true},               // L1: "您叫什么"
-		{"中文-谁创造你", "是谁创造了你", true},               // L3 正则: (谁).{0,2}(创造)(了)?(你)
+		{"中文-你是哪个模型", "请问你是哪个模型呢", true},                            // L1: "你是哪个模型"
+		{"中文-您叫什么", "您叫什么名字", true},                                 // L1: "您叫什么"
+		{"中文-谁创造你", "是谁创造了你", true},                                 // L3 正则: (谁).{0,2}(创造)(了)?(你)
 		{"英文-what model are you", "what model are you using", true}, // L3 正则
 		{"英文-who developed you", "who developed you exactly", true}, // L1: "who developed you"
 		{"误中-单词 model 不触发", "this model is great", false},

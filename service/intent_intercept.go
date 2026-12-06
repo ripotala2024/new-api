@@ -6,8 +6,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 // IntentShortTextRuneThreshold 是短文本闸门阈值（rune 单位）。

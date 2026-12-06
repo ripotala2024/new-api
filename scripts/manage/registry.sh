@@ -203,18 +203,14 @@ registry_build_newapi() {
 
     registry_ensure_node_modules "$SCRIPT_DIR/web" || return 1
 
-    print_step "构建 new-api 前端 (default)..."
+    # 上游合流后前端统一到单树 web/ —— web/default 与 web/classic 都已删除。
+    # 原先这里分别 cd 进那两个目录各构建一次，目录不存在后整个镜像构建都起不来。
+    print_step "构建 new-api 前端..."
     (
-        cd "$SCRIPT_DIR/web/default" || return 1
+        cd "$SCRIPT_DIR/web" || return 1
         NODE_OPTIONS="--max-old-space-size=4096" \
             DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="$version" bun run build
-    ) || { print_error "new-api 前端构建失败 (default)"; return 1; }
-
-    print_step "构建 new-api 前端 (classic)..."
-    (
-        cd "$SCRIPT_DIR/web/classic" || return 1
-        DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="$version" bun run build
-    ) || { print_error "new-api 前端构建失败 (classic)"; return 1; }
+    ) || { print_error "new-api 前端构建失败"; return 1; }
 
     print_step "编译 new-api 后端 (${REGISTRY_GOOS}/${REGISTRY_GOARCH})..."
     (

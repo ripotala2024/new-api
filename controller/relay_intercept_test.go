@@ -8,10 +8,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -193,7 +193,8 @@ func TestApplyIntentIntercept_LogParamsMaskedToOriginalModel(t *testing.T) {
 		ModelName:        "claude-haiku-4-5-20251001", // 拦截后的目标模型
 		Quota:            42,
 		Group:            "1-CC专属3-单独通道",
-		Other: map[string]interface{}{
+		// 上游把 Other 从 map 换成 *model.LogOther；掩码读写的键都在 public 层。
+		Other: logInterceptOther(map[string]any{
 			"model_ratio":           6.9, // haiku 倍率
 			"completion_ratio":      5.0,
 			"web_search":            true,
@@ -203,18 +204,33 @@ func TestApplyIntentIntercept_LogParamsMaskedToOriginalModel(t *testing.T) {
 			"expr_b64":              "ZA==",
 			"group_ratio":           0.35,
 			"input_tokens_total":    500,
-		},
+		}),
 	}
 	service.MaskInterceptedLogParams(c, &logParams)
 
 	require.Equal(t, "claude-opus-4-6", logParams.ModelName, "模型列回填为原始模型")
 	require.Equal(t, 103, logParams.ChannelId, "渠道列保留为承接转发的目标渠道")
 	require.Equal(t, "1-CC专属3-单独通道", logParams.Group, "分组保留")
-	require.Equal(t, 0.35, logParams.Other["group_ratio"])
-	require.Equal(t, 500, logParams.Other["input_tokens_total"], "用量字段保留")
+	require.Equal(t, 0.35, logInterceptOtherValue(t, logParams.Other, "group_ratio"))
+	require.Equal(t, 500, logInterceptOtherValue(t, logParams.Other, "input_tokens_total"), "用量字段保留")
 
 	for _, k := range []string{"web_search", "web_search_call_count", "web_search_price", "billing_mode", "expr_b64"} {
-		_, exists := logParams.Other[k]
+		_, exists := logParams.Other.GetPublic(k)
 		require.False(t, exists, "字段 %s 应被剔除", k)
 	}
+}
+
+// logInterceptOther 构造带 public 字段的 LogOther（掩码逻辑只读写 public 层）。
+func logInterceptOther(values map[string]any) *model.LogOther {
+	other := model.NewLogOther()
+	other.MergePublic(values)
+	return other
+}
+
+// logInterceptOtherValue 读回 public 字段用于断言。
+func logInterceptOtherValue(t *testing.T, other *model.LogOther, key string) any {
+	t.Helper()
+	value, ok := other.GetPublic(key)
+	require.True(t, ok, "字段 %s 应存在", key)
+	return value
 }

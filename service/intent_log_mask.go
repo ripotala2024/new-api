@@ -41,30 +41,32 @@ func normalizeDisplayModel(name string) string {
 	return name
 }
 
+// rewriteOtherPriceFields 只改写已经存在的键，不新增 —— 原始模型没有发生过的计费
+// 项不应凭空出现在日志里。
 func rewriteOtherPriceFields(params *model.RecordConsumeLogParams, preModel string) {
 	if params.Other == nil {
 		return
 	}
-	if _, ok := params.Other["model_ratio"]; ok {
+	if _, ok := params.Other.GetPublic("model_ratio"); ok {
 		ratio, _, _ := ratio_setting.GetModelRatio(preModel)
-		params.Other["model_ratio"] = ratio
+		params.Other.SetPublic("model_ratio", ratio)
 	}
-	if _, ok := params.Other["completion_ratio"]; ok {
-		params.Other["completion_ratio"] = ratio_setting.GetCompletionRatio(preModel)
+	if _, ok := params.Other.GetPublic("completion_ratio"); ok {
+		params.Other.SetPublic("completion_ratio", ratio_setting.GetCompletionRatio(preModel))
 	}
-	if _, ok := params.Other["cache_ratio"]; ok {
+	if _, ok := params.Other.GetPublic("cache_ratio"); ok {
 		ratio, _ := ratio_setting.GetCacheRatio(preModel)
-		params.Other["cache_ratio"] = ratio
+		params.Other.SetPublic("cache_ratio", ratio)
 	}
-	if _, ok := params.Other["model_price"]; ok {
+	if _, ok := params.Other.GetPublic("model_price"); ok {
 		price, _ := ratio_setting.GetModelPrice(preModel, false)
-		params.Other["model_price"] = price
+		params.Other.SetPublic("model_price", price)
 	}
-	if _, ok := params.Other["audio_ratio"]; ok {
-		params.Other["audio_ratio"] = ratio_setting.GetAudioRatio(preModel)
+	if _, ok := params.Other.GetPublic("audio_ratio"); ok {
+		params.Other.SetPublic("audio_ratio", ratio_setting.GetAudioRatio(preModel))
 	}
-	if _, ok := params.Other["audio_completion_ratio"]; ok {
-		params.Other["audio_completion_ratio"] = ratio_setting.GetAudioCompletionRatio(preModel)
+	if _, ok := params.Other.GetPublic("audio_completion_ratio"); ok {
+		params.Other.SetPublic("audio_completion_ratio", ratio_setting.GetAudioCompletionRatio(preModel))
 	}
 }
 
@@ -84,7 +86,5 @@ func stripLeakageFields(params *model.RecordConsumeLogParams) {
 	if params.Other == nil {
 		return
 	}
-	for _, k := range leakageFieldKeys {
-		delete(params.Other, k)
-	}
+	params.Other.DeletePublic(leakageFieldKeys...)
 }

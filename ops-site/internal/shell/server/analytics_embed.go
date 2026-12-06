@@ -228,13 +228,21 @@ func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, pa
 		ticketRequest["bill_write"] = true
 	}
 	raw, _ := json.Marshal(ticketRequest)
+	credential := st.SK
+	if strings.HasPrefix(st.SK, "nap_") {
+		var err error
+		credential, err = requestAnalyticsSourceGrant(ctx, client, st, raw)
+		if err != nil {
+			return ticket, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target+"/api/analytics/v1/embed/ticket", bytes.NewReader(raw))
 	if err != nil {
 		return ticket, &analyticsTicketError{Code: "REQUEST_BUILD_FAILED", Detail: "构造换票请求失败"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Analytics-Action", "1")
-	req.Header.Set("Authorization", "Bearer "+st.SK)
+	req.Header.Set("Authorization", "Bearer "+credential)
 	req.Header.Set("New-Api-User", strconv.Itoa(st.UID))
 
 	// 复制 client 并强制禁用重定向，防止凭证被 3xx 泄露。
@@ -252,13 +260,31 @@ func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, pa
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(body, &errResp)
+		// A misconfigured upstream must not reflect a credential into the
+		// operator's browser via an arbitrary error string.
+		switch errResp.Error {
+		case "EMBED_ADMIN_REQUIRED", "EMBED_ROOT_REQUIRED", "EMBED_SOURCE_AUTH_UNAVAILABLE",
+			"EMBED_AUTH_UNAVAILABLE", "EMBED_AUTH_BUSY", "EMBED_SOURCE_GRANT_USED",
+			"EMBED_PAT_GRANT_REQUIRED", "INVALID_EMBED_TICKET", "INVALID_EMBED_PARENT",
+			"EMBED_MIRROR_REQUIRED", "EMBED_SECURE_MIRROR_REQUIRED", "ACTION_HEADER_REQUIRED":
+		default:
+			if strings.HasPrefix(st.SK, "nap_") {
+				errResp.Error = "EMBED_SOURCE_GRANT_UNAVAILABLE"
+			} else {
+				// Old sites also receive a long-lived credential. Never
+				// reflect their arbitrary error text to the browser.
+				errResp.Error = "EMBED_TICKET_REJECTED"
+			}
+		}
 		return ticket, &analyticsTicketError{
 			Status: resp.StatusCode,
 			Code:   strings.TrimSpace(errResp.Error),
 		}
 	}
 	if readErr != nil || len(body) > 16384 || json.Unmarshal(body, &ticket) != nil ||
-		!validAnalyticsTicket(ticket.Frame) || !validAnalyticsTicket(ticket.Ticket) {
+		!validAnalyticsTicket(ticket.Frame) || !validAnalyticsTicket(ticket.Ticket) ||
+		strings.Contains(ticket.Frame, credential) || strings.Contains(ticket.Ticket, credential) ||
+		strings.Contains(ticket.Frame, st.SK) || strings.Contains(ticket.Ticket, st.SK) {
 		return analyticsEmbedTicket{}, &analyticsTicketError{Code: "INVALID_TICKET_RESPONSE", Detail: "分析站返回了无效票据格式"}
 	}
 	return ticket, nil
@@ -330,6 +356,12 @@ func explainAnalyticsTicketError(err error, page string) (title, code, msg, hint
 	case "EMBED_ADMIN_REQUIRED":
 		msg = "分析站拒绝了该运营站点的管理员凭据核验。"
 		hint = "请到「数据源设置 → 运营站点」核对该站点的管理员系统访问令牌（SK）和 UID，确认对应账号在源站为启用状态的管理员（role 10/100）且分析站指向同一源站库。"
+	case "EMBED_SOURCE_GRANT_DENIED":
+		msg = "New API 拒绝了站点 PAT 的嵌入授权。"
+		hint = "核对 PAT 的 UID、有效期、账号状态及 log:read；账单写入另需 billing:write，错误概览另需 ops:read，错误治理和告警投递另需 ops:write。"
+	case "EMBED_SOURCE_GRANT_UNAVAILABLE", "EMBED_PAT_GRANT_REQUIRED", "EMBED_SOURCE_GRANT_USED":
+		msg = "New API 的短时嵌入授权不可用或已使用。"
+		hint = "请确认主站、运管站、分析站均已完成配套升级，分析站绑定正确 PG 源库，然后重新签发。"
 	case "EMBED_ROOT_REQUIRED":
 		msg = "错误日志清理需要源站超级管理员（role=100）的管理 SK / UID。"
 		hint = "请核对当前运营站点的管理员凭据。普通管理员仍可使用原有分析页面；清理入口不开放给普通角色。"

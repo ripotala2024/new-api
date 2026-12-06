@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -189,4 +191,33 @@ func TestGetConsumeUsageByRequestId_MultipleRowsAndContextCancel(t *testing.T) {
 	cancel()
 	_, err = GetConsumeUsageByRequestIdWithContext(ctx, "req-multi", 10)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestGetConsumeUsageByRequestId_RejectsArchivedLogsForLocalToken(t *testing.T) {
+	setupLogTestDB(t)
+	previousSite := common.SiteName
+	common.SiteName = "local-station"
+	t.Cleanup(func() { common.SiteName = previousSite })
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{RequestId: "shared-request", TokenId: 10, Type: LogTypeConsume, Site: common.SiteName, PromptTokens: 20},
+		{RequestId: "legacy-local-request", TokenId: 10, Type: LogTypeConsume, PromptTokens: 40},
+	}).Error)
+	inserted, skipped, err := BatchInsertLogs([]dto.LogBatchItem{
+		{RequestId: "shared-request", TokenId: 10, Site: "remote-station", SourceId: 1, Type: LogTypeConsume, PromptTokens: 99},
+		{RequestId: "archived-with-source-id", TokenId: 10, Site: common.SiteName, SourceId: 2, Type: LogTypeConsume, PromptTokens: 99},
+		{RequestId: "archived-without-source-id", TokenId: 10, Site: "clickhouse-station", Type: LogTypeConsume, PromptTokens: 99},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, inserted)
+	require.Zero(t, skipped)
+
+	for requestID, want := range map[string]int{"shared-request": 20, "legacy-local-request": 40} {
+		got, err := GetConsumeUsageByRequestId(requestID, 10)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.PromptTokens)
+	}
+	for _, requestID := range []string{"archived-with-source-id", "archived-without-source-id"} {
+		_, err := GetConsumeUsageByRequestId(requestID, 10)
+		assert.ErrorIs(t, err, ErrUsageLookupNotFound)
+	}
 }

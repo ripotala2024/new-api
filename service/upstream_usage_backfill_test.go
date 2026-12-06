@@ -7,125 +7,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
-	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
-
-func TestResolveConsumeUsageLookupExtraHop(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.User{}, &model.Token{}, &model.UsageReconciliation{}))
-	oldDB, oldLogs, oldClient, oldRedis := model.DB, model.LOG_DB, httpClient, common.RedisEnabled
-	model.DB, model.LOG_DB, httpClient, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, false
-	t.Cleanup(func() { model.DB, model.LOG_DB, httpClient, common.RedisEnabled = oldDB, oldLogs, oldClient, oldRedis })
-
-	var calls atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		assert.Equal(t, "cch-request", r.URL.Query().Get("request_id"))
-		assert.Equal(t, "Bearer original-key", r.Header.Get("Authorization"))
-		assert.Equal(t, "1", r.Header.Get(UsageLookupDirectHeader))
-		fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":96,"completion_tokens":16,"cache_read_tokens":896854,"usage_semantic":"anthropic","stream_status":{"status":"ok"}}}`)
-	}))
-	t.Cleanup(upstream.Close)
-	base := upstream.URL
-	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: 14, Key: "original-key", BaseURL: &base, UsedQuota: 500}).Error)
-	entry := model.Log{RequestId: "main-request", UpstreamRequestId: "cch-request", ChannelId: 1, TokenId: 3,
-		Type: model.LogTypeConsume, PromptTokens: 500, Other: common.GetJsonString(map[string]any{
-			"usage_semantic": "anthropic", "stream_status": map[string]any{"status": "error", "end_reason": "scanner_error"},
-			"admin_info": map[string]any{"local_count_tokens": true, "upstream_key_fingerprint": common.Sha256([]byte("original-key"))},
-		})}
-	require.NoError(t, db.Create(&entry).Error)
-	ctx := context.Background()
-	_, err = ResolveConsumeUsageLookup(ctx, entry.RequestId, 4, true)
-	require.ErrorIs(t, err, model.ErrUsageLookupNotFound)
-	_, err = ResolveConsumeUsageLookup(ctx, entry.RequestId, 3, false)
-	require.ErrorIs(t, err, model.ErrUsageLookupNotFound)
-	assert.Zero(t, calls.Load())
-
-	got, err := ResolveConsumeUsageLookup(ctx, entry.RequestId, 3, true)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, calls.Load())
-	assert.True(t, got.UsageRecoveredFromUpstream)
-	assert.Equal(t, 96, got.PromptTokens)
-	assert.Equal(t, 896854, got.CacheReadTokens)
-	assert.Equal(t, "scanner_error", got.StreamStatus.EndReason)
-	assert.Equal(t, "error", got.StreamStatus.Status)
-	var stored model.Log
-	require.NoError(t, db.First(&stored, entry.Id).Error)
-	assert.Equal(t, entry.Quota, stored.Quota)
-	assert.Equal(t, entry.PromptTokens, stored.PromptTokens)
-	assert.Equal(t, entry.UsageBackfillStatus, stored.UsageBackfillStatus)
-	assert.Contains(t, stored.Other, `"usage_lookup_recovery"`)
-	assert.Contains(t, stored.Other, `"upstream_request_id":"cch-request"`)
-	assert.Contains(t, stored.Other, `"cache_read_tokens":896854`)
-	assert.Contains(t, stored.Other, `"stream_status":{"status":"ok"}`)
-
-	unavailable := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(unavailable.Close)
-	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 1).Update("base_url", unavailable.URL).Error)
-	_, err = ResolveConsumeUsageLookup(ctx, entry.RequestId, 3, true)
-	require.ErrorIs(t, err, model.ErrUsageLookupNotFound)
-	require.NoError(t, db.Model(&entry).Update("other", `{"usage_semantic":"anthropic","stream_status":{"status":"error"}}`).Error)
-	got, err = ResolveConsumeUsageLookup(ctx, entry.RequestId, 3, true)
-	require.NoError(t, err)
-	assert.False(t, got.UsageRecoveredFromUpstream)
-	assert.Equal(t, 500, got.PromptTokens)
-	assert.Equal(t, "error", got.StreamStatus.Status)
-
-	require.NoError(t, db.Create(&model.User{Id: 7, Username: "billed", Quota: 200000, UsedQuota: 500, RequestCount: 1}).Error)
-	require.NoError(t, db.Create(&model.Token{Id: 3, UserId: 7, Key: "local", RemainQuota: 200000, UsedQuota: 500}).Error)
-	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 1).Update("base_url", base).Error)
-	eligible := common.GetJsonString(map[string]any{
-		"usage_semantic": "anthropic", "stream_status": map[string]any{"status": "error", "end_reason": "scanner_error"},
-		"admin_info": map[string]any{
-			"billing_settlement_status": "settled", "token_dept_id": 0, "local_count_tokens": true,
-			"reconciliation_pricing": types.PriceData{ModelPrice: -1, ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.1,
-				GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
-		},
-	})
-	require.NoError(t, db.Model(&entry).Updates(map[string]any{
-		"user_id": 7, "quota": 500, "other": eligible, "usage_backfill_status": "failed",
-	}).Error)
-	for range 2 {
-		got, err = ResolveConsumeUsageLookup(ctx, entry.RequestId, 3, true)
-		require.NoError(t, err)
-		assert.True(t, got.UsageRecoveredFromUpstream)
-		require.EqualValues(t, 2, calls.Load(), "after settlement the stored usage serves repeated lookups")
-	}
-	require.NoError(t, db.First(&stored, entry.Id).Error)
-	assert.Equal(t, 89797, stored.Quota)
-	assert.Equal(t, 96, stored.PromptTokens)
-	assert.Equal(t, 16, stored.CompletionTokens)
-	assert.Equal(t, "success", stored.UsageBackfillStatus)
-	assert.Contains(t, stored.Other, `"usage_lookup_recovery"`)
-	assert.Contains(t, stored.Other, `"status":"error"`)
-	receipt, err := model.GetUsageReconciliation(entry.RequestId)
-	require.NoError(t, err)
-	assert.Equal(t, 89297, receipt.Delta)
-	var user model.User
-	require.NoError(t, db.First(&user, 7).Error)
-	assert.Equal(t, 110703, user.Quota)
-	assert.Equal(t, 89797, user.UsedQuota)
-	assert.Equal(t, 1, user.RequestCount)
-}
 
 func TestBackfillUpstreamUsageAfterDisconnect(t *testing.T) {
 	previousClient, previousWaits := httpClient, upstreamUsageBackfillWaits
@@ -330,7 +222,85 @@ func TestBackfillUpstreamUsageFailureDiagnostics(t *testing.T) {
 			assert.False(t, strings.Contains(fmt.Sprint(status), "secret"))
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
 			other := GenerateTextOtherInfo(c, info, 4, 0.88, 5, 0, 0.025, -1, 0.88)
-			assert.Equal(t, status, other["admin_info"].(map[string]any)["usage_backfill"])
+			assert.Equal(t, status, other.Snapshot()["admin_info"].(map[string]any)["usage_backfill"])
+		})
+	}
+}
+
+func TestRecoveredBillingUsageReplacesEstimatedSidecar(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens: 700550, CompletionTokens: 99,
+		UsageSemantic: "anthropic",
+		BillingUsage: dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 700550, OutputTokens: 99}),
+	}
+	usage.BillingUsage.Estimated = true
+	require.True(t, replaceRecoveredBillingUsage(nil, usage, &upstreamUsageData{
+		CompletionTokens: 16, CacheReadTokens: 896854, CacheCreationTokens: 655,
+		CacheCreationTokens5m: 655, UsageSemantic: "anthropic",
+	}))
+	actual := effectiveBillingUsage(usage)
+	assert.Zero(t, actual.PromptTokens)
+	assert.Equal(t, 16, actual.CompletionTokens)
+	assert.Equal(t, 896854, actual.PromptTokensDetails.CachedTokens)
+	assert.Equal(t, 655, actual.ClaudeCacheCreation5mTokens)
+	assert.False(t, usage.BillingUsage.Estimated)
+	assert.Equal(t, "upstream_backfill", usage.UsageSource)
+	tokens := BuildTieredTokenParams(actual, true, map[string]bool{"cr": true, "cc": true})
+	assert.Equal(t, float64(0), tokens.P)
+	assert.Equal(t, float64(896854), tokens.CR)
+}
+
+func TestRecoveredBillingUsageRejectsLossyLegacySnapshot(t *testing.T) {
+	original := &dto.Usage{PromptTokens: 100, CompletionTokens: 9, UsageSemantic: "openai"}
+	original.PromptTokensDetails.CacheWriteTokensDetails = &dto.CacheWriteTokenDetails{TTL12hTokens: 20}
+	original.PromptTokensDetails.CacheWriteTokens = 20
+	original.BillingUsage = dto.NewOpenAIChatBillingUsage(original)
+	before := dto.CloneBillingUsage(original.BillingUsage)
+	require.False(t, replaceRecoveredBillingUsage(nil, original, &upstreamUsageData{
+		PromptTokens: 200, CompletionTokens: 10, CacheCreationTokens: 30, UsageSemantic: "openai",
+	}))
+	assert.Equal(t, 100, original.PromptTokens)
+	assert.Equal(t, before, original.BillingUsage)
+}
+
+// The shared Responses accumulator does not have a Gin context (it is used
+// by HTTP and WebSocket transports). Its attempt-local estimation flag must
+// therefore survive into the host's usage lookup even without a BillingUsage
+// sidecar or the legacy ContextKeyLocalCountTokens.
+func TestResponsesEstimatedUsageTriggersBackfill(t *testing.T) {
+	previousClient, previousWaits := httpClient, upstreamUsageBackfillWaits
+	httpClient = &http.Client{Timeout: time.Second}
+	upstreamUsageBackfillWaits = []time.Duration{0}
+	t.Cleanup(func() { httpClient, upstreamUsageBackfillWaits = previousClient, previousWaits })
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("estimate_disabled_%t", disabled), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				assert.Equal(t, upstreamUsagePath, r.URL.Path)
+				_, _ = io.WriteString(w, `{"success":true,"data":{"prompt_tokens":23,"completion_tokens":7,"usage_semantic":"openai","local_count_tokens":false}}`)
+			}))
+			defer server.Close()
+			enabled := !disabled
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, ApiKey: "fixture-key", UpstreamModelName: "gpt-4o", EstimateTokenBilling: &enabled},
+				StreamStatus: relaycommon.NewStreamStatus(),
+			}
+			info.SetEstimatePromptTokens(100)
+			acc := NewResponsesUsageAccumulator(info)
+			acc.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "partial output"}, nil)
+			usage := acc.Finish()
+			assert.Equal(t, !disabled, info.UsageEstimateUsed)
+			assert.Equal(t, disabled, info.UsageEstimateSuppressed)
+			if disabled { assert.Zero(t, usage.TotalTokens) } else { assert.Equal(t, 100, usage.PromptTokens) }
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set(common.UpstreamRequestIdKey, "responses-lookup-fixture")
+			backfillUpstreamUsageIfEstimated(c, info, usage)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, 23, usage.PromptTokens)
+			assert.Equal(t, 7, usage.CompletionTokens)
+			assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyUsageBackfilledFromUpstream))
 		})
 	}
 }

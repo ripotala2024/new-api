@@ -13,7 +13,7 @@ cd "$PROJECT_DIR"
 
 # 加载 .env 和公共配置
 [[ -f "$PROJECT_DIR/.env" ]] && { set -a; source "$PROJECT_DIR/.env"; set +a; }
-source "$PROJECT_DIR/scripts/common.sh"
+source "$PROJECT_DIR/scripts/manage/common.sh"
 
 # --- 前置检查 ---
 if ! command -v coscli &>/dev/null; then

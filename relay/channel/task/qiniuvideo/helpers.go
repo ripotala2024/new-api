@@ -2,9 +2,13 @@ package qiniuvideo
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
 
@@ -13,26 +17,54 @@ import (
 // 优先级：duration（整数）> seconds（字符串，OpenAI 风格）> metadata.duration。
 // 全部缺失时返回 0，由调用方决定是否套用 defaultDurationSeconds。
 func resolveDuration(req *relaycommon.TaskSubmitReq) int {
+	seconds, _ := parseRequestedDuration(req)
+	return seconds
+}
+
+func parseRequestedDuration(req *relaycommon.TaskSubmitReq) (int, error) {
 	if req == nil {
-		return 0
+		return 0, nil
 	}
-	if req.Duration > 0 {
-		return req.Duration
+	if req.Duration != 0 {
+		seconds, err := boundedDuration(req.Duration)
+		return int(seconds), err
 	}
-	if s := strings.TrimSpace(req.Seconds); s != "" {
-		// seconds 可能是 "4" 或 "4.0"，两种都接受。
-		if v, err := strconv.ParseFloat(s, 64); err == nil && v > 0 {
-			return int(v)
+	if strings.TrimSpace(req.Seconds) != "" {
+		seconds, err := boundedDuration(req.Seconds)
+		if seconds != 0 || err != nil {
+			return int(seconds), err
 		}
 	}
-	if req.Metadata != nil {
-		if v, ok := req.Metadata["duration"]; ok {
-			if d := toInt(v); d > 0 {
-				return d
-			}
-		}
+	seconds, err := boundedDuration(req.Metadata["duration"])
+	return int(seconds), err
+}
+
+func boundedDuration(value any) (float64, error) {
+	if value == nil {
+		return 0, nil
 	}
-	return 0
+	var seconds float64
+	var err error
+	switch v := value.(type) {
+	case int:
+		seconds = float64(v)
+	case int64:
+		seconds = float64(v)
+	case float64:
+		seconds = v
+	case float32:
+		seconds = float64(v)
+	case string:
+		seconds, err = strconv.ParseFloat(strings.TrimSpace(v), 64)
+	case json.Number:
+		seconds, err = v.Float64()
+	default:
+		err = fmt.Errorf("invalid duration type %T", v)
+	}
+	if err != nil || math.IsNaN(seconds) || seconds < 0 || seconds > relaycommon.MaxTaskDurationSeconds {
+		return 0, fmt.Errorf("duration must be a number between 0 and %d seconds", relaycommon.MaxTaskDurationSeconds)
+	}
+	return seconds, nil
 }
 
 // snapDurationSeconds 把任意请求秒数吸附到上游唯一接受的 4/6/8 三档。
@@ -76,9 +108,9 @@ func splitModelVariant(modelName string) (base string, variant string) {
 func submitModelPath(modelName string) string {
 	base, variant := splitModelVariant(modelName)
 	if variant == "" {
-		return base
+		return url.PathEscape(base)
 	}
-	return base + "/" + variant
+	return url.PathEscape(base) + "/" + url.PathEscape(variant)
 }
 
 // queryModelPath 返回任务查询用的路径片段，始终是基础模型名。
@@ -90,10 +122,14 @@ func queryModelPath(modelName string) string {
 	return base
 }
 
+func isQueuePathSegment(value string) bool {
+	return value != "" && value != "." && value != ".." &&
+		strings.TrimSpace(value) == value && !strings.ContainsAny(value, "/?#\\")
+}
+
 // resolveGenerateAudio 解析是否需要音轨。
 //
-// 返回 nil 表示客户端未表态。调用方必须把 nil 当作「需要显式传 false」处理：
-// 上游在参数缺失时默认生成音频并按有声档计费，静默跟随会让无声请求被多收 50%。
+// 返回 nil 表示未指定音轨。请求和计费均沿用上游默认有声。
 func resolveGenerateAudio(req *relaycommon.TaskSubmitReq) *bool {
 	if req == nil || req.Metadata == nil {
 		return nil
@@ -242,7 +278,7 @@ func extractErrorMessage(body []byte) string {
 		return ""
 	}
 	var env errorEnvelope
-	if err := json.Unmarshal(body, &env); err == nil && env.Error != nil {
+	if err := common.Unmarshal(body, &env); err == nil && env.Error != nil {
 		if msg := strings.TrimSpace(env.Error.Message); msg != "" {
 			return msg
 		}
@@ -250,34 +286,12 @@ func extractErrorMessage(body []byte) string {
 	var detail struct {
 		Detail any `json:"detail"`
 	}
-	if err := json.Unmarshal(body, &detail); err == nil && detail.Detail != nil {
+	if err := common.Unmarshal(body, &detail); err == nil && detail.Detail != nil {
 		if s, ok := detail.Detail.(string); ok && strings.TrimSpace(s) != "" {
 			return s
 		}
 	}
 	return ""
-}
-
-func toInt(v any) int {
-	switch n := v.(type) {
-	case float64:
-		return int(n)
-	case float32:
-		return int(n)
-	case int:
-		return n
-	case int64:
-		return int(n)
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return int(i)
-		}
-	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
-			return int(f)
-		}
-	}
-	return 0
 }
 
 func toBool(v any) (bool, bool) {

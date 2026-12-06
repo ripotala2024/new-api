@@ -14,19 +14,19 @@ func TestGetAllLogs_IpExactFilter(t *testing.T) {
 	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", Ip: ""}))
 
 	// ip 命中：只返回该 IP 一条。
-	got, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "", "1.2.3.4")
+	got, total, err := GetAllLogs(LogFilter{Type: LogTypeConsume, Ip: "1.2.3.4"}, 0, 100)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, total, "ip 精确过滤应只命中 1 条")
 	require.Len(t, got, 1)
 	assert.Equal(t, "1.2.3.4", got[0].Ip)
 
 	// ip 为空：不过滤，返回全部 3 条。
-	_, total, err = GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "", "")
+	_, total, err = GetAllLogs(LogFilter{Type: LogTypeConsume}, 0, 100)
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, total, "ip 为空不应过滤")
 
 	// ip 不存在：零命中。
-	_, total, err = GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "", "9.9.9.9")
+	_, total, err = GetAllLogs(LogFilter{Type: LogTypeConsume, Ip: "9.9.9.9"}, 0, 100)
 	require.NoError(t, err)
 	assert.EqualValues(t, 0, total, "不存在的 ip 应零命中")
 }

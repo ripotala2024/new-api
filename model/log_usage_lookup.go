@@ -59,7 +59,7 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 //
 // SQL 仅保留 request_id = ? 走 idx_logs_request_id 单列精准点查，不在 SQL 中带
 // type、token_id 或 ORDER BY id DESC LIMIT 1，防止 PostgreSQL 优化器误选 logs_pkey 倒扫；
-// type、token_id 越权校验和最新 id 选择在内存里完成。
+// 日志类型、来源站、令牌归属和最新 id 选择在内存里完成。
 func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string, tokenId int) (*UpstreamUsageLookup, error) {
 	logEntry, err := FindConsumeLogForUsageLookup(ctx, requestId, tokenId)
 	if err != nil {
@@ -91,7 +91,10 @@ func FindConsumeLogForUsageLookup(ctx context.Context, requestId string, tokenId
 		if row.Type != LogTypeConsume {
 			continue
 		}
-		if tokenId > 0 && row.TokenId != tokenId {
+		// Archived rows preserve the source station's token IDs, which can
+		// coincide with unrelated local IDs. ClickHouse exports may lack a
+		// source ID, so also check the site and accept legacy blank local sites.
+		if tokenId > 0 && (row.TokenId != tokenId || row.SourceId != 0 || (row.Site != "" && row.Site != common.SiteName)) {
 			continue
 		}
 		if matched == nil || row.Id > matched.Id {

@@ -1,0 +1,132 @@
+name: Upstream main catch-up read-only preview
+on:
+  pull_request:
+    branches: [main, sync/upstream-2026-11]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify pinned history and preview the actual candidate against current main
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --version
+          test "$(git rev-parse --is-shallow-repository)" = false
+          SYNC=46eee8827f8cf3e0b7d2720ede777b7fca4ea5c2
+          MAIN=536e4a615bbadcc23035f46c43b306b4a81fd45a
+          OLD=8d1aaf4831455605e3491c08ffbc829767b1d048
+          EQUIV=640e3313ee9393ef37eea7d484a0c2408f56bee6
+          test "$(git merge-base "$SYNC" "$MAIN")" = ca86f03f32d84a11a13f803eb708fd7d41d9f48b
+          git merge-base --is-ancestor "$OLD" "$SYNC"
+          git merge-base --is-ancestor "$EQUIV" "$MAIN"
+          test "$(git diff --name-only "$OLD" "$EQUIV")" = .env.local
+          export CANDIDATE="$(git rev-parse --verify "${PR_HEAD}^{commit}")"
+          export CURRENT_MAIN="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base "$CANDIDATE" "$CURRENT_MAIN" >/dev/null
+          echo "Complete history and content-equivalent baseline verified."
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          sync = "46eee8827f8cf3e0b7d2720ede777b7fca4ea5c2"
+          main = "536e4a615bbadcc23035f46c43b306b4a81fd45a"
+          equiv = "640e3313ee9393ef37eea7d484a0c2408f56bee6"
+          results = {}
+          candidate = os.environ["CANDIDATE"]
+          current_main = os.environ["CURRENT_MAIN"]
+          for name, left, right, options in (
+              ("real-ancestor", sync, main, []),
+              ("content-equivalent", sync, main, ["--merge-base=" + equiv]),
+              ("candidate-current-main", candidate, current_main, []),
+          ):
+              command = ["git", "merge-tree", "--write-tree", "--messages", "-z", *options, left, right]
+              result = subprocess.run(command, capture_output=True)
+              if result.returncode not in (0, 1):
+                  raise RuntimeError(f"{name}: git merge-tree error {result.returncode}: {result.stderr.decode(errors='replace')}")
+              fields = result.stdout.split(b"\0")
+              tree = fields[0].decode("ascii")
+              if len(tree) != 40:
+                  raise RuntimeError(f"{name}: unexpected output")
+              i = 1
+              paths = set()
+              while i < len(fields) and fields[i]:
+                  # Full stage entry: mode SP object SP stage TAB path
+                  entry = fields[i].split(b"\t", 1)
+                  if len(entry) != 2:
+                      raise RuntimeError(f"{name}: malformed stage entry")
+                  paths.add(entry[1].decode("utf-8", errors="replace"))
+                  i += 1
+              i += 1
+              categories = collections.Counter()
+              records = []
+              while i < len(fields) and fields[i]:
+                  n = int(fields[i])
+                  record_paths = [p.decode("utf-8", errors="replace") for p in fields[i+1:i+1+n]]
+                  kind = fields[i+1+n].decode("utf-8", errors="replace")
+                  # Ignore informational records such as Auto-merging.
+                  if kind.startswith("CONFLICT"):
+                      categories[kind] += 1
+                      records.append({"kind": kind, "paths": record_paths})
+                  i += n + 3
+              results[name] = {
+                  "left_sha": left,
+                  "right_sha": right,
+                  "merge_base": subprocess.check_output(["git", "merge-base", left, right], text=True).strip(),
+                  "right_is_ancestor": subprocess.run(["git", "merge-base", "--is-ancestor", right, left], check=False).returncode == 0,
+                  "preview_tree": tree,
+                  "exit_code": result.returncode,
+                  "unmerged_files": len(paths),
+                  "conflict_records": sum(categories.values()),
+                  "categories": dict(categories),
+                  "paths": sorted(paths),
+                  "records": records,
+              }
+              print(name, json.dumps({k:v for k,v in results[name].items() if k not in ("paths", "records")}, ensure_ascii=False))
+              print("Unmerged paths:")
+              for p in sorted(paths):
+                  print(p)
+          report = Path(os.environ["RUNNER_TEMP"]) / "upstream-catchup-merge-preview.json"
+          report.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("# Read-only merge preview\n\n")
+              for name, report_data in results.items():
+                  summary.write(f"## {name}\n\n")
+                  summary.write(f"- Candidate/left: `{report_data['left_sha']}`\n- Target/right: `{report_data['right_sha']}`\n- Real merge-base: `{report_data['merge_base']}`\n- Target is ancestor: {report_data['right_is_ancestor']}\n")
+                  summary.write(f"- Exit: {report_data['exit_code']}\n- Unmerged files: {report_data['unmerged_files']}\n- Conflict records: {report_data['conflict_records']}\n")
+                  for category, count in report_data["categories"].items():
+                      summary.write(f"- {category}: {count}\n")
+          PY
+      - name: Preserve path-only preview evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-main-catchup-merge-preview
+          path: ${{ runner.temp }}/upstream-catchup-merge-preview.json
+          retention-days: 7
+      - name: Require actual main ancestry and a clean preview
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "upstream-catchup-merge-preview.json"
+          result = json.loads(report.read_text(encoding="utf-8"))["candidate-current-main"]
+          if not result["right_is_ancestor"] or result["exit_code"] or result["unmerged_files"] or result["conflict_records"]:
+              raise SystemExit("Candidate does not contain the current main history with a clean merge preview")
+          PY
