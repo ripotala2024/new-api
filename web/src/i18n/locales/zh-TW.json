@@ -7614,6 +7614,11 @@
     "Session Trajectory": "會話軌跡",
     "Request trace lookup. The entry also requires trace recording to be enabled.": "請求軌跡查詢。該入口還需開啟軌跡記錄才會顯示。",
     "Record Session Trajectory": "記錄會話軌跡",
-    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "開啟後該使用者可查詢請求軌跡。未開啟的使用者存取會話軌跡頁會收到 403。"
+    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "開啟後該使用者可查詢請求軌跡。未開啟的使用者存取會話軌跡頁會收到 403。",
+    "30 minutes": "30 分鐘",
+    "3 hours": "3 小時",
+    "12 hours": "12 小時",
+    "2 Days": "2 天",
+    "Yesterday": "昨天"
   }
 }

@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { UsageLogs } from '@/features/usage-logs'
+import { pinDefaultCommonLogRange } from '@/features/usage-logs/lib/utils'
 import {
   isUsageLogsSectionId,
   USAGE_LOGS_DEFAULT_SECTION,
@@ -57,6 +58,19 @@ export const Route = createFileRoute('/_authenticated/usage-logs/$section')({
       throw redirect({
         to: '/usage-logs/$section',
         params: { section: USAGE_LOGS_DEFAULT_SECTION },
+      })
+    }
+    // Freeze the default window at first route entry so pagination, statistics
+    // and downloads use the same range instead of independently resolving now.
+    const pinned = params.section === 'common'
+      ? pinDefaultCommonLogRange(search)
+      : undefined
+    if (pinned) {
+      throw redirect({
+        to: '/usage-logs/$section',
+        params: { section: params.section },
+        search: { ...search, ...pinned },
+        replace: true,
       })
     }
     // type 仅 common 使用，非 common 时清掉 URL 里的 type

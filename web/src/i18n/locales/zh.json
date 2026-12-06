@@ -7833,6 +7833,11 @@
     "Session Trajectory": "会话轨迹",
     "Request trace lookup. The entry also requires trace recording to be enabled.": "请求轨迹查询。该入口还需开启轨迹记录才会显示。",
     "Record Session Trajectory": "记录会话轨迹",
-    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "开启后该用户可查询请求轨迹。未开启的用户访问会话轨迹页会收到 403。"
+    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "开启后该用户可查询请求轨迹。未开启的用户访问会话轨迹页会收到 403。",
+    "30 minutes": "30分钟",
+    "3 hours": "3小时",
+    "12 hours": "12小时",
+    "2 Days": "2天",
+    "Yesterday": "昨天"
   }
 }

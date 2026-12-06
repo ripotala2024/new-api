@@ -89,6 +89,16 @@ export function getDefaultTimeRange(): { start: Date; end: Date } {
 /**
  * Convert milliseconds timestamp to seconds for API
  */
+/** Resolve a missing common-log window once at route entry. */
+export function pinDefaultCommonLogRange(search: {
+  startTime?: number
+  endTime?: number
+}): { startTime: number; endTime: number } | undefined {
+  if (search.startTime != null || search.endTime != null) return undefined
+  const { start, end } = getDefaultTimeRange()
+  return { startTime: start.getTime(), endTime: end.getTime() }
+}
+
 function timestampToSeconds(ms: number): number {
   return Math.floor(ms / 1000)
 }

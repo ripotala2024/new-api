@@ -390,3 +390,34 @@ it('shows the seconds of the selected range on the trigger', () => {
     })
   ).toBeVisible()
 })
+
+it.each([
+  { label: '5 minutes', minutes: 5 },
+  { label: '30 minutes', minutes: 30 },
+  { label: '1 hour', minutes: 60 },
+  { label: '3 hours', minutes: 180 },
+  { label: '12 hours', minutes: 720 },
+  { label: '24 Hours', minutes: 1440 },
+  { label: '2 Days', minutes: 2880 },
+  { label: '7 Days', minutes: 7 * 1440 },
+  { label: '30 Days', minutes: 30 * 1440 },
+])('selects a rolling $label log range', async ({ label, minutes }) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const now = new Date(2026, 8, 8, 12, 34, 56)
+  vi.setSystemTime(now)
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <CompactDateTimeRangePicker
+      start={new Date(2026, 8, 8, 11)}
+      end={now}
+      onChange={onChange}
+    />
+  )
+  await user.click(screen.getByRole('button', { name: /^2026/ }))
+  await user.click(screen.getByRole('button', { name: label, exact: true }))
+  expect(onChange).toHaveBeenCalledWith({
+    start: new Date(now.getTime() - minutes * 60_000),
+    end: now,
+  })
+})

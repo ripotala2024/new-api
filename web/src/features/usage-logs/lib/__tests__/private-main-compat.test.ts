@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { hasVerifiedUpstreamUsage } from '../format'
-import { getDefaultTimeRange } from '../utils'
+import { getDefaultTimeRange, pinDefaultCommonLogRange } from '../utils'
 
 afterEach(() => vi.useRealTimers())
 
@@ -47,4 +47,19 @@ describe('private main log migration compatibility', () => {
       admin_info: { usage_lookup_recovery: { usage: { prompt_tokens: 12 } } },
     })).toBe(false)
   })
+})
+
+it('pins a missing range once and preserves explicit timestamps on later pages', () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const now = new Date('2026-12-06T18:30:00Z')
+  vi.setSystemTime(now)
+  const pinned = pinDefaultCommonLogRange({})
+  expect(pinned).toEqual({
+    startTime: now.getTime() - 3600_000,
+    endTime: now.getTime(),
+  })
+  vi.setSystemTime(new Date('2026-12-06T18:35:00Z'))
+  expect(pinDefaultCommonLogRange(pinned ?? {})).toBeUndefined()
+  expect(pinDefaultCommonLogRange({ startTime: now.getTime() })).toBeUndefined()
+  expect(pinDefaultCommonLogRange({ endTime: now.getTime() })).toBeUndefined()
 })
