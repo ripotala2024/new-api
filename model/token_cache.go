@@ -67,6 +67,9 @@ func cacheInitToken(token Token) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
+	if common.RDB == nil {
+		return 0, common.ErrRedisNotReady
+	}
 	allowIps := ""
 	if token.AllowIps != nil {
 		allowIps = *token.AllowIps

@@ -215,9 +215,15 @@ func reserveTokenQuotaDB(id int, quota int) (bool, error) {
 	return result.RowsAffected == 1, result.Error
 }
 
+// errBatchQuotaCacheUnavailable deliberately prevents a stale durable balance
+// from authorizing a reservation when accepted Redis deltas may still be
+// queued for persistence. It does not make cache rehydration across pods or
+// after eviction safe; those remain separate integration gates.
+var errBatchQuotaCacheUnavailable = errors.New("quota cache unavailable while batch updates are enabled")
+
 // TryReserveUserQuota atomically checks and deducts a user's wallet quota.
 // 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
-// Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
+// 非批量模式保留数据库条件更新的兼容降级；批量模式缓存无法预扣时拒绝请求。
 func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota < 0 {
 		return false, errors.New("quota cannot be negative")
@@ -236,6 +242,11 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		}
 	}
 	if err != nil || result == cacheQuotaMiss {
+		if common.BatchUpdateEnabled {
+			// SQL may not yet include reservations accepted by this or another pod.
+			// Do not authorize another spend against that snapshot.
+			return false, errBatchQuotaCacheUnavailable
+		}
 		if err != nil {
 			common.SysLog(common.LogText("user quota cache reserve unavailable, falling back to database: %s", err.Error()))
 		}
@@ -277,6 +288,11 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		}
 	}
 	if err != nil || result == cacheQuotaMiss {
+		if common.BatchUpdateEnabled {
+			// SQL may not yet include reservations accepted by this or another pod.
+			// Do not authorize another spend against that snapshot.
+			return false, errBatchQuotaCacheUnavailable
+		}
 		if err != nil {
 			common.SysLog(common.LogText("token quota cache reserve unavailable, falling back to database: %s", err.Error()))
 		}

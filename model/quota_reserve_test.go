@@ -259,3 +259,58 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
+
+// A fence or a Redis outage must not turn a pending batch reservation into a
+// second authorization against the older SQL snapshot. This test covers the
+// fallback branch, not cache eviction/rehydration or multi-pod durability.
+func TestRedisBatchReserveRejectsFencedOrUnavailableCache(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	server := useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+
+	user := createReserveTestUser(t, 10)
+	token := createReserveTestToken(t, 10)
+	reserved, err := TryReserveUserQuota(user.Id, 8)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 8, false)
+	require.NoError(t, err)
+	require.True(t, reserved)
+
+	require.NoError(t, setUserQuotaCacheFence(user.Id))
+	require.NoError(t, invalidateTokenCacheForMutation(token.Key))
+	reserved, err = TryReserveUserQuota(user.Id, 3)
+	require.ErrorIs(t, err, errBatchQuotaCacheUnavailable)
+	require.False(t, reserved)
+	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 3, false)
+	require.ErrorIs(t, err, errBatchQuotaCacheUnavailable)
+	require.False(t, reserved)
+	require.Equal(t, 10, getUserQuotaFromDB(t, user.Id))
+	require.Equal(t, 10, getTokenFromDB(t, token.Id).RemainQuota)
+
+	server.Close()
+	reserved, err = TryReserveUserQuota(user.Id, 3)
+	require.ErrorIs(t, err, errBatchQuotaCacheUnavailable)
+	require.False(t, reserved)
+	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 3, false)
+	require.ErrorIs(t, err, errBatchQuotaCacheUnavailable)
+	require.False(t, reserved)
+
+	batchUpdate()
+	require.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
+	reloaded := getTokenFromDB(t, token.Id)
+	require.Equal(t, 2, reloaded.RemainQuota)
+	require.Equal(t, 8, reloaded.UsedQuota)
+}
+
+func TestTokenCacheInitWithoutRedisClientReturnsError(t *testing.T) {
+	oldEnabled, oldClient := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = true, nil
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB = oldEnabled, oldClient
+	})
+	code, err := cacheInitToken(Token{Id: 1, Key: "missing-client-test"})
+	require.ErrorIs(t, err, common.ErrRedisNotReady)
+	require.Zero(t, code)
+}
