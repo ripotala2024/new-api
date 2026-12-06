@@ -1,7 +1,7 @@
 name: Upstream usage reconciliation database fixtures
 on:
   pull_request:
-    branches: [sync/upstream-2026-11, integration/upstream-2026-11-main-catchup]
+    branches: [main, sync/upstream-2026-11, integration/upstream-2026-11-main-catchup]
     paths:
       - 'model/log_usage_*.go'
       - 'model/main.go'

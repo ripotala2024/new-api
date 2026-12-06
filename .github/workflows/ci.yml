@@ -72,7 +72,7 @@ jobs:
     name: Frontend typecheck and test
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -95,5 +95,35 @@ jobs:
       - name: Typecheck
         run: bun check -b
 
+      - name: Build production frontend
+        run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
       - name: Test
         run: bun run test
+
+  integration-images:
+    name: Integration image build (${{ matrix.component }})
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: new-api
+            context: .
+            dockerfile: Dockerfile
+          - component: ops-site
+            context: ops-site
+            dockerfile: ops-site/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build image locally without publishing
+        run: docker build --file "${{ matrix.dockerfile }}" --tag "integration-${{ matrix.component }}:ci" "${{ matrix.context }}"
