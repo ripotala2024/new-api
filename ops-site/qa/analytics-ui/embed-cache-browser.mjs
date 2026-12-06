@@ -28,7 +28,7 @@ const eventually=async(fn,timeout=10000)=>{
 test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound LRU',async()=>{
  let server,browser,page,tmp
  const children=[]
- let parentOrigin='',issued=[],dingTalkMode=false
+ let parentOrigin='',issued=[],dingTalkMode=false,monitorReader=false
  const revisions={a:'a'.repeat(64),b:'b'.repeat(64)}
  try{
   tmp=await mkdtemp(path.join(os.tmpdir(),'ops-embed-cache-'))
@@ -51,13 +51,14 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   server=http.createServer(async(req,res)=>{
    const url=new URL(req.url,parentOrigin||'http://localhost')
    function json(value,status=200){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))}
-   if(url.pathname==='/api/nav')return json(nav)
-   if(url.pathname==='/api/me')return json({username:'fixture',real_name:'Fixture',role_name:'admin',is_super_admin:true,perms:{...Object.fromEntries(nav[0].items.map(x=>[x.id,x.level])),errmon:'write',latmon:'write',billingalert:'write'},has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
+   if(url.pathname==='/api/nav')return json(monitorReader?[{group:'日志与监控',order:1,items:[{id:'error-monitor',title:'错误监控',path:'/f/errmon/',level:'read'}]}]:nav)
+   if(url.pathname==='/api/me')return json({username:monitorReader?'monitor-reader':'fixture',real_name:'Fixture',role_name:monitorReader?'只读监控':'admin',is_super_admin:!monitorReader,perms:monitorReader?{errmon:'read','error-monitor':'read'}:{...Object.fromEntries(nav[0].items.map(x=>[x.id,x.level])),errmon:'write',latmon:'write',billingalert:'write'},has_linked_sites:false,has_ops_sites:false,is_dingtalk_webview:dingTalkMode})
    if(url.pathname==='/api/stations')return json({stations})
    if(url.pathname==='/api/session/keepalive')return json({ok:true})
    if(url.pathname==='/analytics/embed'){
     const id=url.searchParams.get('station')||'a',p=url.searchParams.get('page')||'overview'
     const revision=revisions[id]
+    if(monitorReader&&p!=='error-overview')return json({error:'forbidden'},403)
     if(!revision||!titles[p])return json({error:'invalid scope'},400)
     if(url.searchParams.get('describe')==='1')return json({origin:originFor(id),station_id:id,revision})
     if(url.searchParams.get('revision')!==revision)return json({error:'revision changed'},409)
@@ -269,6 +270,26 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.equal(await (await activeDocument()).evaluate(()=>window.boot),errorBoot,'monitoring overview must reuse its own scoped frame')
   assert.deepEqual(mobileErrors,[])
   await mobile.close()
+
+  // A DingTalk operator with only errmon read has no analytics navigation
+  // entry and no root governance permission. The overview must still mount.
+  monitorReader=true
+  const reader=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,ignoreHTTPSErrors:true})
+  page=await reader.newPage()
+  await page.goto(parentOrigin+'/app/?client=dingtalk#'+encodeURIComponent('/miniapp/more'))
+  const readerBar=page.getByTestId('ding-miniapp-tabbar')
+  await readerBar.getByRole('button',{name:'错误监控',exact:true}).click()
+  const readerFrame=page.locator(selector)
+  await eventually(async()=>await readerFrame.count()===1&&(await readerFrame.getAttribute('src'))?.includes('page=error-overview'))
+  const readerTabs=page.getByRole('tablist',{name:'错误监控分类'})
+  assert.deepEqual(await readerTabs.getByRole('tab').allTextContents(),['错误概览','报错监控'])
+  assert.equal(await readerTabs.getByRole('tab',{name:'错误概览'}).getAttribute('aria-selected'),'true')
+  assert.equal(await readerBar.getByRole('button',{name:'错误监控',exact:true}).getAttribute('aria-current'),'page')
+  await readerBar.getByRole('button',{name:'更多',exact:true}).click()
+  const readerMore=page.getByTestId('ding-miniapp-more')
+  await readerMore.waitFor()
+  assert.equal(await readerMore.getByRole('button',{name:/错误归因/}).count(),0)
+  await reader.close()
  }catch(error){
   console.error('Issued fixture scopes:',JSON.stringify(issued.map(({id,p})=>({id,p}))))
   if(page){console.error('Parent text:',(await page.locator('body').innerText().catch(()=>'' )).slice(0,1800));console.error('Frame states:',await page.getByTestId('analytics-cached-frame').evaluateAll(els=>els.map(el=>({state:el.dataset.frameState,hidden:el.getAttribute('aria-hidden')}))).catch(()=>[]));console.error('Frame origins:',page.frames().map(f=>{try{return new URL(f.url()).origin}catch{return 'unavailable'}}))}
