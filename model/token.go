@@ -3,11 +3,13 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -550,60 +552,82 @@ type TokenQuotaAdjustResult struct {
 	Delta  int
 }
 
-// AdjustTokenQuota 以原子增量方式调整令牌余额，用于管理员手工充值/扣减。
-//
-// 与 Increase/DecreaseTokenQuota 的区别：那两者服务于计费路径，会反向调整
-// used_quota（扣费时已用额度上升）。管理员调整余额属于外部注资，不是消费，
-// 因此这里只动 remain_quota，保持「已用额度」统计不失真。
-//
-// delta 为正表示增加、为负表示扣减。写入使用 remain_quota = remain_quota + ?
-// 的 SQL 表达式，而非读改写，因此与并发扣费不会互相覆盖。
-// 扣减时附加 remain_quota >= -delta 条件，使余额不足的请求影响 0 行并报错，
-// 避免把余额改成负数（该条件由数据库在行锁内判定，并发下同样成立）。
-//
-// key 用于同步 Redis 缓存，同样走 HIncrBy 原子增量而非整值覆盖。刻意不接入
-// BatchUpdateEnabled 的延迟聚合：管理员调整额度需要立即生效并立即回显结果。
-func AdjustTokenQuota(id int, key string, delta int) (result TokenQuotaAdjustResult, err error) {
-	if delta == 0 {
-		return result, errors.New("调整额度不能为 0！")
+// TokenQuotaAdjustmentLimit keeps the manual token balance limit aligned
+// with the controller and the JavaScript-safe wallet domain.
+func TokenQuotaAdjustmentLimit() int {
+	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0
 	}
-	before, _, err := getTokenQuotaFields(id)
+	limit, err := common.WalletQuotaFromDecimalStrict(
+		decimal.NewFromInt(1_000_000_000).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+	)
 	if err != nil {
-		return result, err
+		return common.MaxWalletQuota
 	}
+	return limit
+}
 
-	tx := DB.Model(&Token{}).Where("id = ?", id)
-	if delta < 0 {
-		tx = tx.Where("remain_quota >= ?", -delta)
+// AdjustTokenQuota changes only the durable remaining quota, never used_quota.
+// The read, guarded increment and receipt are in one row-lock transaction:
+// concurrent billing cannot be attributed to this adjustment's audit record.
+// Redis synchronization remains post-commit; pending cache reservations are
+// not part of the durable receipt and require separate reconciliation tests.
+func AdjustTokenQuota(id int, key string, delta int) (TokenQuotaAdjustResult, error) {
+	var receipt TokenQuotaAdjustResult
+	if id <= 0 || delta == 0 || delta > common.MaxWalletQuota || delta < -common.MaxWalletQuota {
+		return receipt, errors.New("令牌调整额度无效")
 	}
-	res := tx.Updates(map[string]interface{}{
-		"remain_quota": gorm.Expr("remain_quota + ?", delta),
+	limit := TokenQuotaAdjustmentLimit()
+	if limit <= 0 {
+		return receipt, errors.New("令牌额度配置无效")
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var token Token
+		if err := lockForUpdate(tx).Select("id", commonKeyCol, "remain_quota", "unlimited_quota").First(&token, id).Error; err != nil {
+			return err
+		}
+		if token.Key != key || token.UnlimitedQuota {
+			return errors.New("令牌身份或额度模式已变化，请刷新后重试")
+		}
+		before := token.RemainQuota
+		if before < -common.MaxWalletQuota || before > common.MaxWalletQuota {
+			return errors.New("令牌原始余额超出有效范围")
+		}
+		if delta < 0 && before < -delta {
+			return errors.New("令牌余额不足，无法扣减！")
+		}
+		if delta > 0 && before > limit-delta {
+			return errors.New("令牌余额超过允许上限")
+		}
+		after := before + delta
+		// In addition to the row lock, guard the exact observed snapshot.
+		// SQLite uses its single-writer transaction instead of FOR UPDATE.
+		res := tx.Model(&Token{}).
+			Where("id = ? AND remain_quota = ? AND unlimited_quota = ?", id, before, false).
+			Where(commonKeyCol+" = ?", key).
+			Update("remain_quota", gorm.Expr("remain_quota + ?", delta))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errors.New("令牌余额或身份已变化，请刷新后重试")
+		}
+		receipt = TokenQuotaAdjustResult{Before: before, After: after, Delta: delta}
+		return nil
 	})
-	if res.Error != nil {
-		return result, res.Error
-	}
-	if res.RowsAffected == 0 {
-		if delta < 0 {
-			return result, errors.New("令牌余额不足，无法扣减！")
-		}
-		return result, errors.New("令牌不存在！")
-	}
-
-	if common.RedisEnabled && key != "" {
-		// 上游删除了 cacheIncrTokenQuota（增量改缓存），改为统一的「失效 + 下次回源」
-		// 模型：invalidateTokenCacheForMutation 删键并设 fence，cacheInitToken 只填
-		// 冷哈希，故不存在用旧快照覆盖的窗口。
-		// 同步失败不回滚 DB：DB 已是权威值，缓存失效后下次鉴权回源即可自愈。
-		if dErr := invalidateTokenCacheForMutation(key); dErr != nil {
-			common.SysLog("failed to invalidate token cache after quota adjust: " + dErr.Error())
-		}
-	}
-
-	after, _, err := getTokenQuotaFields(id)
 	if err != nil {
-		return result, err
+		return TokenQuotaAdjustResult{}, err
 	}
-	return TokenQuotaAdjustResult{Before: before, After: after, Delta: delta}, nil
+
+	// Preserve the upstream mutation fence. Never overwrite a hot cache
+	// with a snapshot or turn a committed SQL update into a retryable error.
+	// Redis/pre-consume/batch consistency is a separate acceptance gate.
+	if common.RedisEnabled && key != "" {
+		if err := invalidateTokenCacheForMutation(key); err != nil {
+			common.SysLog("failed to invalidate token cache after quota adjust: " + err.Error())
+		}
+	}
+	return receipt, nil
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
