@@ -50,7 +50,16 @@ const captureDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
   'setPointerCapture'
 )
+const statsPreferenceKey = 'usage-logs-stats-opt-in-v2'
+const oldStatsPreferenceKey = 'usage-logs-stats-visible'
+let previousStatsPreference: string | null
+let previousOldStatsPreference: string | null
+
 beforeEach(() => {
+  previousStatsPreference = localStorage.getItem(statsPreferenceKey)
+  previousOldStatsPreference = localStorage.getItem(oldStatsPreferenceKey)
+  localStorage.removeItem(statsPreferenceKey)
+  localStorage.removeItem(oldStatsPreferenceKey)
   Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
     configurable: true,
     value: vi.fn(),
@@ -119,6 +128,13 @@ afterEach(async () => {
     )
   } else Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
   cleanup()
+  for (const [key, value] of [
+    [statsPreferenceKey, previousStatsPreference],
+    [oldStatsPreferenceKey, previousOldStatsPreference],
+  ] as const) {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  }
   vi.restoreAllMocks()
   vi.useRealTimers()
   await i18next.changeLanguage('en')
@@ -253,8 +269,20 @@ it('places the end action between Search and View on desktop', () => {
 })
 
 it('collapses only date and statistics while keeping the right-hand quick actions visible', async () => {
+  // The old private UI wrote true even though stats were hard-disabled.
+  localStorage.setItem(oldStatsPreferenceKey, 'true')
   await renderMobileFilter()
   const user = userEvent.setup()
+  const statCalls = () =>
+    vi.mocked(api.get).mock.calls.filter(([url]) =>
+      /^\/api\/log(?:\/self)?\/stat\?/.test(String(url))
+    )
+  expect(screen.queryByText('Usage')).not.toBeInTheDocument()
+  expect(statCalls()).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: 'Show Statistics' }))
+  expect(await screen.findByText('Usage')).toBeVisible()
+  expect(statCalls().length).toBeGreaterThan(0)
+  expect(localStorage.getItem(statsPreferenceKey)).toBe('true')
   const date =
     screen
       .getByRole('button', { name: /^\d{4}-\d{2}/ })

@@ -58,6 +58,12 @@ interface UsageLogsContextValue {
   setViewScope: (scope: LogsViewScope) => void
 }
 
+// The private main disabled automatic log statistics to avoid expensive
+// aggregates on large log tables. Its old provider nevertheless persisted
+// true even while the controls were hidden; that is not explicit consent.
+// Use a new preference key so an upgraded browser starts in opt-in mode.
+const STATS_PREFERENCE_KEY = 'usage-logs-stats-opt-in-v2'
+
 const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
   undefined
 )
@@ -71,17 +77,16 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   const [sensitiveVisible, setSensitiveVisible] = useState(true)
   const [statsVisible, setStatsVisible] = useState(() => {
     try {
-      const stored = localStorage.getItem('usage-logs-stats-visible')
-      return stored === null ? true : (JSON.parse(stored) as boolean)
+      return localStorage.getItem(STATS_PREFERENCE_KEY) === 'true'
     } catch {
-      return true
+      return false
     }
   })
 
   useEffect(() => {
     try {
       localStorage.setItem(
-        'usage-logs-stats-visible',
+        STATS_PREFERENCE_KEY,
         JSON.stringify(statsVisible)
       )
     } catch {
