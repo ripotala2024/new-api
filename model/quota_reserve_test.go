@@ -314,3 +314,47 @@ func TestTokenCacheInitWithoutRedisClientReturnsError(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrRedisNotReady)
 	require.Zero(t, code)
 }
+
+// Simulate a stale cache after a durable debit on another pod or a delayed
+// cache refresh. Redis may permit the optimistic reservation, but the shared
+// SQL row must never authorize a second spend in synchronous mode.
+func TestSynchronousReserveRejectsStaleHighCache(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+
+	user := createReserveTestUser(t, 10)
+	require.NoError(t, populateUserCache(user))
+	token := createReserveTestToken(t, 10)
+	_, err := GetTokenByKey(token.Key, true)
+	require.NoError(t, err)
+
+	ok, err := reserveUserQuotaDB(user.Id, 8)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = reserveTokenQuotaDB(token.Id, 8)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = TryReserveUserQuota(user.Id, 3)
+	require.NoError(t, err)
+	require.False(t, ok)
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 3, false)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
+	reloaded := getTokenFromDB(t, token.Id)
+	require.Equal(t, 2, reloaded.RemainQuota)
+	require.Equal(t, 8, reloaded.UsedQuota)
+
+	ok, err = TryReserveUserQuota(user.Id, 2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 2, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Zero(t, getUserQuotaFromDB(t, user.Id))
+	reloaded = getTokenFromDB(t, token.Id)
+	require.Zero(t, reloaded.RemainQuota)
+	require.Equal(t, 10, reloaded.UsedQuota)
+}
