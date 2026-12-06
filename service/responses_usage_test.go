@@ -352,3 +352,63 @@ func TestResponsesReportedUsageDoesNotBecomeLocalEstimate(t *testing.T) {
 	assert.False(t, info.UsageEstimateUsed)
 	assert.False(t, info.UsageEstimateSuppressed)
 }
+
+func TestResponsesPartialNativeUsageEstimatesPromptForSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		disabled   bool
+		input      int
+		wantPrompt int
+		estimated  bool
+		suppressed bool
+	}{
+		{name: "missing input", wantPrompt: 100, estimated: true},
+		{name: "disabled estimate", disabled: true, suppressed: true},
+		{name: "real input preserved", input: 23, wantPrompt: 23},
+		{name: "real input with estimation disabled", disabled: true, input: 23, wantPrompt: 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:                 &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+				StreamStatus:                relaycommon.NewStreamStatus(),
+				DisableEstimateTokenBilling: tc.disabled,
+			}
+			info.SetEstimatePromptTokens(100)
+			upstream := &dto.Usage{
+				InputTokens:  tc.input,
+				OutputTokens: 7,
+				TotalTokens:  tc.input + 7,
+			}
+			if tc.input > 0 {
+				upstream.InputTokensDetails = &dto.InputTokenDetails{CachedTokens: 4}
+			}
+			upstream.BillingUsage = dto.NewOpenAIResponsesBillingUsage(upstream)
+			require.NotNil(t, upstream.BillingUsage)
+			before := dto.CloneBillingUsage(upstream.BillingUsage)
+			acc := NewResponsesUsageAccumulator(info)
+			acc.Observe(&dto.ResponsesStreamResponse{
+				Type: "response.completed",
+				Response: &dto.OpenAIResponsesResponse{
+					Status: []byte(`"completed"`),
+					Usage:  upstream,
+				},
+			}, nil)
+			usage := acc.Finish()
+			canonical := effectiveBillingUsage(usage)
+			assert.Equal(t, tc.wantPrompt, usage.PromptTokens)
+			assert.Equal(t, tc.wantPrompt, canonical.PromptTokens)
+			assert.Equal(t, 7, canonical.CompletionTokens)
+			assert.Equal(t, tc.wantPrompt+7, canonical.TotalTokens)
+			if tc.input > 0 {
+				assert.Equal(t, 4, canonical.PromptTokensDetails.CachedTokens)
+			}
+			require.NotNil(t, usage.BillingUsage)
+			assert.Equal(t, tc.estimated, usage.BillingUsage.Estimated)
+			assert.Equal(t, tc.estimated, info.UsageEstimateUsed)
+			assert.Equal(t, tc.suppressed, info.UsageEstimateSuppressed)
+			assert.Equal(t, before, upstream.BillingUsage)
+			assert.NotSame(t, upstream.BillingUsage, usage.BillingUsage)
+			assert.Same(t, usage, acc.Finish())
+		})
+	}
+}

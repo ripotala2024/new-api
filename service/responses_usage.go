@@ -97,6 +97,7 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 		a.imageCommitted = true
 	}
 	disabled := a.info.IsEstimateTokenBillingDisabled()
+	estimatedPrompt := 0
 	if a.usage.CompletionTokens == 0 {
 		if output := a.outputText.String(); output != "" && disabled {
 			a.info.UsageEstimateSuppressed = true
@@ -114,12 +115,28 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 			a.info.UsageEstimateSuppressed = true
 		} else {
 			a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
+			estimatedPrompt = a.usage.PromptTokens
 			a.info.UsageEstimateUsed = true
 		}
 	}
 	a.usage.TotalTokens = a.usage.PromptTokens + a.usage.CompletionTokens
 	if a.usage.BillingUsage != nil {
 		a.usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(a.usage.BillingUsage, a.usage.CompletionTokens)
+		// Settlement prefers the native snapshot to the outer Usage. When only
+		// output usage was returned, carry an allowed input estimate into the
+		// cloned OpenAI snapshot as well. Never reinterpret Claude/Gemini input
+		// counts (their cache/tool semantics differ) or overwrite a real count.
+		native := a.usage.BillingUsage.OpenAIUsage
+		if estimatedPrompt > 0 && native != nil && native.PromptTokens == 0 && native.InputTokens == 0 {
+			native.PromptTokens = estimatedPrompt
+			native.InputTokens = estimatedPrompt
+			completion := native.CompletionTokens
+			if completion == 0 {
+				completion = native.OutputTokens
+			}
+			native.TotalTokens = max(native.TotalTokens, estimatedPrompt+completion)
+			a.usage.BillingUsage.Estimated = true
+		}
 	}
 	return a.usage
 }
