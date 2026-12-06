@@ -19,3 +19,17 @@
 **这不是缓存计费完整修复或测试通过。** 冷缓存/过期/驱逐/重启时若重新用旧 DB 快照水合成功，仍可能授权错误余额；跨 Pod 排队、缓存命令结果不确定（例如超时后服务端已执行）、批量落库失败丢失增量、人工调额 SQL receipt 与 Redis pending 余量、部门额度的缓存一致性均仍需解决或明确隔离。不得宣称批量模式可用；独立测试需分别验证批量开关、多 Pod、故障/过期/重启以及同一笔扣费的持久化对账。不能以局部进程 barrier 冒充跨 Pod 一致性。新增断言未实际执行，Go 编译、真实 Redis/数据库与完整历史仍未验证。
 
 保持 PR #47 Draft；不触发 CI、不合并 main、不部署或发布。实际 main 祖先仍需在真实 merge-tree 冲突审计后处理。
+
+## 五项近期主干差异的逐行核查
+
+以 4b823cd81a9ad9f4bcd29ad4ad66e1fd9ba0df60 为候选对比 main f95abcb3，五项差异均完成逐行源码核对：
+- analytics-mirror.yml：保留全部主干步骤，仅添加升级 PG/Redis 的 PAT receipt fixture。
+- embed-configuration.md：保留主干原文，仅附 PAT 协议和权限说明。
+- embed.go：保留既有换票/缓存逻辑，增加旧 SK 退役、短时授权检查和独立 replay marker。
+- analytics_embed.go：仅改动凭据选择、票据校验及脱敏错误诊断。
+- error_attribution_delivery.go：多个登记站点指向同一源时，允许独立具备授权的站点接管；在 claim 前登记已处理源，避免不确定投递后重复投递。
+这是静态语义核对，不代表真实三站、告警及旧 SK 兼容测试通过。
+
+## 真实 Redis 7 验收入口
+
+新增 model/quota_reserve_redis_integration_test.go 以及 upstream-usage-reconciliation.yml 中的隔离 Redis 服务和定向回归步骤。仅在明确配置 QUOTA_REDIS_FIXTURE_ADDR + QUOTA_REDIS_FIXTURE_ACK=disposable-redis-fixture 时运行；限制 loopback、要求空 DB 15，仅清理 fixture 的已知 key，不执行 FlushDB/FlushAll。普通单测不会连接外部 Redis。验证真实 Redis Lua 预扣、fence、客户端不可用及落库后的余额和用量。本轮未执行 CI；此 fixture 仍不覆盖缓存驱逐、进程崩溃、跨 Pod 和批量持久化的其他阻塞项。
