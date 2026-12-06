@@ -1403,6 +1403,7 @@ func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string)
 	ctx := map[string]any{
 		"taskId":        "",
 		"publicTaskId":  "",
+		"platform":      "",
 		"action":        "",
 		"model":         "",
 		"upstreamModel": "",
@@ -1418,6 +1419,7 @@ func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string)
 		}
 		ctx["taskId"] = task.GetUpstreamTaskID()
 		ctx["publicTaskId"] = task.TaskID
+		ctx["platform"] = string(task.Platform)
 		ctx["action"] = constant.NormalizeTaskAction(task.Action)
 		ctx["model"] = originModel
 		ctx["upstreamModel"] = upstreamModel

@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -350,6 +352,111 @@ func TestLegacyVideoArtifactContentUsesGetResultURL(t *testing.T) {
 	assert.Equal(t, http.StatusPartialContent, recorder.Code)
 	assert.Equal(t, "data", recorder.Body.String())
 	assert.Equal(t, "bytes 0-3/4", recorder.Header().Get("Content-Range"))
+}
+
+func TestHistoricalSoraVideoPlayback(t *testing.T) {
+	for _, fixture := range []struct {
+		name        string
+		channelType int
+		providerID  string
+		providerKey string
+	}{
+		{"sora_with_saved_upstream_id_and_key", constant.ChannelTypeSora, "video_provider", "saved-key"},
+		{"openai_with_legacy_id_and_channel_key", constant.ChannelTypeOpenAI, "", "channel-key"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			task := setupGenericTaskTest(t)
+			allowPrivateTaskMediaTest(t)
+			previousMemoryCache := common.MemoryCacheEnabled
+			common.MemoryCacheEnabled = false
+			t.Cleanup(func() { common.MemoryCacheEnabled = previousMemoryCache })
+
+			task.Platform = constant.TaskPlatform(strconv.Itoa(fixture.channelType))
+			legacyPath := "/v1/videos/" + task.TaskID + "/content"
+			// Both legacy result fields were used before task plugin snapshots.
+			if fixture.providerID == "" {
+				task.FailReason = "https://previous-gateway.example" + legacyPath
+			} else {
+				task.Action = "textGenerate"
+				task.PrivateData.ResultURL = "https://previous-gateway.example" + legacyPath
+				task.PrivateData.UpstreamTaskID = fixture.providerID
+				task.PrivateData.Key = fixture.providerKey
+			}
+			require.NoError(t, model.DB.Save(task).Error)
+
+			providerPath := "/v1/videos/" + task.GetUpstreamTaskID() + "/content"
+			var providerRequests atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				providerRequests.Add(1)
+				assert.Equal(t, providerPath, r.URL.Path)
+				assert.Equal(t, "Bearer "+fixture.providerKey, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "video/mp4")
+				w.Header().Set("Accept-Ranges", "bytes")
+				if r.Method == http.MethodHead {
+					w.Header().Set("Content-Length", "4")
+					return
+				}
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "bytes=0-3", r.Header.Get("Range"))
+				w.Header().Set("Content-Range", "bytes 0-3/4")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte("data"))
+			}))
+			defer upstream.Close()
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).Updates(map[string]any{
+				"type": fixture.channelType, "key": "channel-key", "base_url": upstream.URL,
+			}).Error)
+
+			legacyRequest := func(method string, userID int) *httptest.ResponseRecorder {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Set("id", userID)
+				c.Set("token_id", 10)
+				c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+				c.Request = httptest.NewRequest(method, legacyPath, nil)
+				if method == http.MethodGet {
+					c.Request.Header.Set("Range", "bytes=0-3")
+				}
+				VideoProxy(c)
+				return recorder
+			}
+			recorder := legacyRequest(http.MethodGet, task.UserId)
+			assert.Equal(t, http.StatusPartialContent, recorder.Code)
+			assert.Equal(t, "data", recorder.Body.String())
+			assert.Equal(t, "bytes 0-3/4", recorder.Header().Get("Content-Range"))
+			assert.Equal(t, http.StatusNotFound, legacyRequest(http.MethodGet, task.UserId+1).Code)
+
+			recorder = httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set(middleware.TaskArtifactAccessContextKey, true)
+			c.Params = gin.Params{{Key: "key", Value: task.TaskID}, {Key: "artifact_key", Value: "video"}}
+			c.Request = httptest.NewRequest(http.MethodHead, "/v1/tasks/"+task.TaskID+"/artifacts/video/content", nil)
+			TaskArtifactContent(c)
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.Equal(t, "4", recorder.Header().Get("Content-Length"))
+			assert.Empty(t, recorder.Body.String())
+
+			if task.PrivateData.Key == "" {
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).
+					Update("key", "channel-key\nsecond-key").Error)
+				assert.Equal(t, http.StatusServiceUnavailable, legacyRequest(http.MethodGet, task.UserId).Code)
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).
+					Update("key", "channel-key").Error)
+			}
+			task.PrivateData.UpstreamTaskID = "video/nested"
+			require.NoError(t, model.DB.Save(task).Error)
+			assert.Equal(t, http.StatusServiceUnavailable, legacyRequest(http.MethodGet, task.UserId).Code)
+			task.PrivateData.UpstreamTaskID = fixture.providerID
+			task.PrivateData.ResultURL = upstream.URL + legacyPath
+			require.NoError(t, model.DB.Save(task).Error)
+			assert.Equal(t, http.StatusBadGateway, legacyRequest(http.MethodGet, task.UserId).Code)
+
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).
+				Update("type", constant.ChannelTypeXai).Error)
+			assert.Equal(t, http.StatusServiceUnavailable, legacyRequest(http.MethodGet, task.UserId).Code)
+			assert.EqualValues(t, 2, providerRequests.Load())
+		})
+	}
 }
 
 func TestDisabledArtifactStorePreservesPluginUpstreamContent(t *testing.T) {
@@ -816,4 +923,23 @@ func TestSelfTaskMediaURLGuard(t *testing.T) {
 	assert.False(t, isSelfTaskMediaURL(c, remoteURL))
 	assert.True(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-1"))
 	assert.False(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-2"))
+}
+
+func TestHistoricalSoraMediaRedirectRejectsGatewayHosts(t *testing.T) {
+	previousServer := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://configured-gateway.example/prefix"
+	t.Cleanup(func() { system_setting.ServerAddress = previousServer })
+	recordedGateway, err := url.Parse("https://previous-gateway.example/v1/videos/task-1/content")
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "https://current-gateway.example/v1/videos/task-1/content", nil)
+	c.Request.Header.Set("X-Forwarded-Host", "proxy-gateway.example")
+	client := taskMediaRedirectClient(http.DefaultClient, "", c, nil, false, recordedGateway)
+	provider := httptest.NewRequest(http.MethodGet, "https://provider.example/v1/videos/video-1/content", nil)
+	for _, host := range []string{"current-gateway.example", "proxy-gateway.example", "configured-gateway.example", "previous-gateway.example"} {
+		redirect := httptest.NewRequest(http.MethodGet, "https://"+host+"/prefix/v1/videos/task-1/content", nil)
+		err := client.CheckRedirect(redirect, []*http.Request{provider})
+		assert.ErrorIs(t, err, errTaskMediaRequestRejected)
+		assert.ErrorContains(t, err, "proxy loop")
+	}
 }

@@ -13,12 +13,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -69,19 +71,30 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	task, exists, err := getTaskForArtifactRequest(c, taskID)
+	task, exists, err := model.GetByTaskId(c.GetInt("id"), taskID)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Failed to query task %s: %s", taskID, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	if !exists || task == nil || !task.ResultRetrievable() {
+		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+		return
+	}
+	legacyChannelType, legacyGateway := legacySoraVideoSource(task)
+	if _, session := middleware.GetSessionAuthIdentity(c); session && legacyGateway == nil {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
 	if task.Status != model.TaskStatusSuccess {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
 			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
+		return
+	}
+	if legacyGateway != nil {
+		if err := proxyLegacySoraVideo(c, task, legacyChannelType, legacyGateway); err != nil {
+			writeTaskMediaProxyError(c, err)
+		}
 		return
 	}
 
@@ -132,7 +145,72 @@ func VideoProxy(c *gin.Context) {
 	}
 }
 
+// Historical Sora tasks stored a gateway content link instead of the video URL.
+// The link identifies the record shape. Its host is never used as a provider.
+func legacySoraVideoSource(task *model.Task) (int, *url.URL) {
+	if task == nil || !task.ResultRetrievable() || task.Status != model.TaskStatusSuccess || taskHasPluginExecution(task) {
+		return 0, nil
+	}
+	channelType, err := strconv.Atoi(string(task.Platform))
+	if err != nil || strconv.Itoa(channelType) != string(task.Platform) ||
+		(channelType != constant.ChannelTypeOpenAI && channelType != constant.ChannelTypeSora) {
+		return 0, nil
+	}
+	storedURL, err := url.Parse(strings.TrimSpace(task.GetResultURL()))
+	if err != nil || storedURL.Path != "/v1/videos/"+task.TaskID+"/content" ||
+		storedURL.User != nil || storedURL.RawQuery != "" || storedURL.ForceQuery || storedURL.Fragment != "" {
+		return 0, nil
+	}
+	if storedURL.Scheme != "" && storedURL.Scheme != "http" && storedURL.Scheme != "https" {
+		return 0, nil
+	}
+	return channelType, storedURL
+}
+
+func proxyLegacySoraVideo(c *gin.Context, task *model.Task, channelType int, legacyGateway *url.URL) error {
+	unavailable := &taskMediaProxyError{
+		status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
+		message: "Historical video channel is unavailable",
+	}
+	channel, err := model.CacheGetChannel(task.ChannelId)
+	if err != nil || channel == nil || channel.Type != channelType {
+		return unavailable
+	}
+	key := strings.TrimSpace(task.PrivateData.Key)
+	if key == "" {
+		keys := channel.GetKeys()
+		if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" {
+			return unavailable
+		}
+		key = strings.TrimSpace(keys[0])
+	}
+	baseURL := strings.TrimSpace(channel.GetBaseURL())
+	if baseURL == "" {
+		baseURL = constant.GetChannelBaseURL(channelType)
+	}
+	providerURL, err := url.Parse(baseURL)
+	if err != nil || providerURL.RawQuery != "" || providerURL.ForceQuery || providerURL.Opaque != "" {
+		return unavailable
+	}
+	upstreamID := task.GetUpstreamTaskID()
+	if upstreamID == "" || upstreamID == "." || upstreamID == ".." ||
+		strings.ContainsAny(upstreamID, `/\%`) || strings.IndexFunc(upstreamID, unicode.IsControl) >= 0 {
+		return unavailable
+	}
+	providerURL.RawPath = strings.TrimRight(providerURL.EscapedPath(), "/") + "/v1/videos/" + url.PathEscape(upstreamID) + "/content"
+	providerURL.Path = strings.TrimRight(providerURL.Path, "/") + "/v1/videos/" + upstreamID + "/content"
+	return proxyTaskMediaFromSource(c, task, &relaychannel.TaskContentRequest{
+		URL:     providerURL.String(),
+		Method:  c.Request.Method,
+		Headers: map[string]string{"Authorization": "Bearer " + key},
+	}, channel, legacyGateway)
+}
+
 func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
+	return proxyTaskMediaFromSource(c, task, descriptor, nil, nil)
+}
+
+func proxyTaskMediaFromSource(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest, channel *model.Channel, legacyGateway *url.URL) error {
 	if descriptor == nil {
 		return &taskMediaProxyError{
 			status: http.StatusInternalServerError, code: "artifact_plugin_error",
@@ -176,7 +254,8 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Artifact request was rejected", err: errTaskMediaRequestRejected,
 		}
 	}
-	if isTaskMediaFallbackLoop(rawURL, task.TaskID) || isSelfTaskMediaURL(c, parsedURL) {
+	if isTaskMediaGatewayURL(c, parsedURL, legacyGateway) ||
+		(legacyGateway == nil && isTaskMediaFallbackLoop(rawURL, task.TaskID)) {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_request_rejected",
 			message: "Artifact proxy loop was rejected", err: errTaskMediaRequestRejected,
@@ -210,11 +289,13 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	channel, err := model.CacheGetChannel(task.ChannelId)
-	if err != nil {
-		return &taskMediaProxyError{
-			status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
-			message: "Artifact channel is unavailable", err: err,
+	if channel == nil {
+		channel, err = model.CacheGetChannel(task.ChannelId)
+		if err != nil {
+			return &taskMediaProxyError{
+				status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
+				message: "Artifact channel is unavailable", err: err,
+			}
 		}
 	}
 	setting := channel.GetSetting()
@@ -262,7 +343,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless)
+	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, legacyGateway)
 	clientWithoutBodyTimeout := *client
 	clientWithoutBodyTimeout.Timeout = 0
 	resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
@@ -491,7 +572,7 @@ func applyTaskMediaRequestHeaders(destination http.Header, headers map[string]st
 	return nil
 }
 
-func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, clientHeaders map[string]string, credentialless bool) *http.Client {
+func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, clientHeaders map[string]string, credentialless bool, legacyGateway *url.URL) *http.Client {
 	cloned := *base
 	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -501,11 +582,11 @@ func taskMediaRedirectClient(base *http.Client, proxy string, c *gin.Context, cl
 			req.URL.Host == "" || req.URL.User != nil || req.URL.Fragment != "" {
 			return fmt.Errorf("%w: invalid redirect URL", errTaskMediaRequestRejected)
 		}
+		if isTaskMediaGatewayURL(c, req.URL, legacyGateway) {
+			return fmt.Errorf("%w: proxy loop", errTaskMediaRequestRejected)
+		}
 		if err := validateTaskMediaURL(req.URL.String(), proxy); err != nil {
 			return fmt.Errorf("%w: %v", errTaskMediaRequestRejected, err)
-		}
-		if isSelfTaskMediaURL(c, req.URL) {
-			return fmt.Errorf("%w: proxy loop", errTaskMediaRequestRejected)
 		}
 		if len(via) > 0 && !sameTaskMediaOrigin(via[len(via)-1].URL, req.URL) {
 			if !credentialless {
@@ -566,7 +647,11 @@ func normalizeTaskMediaHost(scheme, host string) string {
 }
 
 func isSelfTaskMediaURL(c *gin.Context, target *url.URL) bool {
-	if c == nil || target == nil || !isTaskMediaProxyPath(target.Path) {
+	return target != nil && isTaskMediaProxyPath(target.Path) && isTaskMediaRequestHost(c, target)
+}
+
+func isTaskMediaRequestHost(c *gin.Context, target *url.URL) bool {
+	if c == nil || target == nil {
 		return false
 	}
 	targetHost := normalizeTaskMediaHost(target.Scheme, target.Host)
@@ -599,6 +684,25 @@ func isTaskMediaProxyPath(path string) bool {
 	return strings.HasPrefix(path, "/v1/tasks/") &&
 		strings.Contains(path, "/artifacts/") &&
 		strings.HasSuffix(path, "/content")
+}
+
+// A pre-upgrade row may use the same ID for the provider and gateway paths.
+// Check every known gateway host when proxying that provider's fixed path.
+func isTaskMediaGatewayURL(c *gin.Context, target, recordedGateway *url.URL) bool {
+	if recordedGateway == nil {
+		return isSelfTaskMediaURL(c, target)
+	}
+	if isTaskMediaRequestHost(c, target) {
+		return true
+	}
+	configuredGateway, _ := url.Parse(strings.TrimSpace(system_setting.ServerAddress))
+	targetHost := normalizeTaskMediaHost(target.Scheme, target.Host)
+	for _, gateway := range []*url.URL{recordedGateway, configuredGateway} {
+		if gateway != nil && gateway.Host != "" && targetHost == normalizeTaskMediaHost(gateway.Scheme, gateway.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTaskMediaFallbackLoop(rawURL, taskID string) bool {

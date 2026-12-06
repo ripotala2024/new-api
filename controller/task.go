@@ -257,6 +257,9 @@ func legacyVideoAvailable(task *model.Task) bool {
 		strings.TrimSpace(task.GetResultURL()) == "" {
 		return false
 	}
+	if _, legacyGateway := legacySoraVideoSource(task); legacyGateway != nil {
+		return true
+	}
 	switch constant.NormalizeTaskAction(task.Action) {
 	case constant.TaskActionImageToVideo,
 		constant.TaskActionTextToVideo,
@@ -337,6 +340,12 @@ func TaskArtifactContent(c *gin.Context) {
 	if !taskHasPluginExecution(task) {
 		if artifactKey != "video" || !legacyVideoAvailable(task) {
 			writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
+			return
+		}
+		if channelType, legacyGateway := legacySoraVideoSource(task); legacyGateway != nil {
+			if err := proxyLegacySoraVideo(c, task, channelType, legacyGateway); err != nil {
+				writeTaskMediaProxyError(c, err)
+			}
 			return
 		}
 		descriptor := &relaychannel.TaskContentRequest{

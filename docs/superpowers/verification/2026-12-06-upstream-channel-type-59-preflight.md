@@ -23,7 +23,17 @@
 | 可灵、Vidu、Sora、MiniMax | `50`、`52`、`55`（通用 OpenAI 渠道也可用 `1`）、`35` | 分别为 `kling`、`vidu`、`sora`、`hailuo` |
 | 通义视频 | `17` | `alibaba` |
 
-即梦渠道模型列表保留图像模型及启用插件的视频模型。使用旧 `/jimeng/?Action=...` 的客户端和旧 New API 对端需做单独验收，候选插件使用 `/jimeng/api/common/v3/submit_task_v2` 和 `/jimeng/api/common/v3/get_result_v2`。Gemini 配置非默认 API 版本时，应在旧任务副本核对轮询版本。旧 Sora 的部分完成任务将视频结果保存成本机代理地址，新版查询这些历史任务可能返回 410，需单列存量播放验收。Seedance 2.5 的旧倍率计费路径与候选中的部分分辨率档位存在差异，需使用站点实际生效的计费配置做对账。上述验收继续沿用表中的类型号。
+即梦渠道模型列表保留图像模型及启用插件的视频模型。候选为旧客户端保留 `/jimeng/?Action=CVSync2AsyncSubmitTask` 和 `CVSync2AsyncGetResult` 的提交与查询契约，同时提供 `/jimeng/api/common/v3/submit_task_v2` 和 `/jimeng/api/common/v3/get_result_v2`。候选即梦插件通过 New API 渠道调用对端时仍使用 v3，升级时应核对仍在运行旧网关的对端。Gemini 配置非默认 API 版本时，应在旧任务副本核对轮询版本。Seedance 2.5 的旧倍率计费路径与候选中的部分分辨率档位存在差异，需使用站点实际生效的计费配置做对账。上述验收继续沿用表中的类型号。
+
+旧 Sora 已完成任务若保存的是旧网关 `/v1/videos/{task_id}/content` 地址，候选按原渠道和上游任务 ID 读取文件。回归覆盖 `1` 和 `55` 渠道、`private_data.result_url` 和旧 `fail_reason` 两种存储路径，以及控制台签名播放。该兼容路径要求原渠道仍可定位且凭据有效。OpenAI 官方 Videos API 已于 2026 年 9 月 24 日停止服务，历史视频仍需由可用的兼容上游提供。独立验收抽样检查现网实际渠道和历史文件留存情况。[OpenAI 停用公告](https://help.openai.com/en/articles/20001152-what-to-know-about-the-sora-discontinuation)
+
+### 即梦与 Sora 的隔离云回归
+
+运行实际 New API 网关、一次性 SQLite 数据库和本机模拟上游。基线 `8294025b47e75e1331be913143c81b3baf84a2da` 的两个旧即梦 Action 均返回 307，重定向后收到前端 HTML。两种旧 Sora 历史任务直连均返回 410，控制台签名地址读取均返回 404。
+
+修复后，旧即梦接口提交返回 200 和公开任务 ID，按该 ID 查询能等到 `SUCCESS`，重启网关后仍可查到。旧 Action 和现行 v3 接口各完成一次提交和一次上游查询，分别扣费一次。定向回归还覆盖历史平台 `51` 的在途任务和现有模型映射。Sora 两种旧记录均通过所有者直连、签名 Range 206 和视频内容校验，其他用户收到 404。Chromium 登录实际 New API 控制台，在任务日志中打开两条历史记录，均播放了合成 H.264 MP4。
+
+即梦云回归使用已声明的 `jimeng_vgfm_t2v_l20`。如站点在旧渠道直接配置了自定义 3.0 模型名，独立验收应对照候选插件的模型声明、渠道映射和价格，逐一提交实际使用的型号。回归使用模拟上游与合成记录，真实厂商响应、已退役上游、部署配置及现网视频有效性待在独立环境确认。
 
 ## 只读预检
 

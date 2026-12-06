@@ -7,6 +7,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const legacyJimengPath = "/jimeng/"
+
 func SetVideoRouter(router *gin.Engine) {
 	videoSharedRouter := router.Group("/v1")
 	videoSharedRouter.Use(middleware.RouteTag("relay"))
@@ -30,4 +32,7 @@ func SetVideoRouter(router *gin.Engine) {
 		videoV1Router.GET("/video/generations/:task_id", controller.RelayTaskFetch)
 		videoV1Router.POST("/videos/:video_id/remix", controller.RelayTask)
 	}
+	// The outer Gin router's /:mode/mj tree otherwise redirects /jimeng/
+	// before NoRoute can hand it to the Jimeng plugin.
+	router.POST(legacyJimengPath, defaultPluginDispatcher.dispatch, controller.RelayNotFound)
 }

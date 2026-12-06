@@ -1443,6 +1443,28 @@ func renderTaskPluginQuery(
 		views = append(views, view)
 	}
 
+	// The old Jimeng query contract contains host task fields that plugins do
+	// not receive. It uses the same ownership lookup and task-ID sanitization.
+	if len(views) == 1 && pinned.Plugin.Meta.Key == "jimeng" && pinned.Route.Path == "/jimeng/" && renderer == "legacySubmitReceipt" {
+		stored := tasksByID[taskIDs[0]]
+		task := service.TaskDTO(stored)
+		legacyPlatform := strconv.Itoa(constant.ChannelTypeJimeng)
+		if task.Platform == legacyPlatform {
+			task.Action = stored.Action
+		} else if execution := stored.PrivateData.Execution; execution != nil && execution.RequestPath == pinned.Route.Path {
+			// The old JSON adaptor saved every submission under the generate action.
+			task.Platform = legacyPlatform
+			task.Action = "generate"
+		}
+		task.Data, err = common.Marshal(views[0].Data)
+		if err != nil {
+			abortTaskPluginRouteError(c, http.StatusInternalServerError)
+			return
+		}
+		c.AbortWithStatusJSON(http.StatusOK, dto.TaskResponse[*dto.TaskDto]{Code: dto.TaskSuccessCode, Data: task})
+		return
+	}
+
 	var rendererInput any = views
 	if !multiple {
 		rendererInput = views[0]

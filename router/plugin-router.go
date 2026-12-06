@@ -63,10 +63,12 @@ var defaultPluginDispatcher = &pluginRouteDispatcher{registry: jsplugin.DefaultR
 // pluginHandoffRoutes are the host routes that offer matching requests to the
 // plugin routes before their own handlers run, so a plugin route may overlap
 // them: GET /v1/videos/:task_id offers a task to its own plugin's query route
-// (handOffNativeTaskQuery) and the Gemini relay offers :predictLongRunning.
+// (handOffNativeTaskQuery), the Gemini relay offers :predictLongRunning, and
+// the legacy Jimeng path is handed to its dynamic native plugin route.
 var pluginHandoffRoutes = map[string]struct{}{
 	http.MethodGet + " /v1/videos/:task_id":   {},
 	http.MethodPost + " /v1beta/models/*path": {},
+	http.MethodPost + " " + legacyJimengPath:  {},
 }
 
 func SetPluginRouter(outer *gin.Engine) gin.HandlerFunc {
@@ -91,6 +93,11 @@ func newPluginGenerationBuilder(staticRoutes []gin.RouteInfo, trustedProxies []s
 		routeHandlers:  handlers,
 	}
 	for _, staticRoute := range staticRoutes {
+		// This handoff reserves a path for Jimeng's plugin rather than opening
+		// a host namespace that would prevent the plugin from loading.
+		if staticRoute.Method == http.MethodPost && staticRoute.Path == legacyJimengPath {
+			continue
+		}
 		first, _, _ := strings.Cut(strings.TrimPrefix(staticRoute.Path, "/"), "/")
 		if first != "" && !strings.HasPrefix(first, ":") && !strings.HasPrefix(first, "*") {
 			builder.hostSegments[first] = struct{}{}

@@ -46,6 +46,7 @@ export const meta = {
   // CVSync2AsyncSubmitTask and CVSync2AsyncGetResult actions; the gateway also
   // serves each route under /jimeng.
   routes: [
+    { method: "POST", path: "/jimeng/", type: "dynamic", decode: "legacyAction", render: "legacySubmitReceipt" },
     { method: "POST", path: "/api/common/v3/submit_task_v2", type: "submit", decode: "submitTask", render: "taskSubmitted" },
     { method: "POST", path: "/api/common/v3/get_result_v2", type: "dynamic", decode: "getResult", render: "taskResult" },
   ],
@@ -272,10 +273,15 @@ function filePlaceholder(image) {
 }
 
 function queryReqKey(ctx) {
-  const state = (ctx && ctx.state) || {};
+  const state = ctx.state || {};
   if (typeof state.req_key === "string" && state.req_key.trim()) return state.req_key.trim();
-  if (ctx && ctx.action === "image_to_video") return "jimeng_vgfm_i2v_l20";
-  if (ctx && ctx.action === "first_tail_to_video") return "jimeng_i2v_first_tail_v30";
+  // The Go adaptor always polled these rows using the text-to-video key,
+  // even when it persisted the ambiguous generate action.
+  if (ctx.platform === "51") return "jimeng_vgfm_t2v_l20";
+  const previous = ctx.data || {};
+  if (typeof previous.req_key === "string" && previous.req_key.trim()) return previous.req_key.trim();
+  if (ctx.action === "image_to_video") return "jimeng_vgfm_i2v_l20";
+  if (ctx.action === "first_tail_to_video") return "jimeng_i2v_first_tail_v30";
   return "jimeng_vgfm_t2v_l20";
 }
 
@@ -387,6 +393,17 @@ export function buildQueryRequest(ctx) {
 
 // done only ends the task; the outer code tells success from failure.
 export function parseTaskResult(ctx, body) {
+  const result = vendorTaskResult(body);
+  // Early plugin releases stored the effective key in their create snapshot.
+  // Keep it after the first poll replaces that snapshot with the vendor reply.
+  const previous = ctx.data || {};
+  if (!ctx.state && ctx.platform !== "51" && typeof previous.req_key === "string" && previous.req_key.trim()) {
+    result.state = { req_key: previous.req_key.trim() };
+  }
+  return result;
+}
+
+function vendorTaskResult(body) {
   const data = body.data || {};
   if (body.code !== 10000) {
     return { code: body.code || 0, status: "FAILURE", progress: "100%", reason: body.message || "" };
@@ -568,6 +585,32 @@ protocols.openai_video = {
 
 export const native = {
   submitTask: submitTask,
+  legacyAction: function (ctx) {
+    const actions = ctx.query.Action || [];
+    if (actions.length !== 1 || !actions[0]) throw new Error("Action query parameter is required once");
+    const versions = ctx.query.Version || [];
+    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "2022-08-31")) throw new Error("Unsupported Version");
+    const body = nativeBody(ctx);
+    if (actions[0] === "CVSync2AsyncGetResult") {
+      if (typeof body.task_id !== "string" || body.task_id.trim() === "") throw new Error("task_id is required for CVSync2AsyncGetResult");
+      return { kind: "query", taskIds: [body.task_id] };
+    }
+    if (actions[0] !== "CVSync2AsyncSubmitTask") throw new Error("Unsupported Action");
+    const model = typeof body.req_key === "string" ? body.req_key.trim() : "";
+    if (!model) throw new Error("req_key is required");
+    if (typeof body.prompt !== "string" || body.prompt.trim() === "") throw new Error("prompt is required");
+    // Preserve the old input defaults and reuse the shared model and image
+    // conversion. The distributed channel still supplies the mapped model.
+    const metadata = { seed: 0 };
+    for (const key of ["binary_data_base64", "image_urls", "prompt", "seed", "aspect_ratio", "frames"]) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) metadata[key] = body[key];
+    }
+    return { kind: "submit", model, action: actionForImageCount(vendorImageCount(body)), requestBody: { model, prompt: body.prompt, metadata } };
+  },
+  // The legacy query returns the owner's host task DTO directly in Go.
+  legacySubmitReceipt: function (ctx, task) {
+    return { id: task.task_id, task_id: task.task_id, object: "video", model: ctx.body.value.req_key.trim(), status: "queued", progress: 0, created_at: task.created_at };
+  },
   // The gateway answers from its last poll and cannot pass req_json, the
   // watermark settings of a live query, to Jimeng.
   getResult: function (ctx) {
@@ -598,6 +641,13 @@ export const native = {
   },
   // Jimeng reports a task it does not have as not_found with a success code.
   error: function (ctx, error) {
+    if (ctx.path === "/jimeng/") {
+      if (error.httpStatus === 404 && (ctx.query.Action || [])[0] === "CVSync2AsyncGetResult")
+        return { __status: 400, __body: { code: "task_not_exist", message: "task_not_exist", data: null } };
+      if (error.httpStatus === 400)
+        return { error: { message: error.message, type: "new_api_error", code: "" } };
+      return { code: error.code, message: error.message, data: null };
+    }
     if (error.httpStatus === 404 && String(ctx.path || "").endsWith("/get_result_v2"))
       return { __status: 200, __body: { code: 10000, data: { status: "not_found" }, message: "Success", request_id: error.requestId || "", status: 10000 } };
     const code = ERROR_CODES[error.httpStatus] || 50500;

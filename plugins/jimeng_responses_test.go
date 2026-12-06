@@ -76,6 +76,24 @@ func TestJimengSubmitStateDrivesQueryReqKey(t *testing.T) {
 	assert.Equal(t, "t1", body["task_id"])
 }
 
+func TestJimengEarlyPluginSnapshotKeepsRequestKeyAfterPolling(t *testing.T) {
+	plugin := loadJimengPlugin(t)
+	ctx := map[string]any{
+		"baseUrl": "https://jimeng.example", "apiKey": "sk-fixture", "taskId": "vendor-fixture",
+		"platform": "jimeng", "action": "image_to_video", "data": map[string]any{"req_key": "jimeng_i2v_first_v30_1080"},
+	}
+	request, err := plugin.Engine.Call(t.Context(), "buildQueryRequest", ctx)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"req_key":"jimeng_i2v_first_v30_1080","task_id":"vendor-fixture"}`, request.(map[string]any)["body"].(string))
+	result, err := plugin.Engine.Call(t.Context(), "parseTaskResult", ctx, map[string]any{
+		"code": 10000, "data": map[string]any{"status": "generating"},
+	})
+	require.NoError(t, err)
+	persisted := result.(map[string]any)
+	assert.Equal(t, "IN_PROGRESS", persisted["status"])
+	assert.Equal(t, map[string]any{"req_key": "jimeng_i2v_first_v30_1080"}, persisted["state"])
+}
+
 func TestJimengParseTaskResultUnknownStatus(t *testing.T) {
 	plugin := loadJimengPlugin(t)
 	value, err := plugin.Engine.Call(t.Context(), "parseTaskResult", map[string]any{}, map[string]any{

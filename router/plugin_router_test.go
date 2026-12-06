@@ -16,11 +16,16 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relay"
+	apidto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -536,7 +541,10 @@ func TestBuiltInPluginRoutesAreServedBesideHostRoutes(t *testing.T) {
 		},
 	))
 	require.NoError(t, registry.SetGenerationPreparer(builder.prepare))
-	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch, controller.RelayNotFound)
+	previousRegistry := defaultPluginDispatcher.registry
+	defaultPluginDispatcher.registry = registry
+	t.Cleanup(func() { defaultPluginDispatcher.registry = previousRegistry })
+	outer.NoRoute(defaultPluginDispatcher.dispatch, controller.RelayNotFound)
 
 	require.Empty(t, registry.RoutingErrors())
 	require.Empty(t, registry.Generation().SkippedRoutes())
@@ -580,6 +588,7 @@ func TestBuiltInPluginRoutesAreServedBesideHostRoutes(t *testing.T) {
 		{http.MethodPost, "/api/common/v3/submit_task_v2", "jimeng"},
 		{http.MethodPost, "/api/common/v3/get_result_v2", "jimeng"},
 		{http.MethodPost, "/jimeng/api/common/v3/submit_task_v2", "jimeng"},
+		{http.MethodPost, "/jimeng/?Action=CVSync2AsyncGetResult&Version=2022-08-31", "jimeng"},
 		{http.MethodPost, "/suno/fetch", "sunoapi"},
 		{http.MethodGet, "/suno/fetch/task_sample", "sunoapi"},
 	} {
@@ -597,6 +606,189 @@ func TestBuiltInPluginRoutesAreServedBesideHostRoutes(t *testing.T) {
 		assert.Contains(t, recorder.Body.String(), "Invalid URL", request.method+" "+request.path)
 	}
 }
+
+func TestJimengLegacyRoutePreservesClientContract(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Task{}, &model.Log{}, &model.UserSubscription{}))
+	service.InitHttpClient()
+	const modelName = "jimeng_vgfm_t2v_l20"
+	const modelAlias = "jimeng-legacy-alias"
+	const initialQuota = 10_000
+	const upstreamTaskID = "jimeng-provider-fixture"
+	const historicalUpstreamID = "jimeng-provider-historical"
+	const resultURL = "https://cdn.example/jimeng-fixture.mp4"
+	const submitPath = "/jimeng/?Action=CVSync2AsyncSubmitTask&Version=2022-08-31"
+	const queryPath = "/jimeng/?Action=CVSync2AsyncGetResult&Version=2022-08-31"
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"jimeng_vgfm_t2v_l20":0.002,"jimeng-legacy-alias":0.002}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+	for _, username := range []string{"jimeng-owner", "jimeng-other"} {
+		user := model.User{Username: username, AffCode: username, Status: common.UserStatusEnabled, Group: "default", Quota: initialQuota}
+		require.NoError(t, model.DB.Create(&user).Error)
+		require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: strings.ReplaceAll(username, "-", ""), Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+	}
+
+	var submissions atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/", r.URL.Path)
+		assert.Equal(t, "2022-08-31", r.URL.Query().Get("Version"))
+		assert.Contains(t, r.Header.Get("Authorization"), "Credential=fixture-ak/")
+		var request map[string]any
+		assert.NoError(t, common.DecodeJson(r.Body, &request))
+		assert.Equal(t, modelName, request["req_key"])
+		w.Header().Set("Content-Type", "application/json")
+		action := r.URL.Query().Get("Action")
+		if action == "CVSync2AsyncGetResult" {
+			assert.Equal(t, historicalUpstreamID, request["task_id"])
+			_, _ = io.WriteString(w, `{"code":10000,"data":{"task_id":"`+historicalUpstreamID+`","status":"done","video_url":"`+resultURL+`"}}`)
+			return
+		}
+		assert.Equal(t, "CVSync2AsyncSubmitTask", action)
+		attempt := submissions.Add(1)
+		assert.Equal(t, "a cloud fixture", request["prompt"])
+		if _, legacy := request["seed"]; attempt == 1 {
+			assert.True(t, legacy, "the legacy request included seed zero by default")
+			assert.Equal(t, float64(0), request["seed"])
+		} else {
+			assert.False(t, legacy, "the standard Bearer API sends its own body")
+		}
+		_, _ = io.WriteString(w, `{"code":10000,"data":{"task_id":"`+upstreamTaskID+`"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	modelMapping := `{"` + modelAlias + `":"` + modelName + `"}`
+	channel := model.Channel{Type: constant.ChannelTypeJimeng, Key: "fixture-ak|fixture-sk", Status: common.ChannelStatusEnabled, Name: "jimeng mock", BaseURL: &upstream.URL, Models: modelName + "," + modelAlias, Group: "default", ModelMapping: &modelMapping}
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+
+	outer := gin.New()
+	SetVideoRouter(outer)
+	registry := jsplugin.NewRegistry()
+	source, err := plugins.Source("jimeng")
+	require.NoError(t, err)
+	_, err = registry.RegisterFactory(source, jsplugin.Options{Key: "jimeng"})
+	require.NoError(t, err)
+	require.NoError(t, registry.SetGenerationPreparer(newPluginGenerationBuilder(outer.Routes(), nil, productionPluginRouteHandlers).prepare))
+	require.Empty(t, registry.RoutingErrors())
+	previousRegistry := defaultPluginDispatcher.registry
+	defaultPluginDispatcher.registry = registry
+	t.Cleanup(func() { defaultPluginDispatcher.registry = previousRegistry })
+	outer.NoRoute(defaultPluginDispatcher.dispatch, controller.RelayNotFound)
+	post := func(path, body, token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer sk-"+token)
+		}
+		recorder := httptest.NewRecorder()
+		outer.ServeHTTP(recorder, request)
+		return recorder
+	}
+	const submitBody = `{"req_key":"jimeng_vgfm_t2v_l20","prompt":"a cloud fixture"}`
+	const aliasBody = `{"req_key":"jimeng-legacy-alias","prompt":"a cloud fixture"}`
+	noAuth := post(submitPath, submitBody, "")
+	assert.Equal(t, http.StatusUnauthorized, noAuth.Code, noAuth.Body.String())
+	for _, path := range []string{
+		"/jimeng/?Version=2022-08-31",
+		"/jimeng/?Action=Unknown&Version=2022-08-31",
+		"/jimeng/?Action=CVSync2AsyncSubmitTask&Version=2021-01-01",
+		"/jimeng/?Action=CVSync2AsyncSubmitTask&Action=CVSync2AsyncGetResult&Version=2022-08-31",
+	} {
+		rejected := post(path, submitBody, "jimengowner")
+		assert.Equal(t, http.StatusBadRequest, rejected.Code, rejected.Body.String())
+	}
+	missingPrompt := post(submitPath, `{"req_key":"jimeng_vgfm_t2v_l20"}`, "jimengowner")
+	assert.Equal(t, http.StatusBadRequest, missingPrompt.Code, missingPrompt.Body.String())
+	assert.Zero(t, submissions.Load(), "failed validation must not submit to the provider")
+
+	submitted := post(submitPath, aliasBody, "jimengowner")
+	require.Equal(t, http.StatusOK, submitted.Code, submitted.Body.String())
+	var receipt apidto.OpenAIVideo
+	require.NoError(t, common.Unmarshal(submitted.Body.Bytes(), &receipt))
+	assert.True(t, strings.HasPrefix(receipt.ID, "task_"), receipt.ID)
+	assert.Equal(t, receipt.ID, receipt.TaskID)
+	assert.Equal(t, "video", receipt.Object)
+	assert.Equal(t, modelAlias, receipt.Model)
+	assert.Equal(t, "queued", receipt.Status)
+	assert.Zero(t, receipt.Progress)
+	assert.Positive(t, receipt.CreatedAt)
+	assert.NotContains(t, submitted.Body.String(), upstreamTaskID)
+	assert.Equal(t, int32(1), submissions.Load())
+
+	var persisted model.Task
+	require.NoError(t, model.DB.Where("task_id = ?", receipt.ID).First(&persisted).Error)
+	assert.Equal(t, upstreamTaskID, persisted.GetUpstreamTaskID())
+	assert.Positive(t, persisted.Quota, "the normal billing pipeline ran")
+	var owner model.User
+	require.NoError(t, model.DB.First(&owner, persisted.UserId).Error)
+	assert.Equal(t, initialQuota-persisted.Quota, owner.Quota)
+	persisted.SetData(map[string]any{"code": 10000, "data": map[string]any{"task_id": upstreamTaskID, "status": "done", "video_url": resultURL}})
+	persisted.Status = model.TaskStatusSuccess
+	persisted.Progress = "100%"
+	persisted.PrivateData.ResultURL = resultURL
+	require.NoError(t, model.DB.Save(&persisted).Error)
+
+	queryBody := `{"task_id":"` + receipt.ID + `","req_json":"{}"}`
+	notOwned := post(queryPath, queryBody, "jimengother")
+	assert.Equal(t, http.StatusBadRequest, notOwned.Code, notOwned.Body.String())
+	assert.JSONEq(t, `{"code":"task_not_exist","message":"task_not_exist","data":null}`, notOwned.Body.String())
+	legacy := post(queryPath, queryBody, "jimengowner")
+	require.Equal(t, http.StatusOK, legacy.Code, legacy.Body.String())
+	var result dto.TaskResponse[*dto.TaskDto]
+	require.NoError(t, common.Unmarshal(legacy.Body.Bytes(), &result))
+	assert.Equal(t, dto.TaskSuccessCode, result.Code)
+	require.NotNil(t, result.Data)
+	assert.Equal(t, persisted.ID, result.Data.ID)
+	assert.Equal(t, persisted.Quota, result.Data.Quota)
+	assert.Equal(t, receipt.ID, result.Data.TaskID)
+	assert.Equal(t, "51", result.Data.Platform)
+	assert.Equal(t, "generate", result.Data.Action)
+	assert.Equal(t, constant.TaskPlatform("jimeng"), persisted.Platform)
+	assert.Equal(t, constant.TaskActionTextToVideo, persisted.Action)
+	assert.Equal(t, "SUCCESS", result.Data.Status)
+	assert.Equal(t, resultURL, result.Data.ResultURL)
+	assert.JSONEq(t, `{"code":10000,"data":{"task_id":"`+receipt.ID+`","status":"done","video_url":"`+resultURL+`"}}`, string(result.Data.Data))
+	assert.NotContains(t, legacy.Body.String(), upstreamTaskID)
+	withoutVersion := post("/jimeng/?Action=CVSync2AsyncGetResult", queryBody, "jimengowner")
+	require.Equal(t, http.StatusOK, withoutVersion.Code, withoutVersion.Body.String())
+	assert.JSONEq(t, legacy.Body.String(), withoutVersion.Body.String())
+
+	v3QueryBody := `{"task_id":"` + receipt.ID + `","req_key":"` + modelName + `"}`
+	v3 := post("/jimeng/api/common/v3/get_result_v2", v3QueryBody, "jimengowner")
+	require.Equal(t, http.StatusOK, v3.Code, v3.Body.String())
+	assert.JSONEq(t, string(result.Data.Data), v3.Body.String())
+	assert.Equal(t, int32(1), submissions.Load(), "query reads the persisted result")
+	v3Submit := post("/api/common/v3/submit_task_v2", submitBody, "jimengowner")
+	require.Equal(t, http.StatusOK, v3Submit.Code, v3Submit.Body.String())
+	assert.Contains(t, v3Submit.Body.String(), `"code":10000`)
+	assert.NotContains(t, v3Submit.Body.String(), upstreamTaskID)
+	assert.Equal(t, int32(2), submissions.Load())
+
+	history := &model.Task{
+		TaskID: "task_jimeng_historical", Platform: "51", Action: "generate", UserId: owner.Id,
+		ChannelId: channel.Id, Group: "default", Status: model.TaskStatusSubmitted,
+		Properties:  model.Properties{OriginModelName: modelName, UpstreamModelName: modelName},
+		PrivateData: model.TaskPrivateData{UpstreamTaskID: historicalUpstreamID},
+	}
+	history.SetData(map[string]any{"code": 10000, "data": map[string]any{"task_id": historicalUpstreamID}})
+	require.NoError(t, model.DB.Create(history).Error)
+	previousAdaptorFactory := service.GetTaskAdaptorFunc
+	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
+		return relay.GetTaskAdaptor(platform)
+	}
+	t.Cleanup(func() { service.GetTaskAdaptorFunc = previousAdaptorFactory })
+	require.NoError(t, service.UpdateVideoTasks(t.Context(), history.Platform, map[int][]string{channel.Id: {historicalUpstreamID}}, map[string]*model.Task{historicalUpstreamID: history}))
+	historical := post(queryPath, `{"task_id":"`+history.TaskID+`"}`, "jimengowner")
+	require.Equal(t, http.StatusOK, historical.Code, historical.Body.String())
+	require.NoError(t, common.Unmarshal(historical.Body.Bytes(), &result))
+	assert.Equal(t, "51", result.Data.Platform)
+	assert.Equal(t, "generate", result.Data.Action)
+	assert.Equal(t, "SUCCESS", result.Data.Status)
+	assert.Equal(t, resultURL, result.Data.ResultURL)
+	assert.NotContains(t, historical.Body.String(), historicalUpstreamID)
+}
+
 func TestPluginRouteOwnershipCanSwapWithinOneGeneration(t *testing.T) {
 	alphaV1 := compileRouterPlugin(t, "route-swap-alpha", "1.0.0", `[
 		{method: "GET", path: "/route-swap/alpha", type: "dynamic"}
