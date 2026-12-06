@@ -1,0 +1,96 @@
+name: Import reviewed upstream Git objects
+
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    if: github.repository == 'ripotala2024/new-api' && github.event.pull_request.number == 47 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'integration/upstream-2026-11-main-catchup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the fixed integration branch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: ripotala2024/new-api
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Import the verified tree and official history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PACK_BLOBS: "eeb5d48e4e207399578564dcf8df48d2be4be0a7 5a6a24e2a271f73b7d4ed2eeca3719cd21b8e1c6 05884b6fe31a296367def0d6696cfedea3f4cfd9 4a7fd52e956016a74c098c674ea0470b8cd7ed2d 524bf9238395b912c5bd4e98053aa30c7a6b72a4 96f977b36db4f3bfc8c575ce1db300900e51daea 8b5dcc4e66f257d07bc27007df3aa9a64ac74e71 32317237b1b74670ab1dbde436a56c6a8a9e8a7c eda8d2e994cf0f85c4a15d027ba970fb47b59928 6d6ac2e3cd00b0bdd1fa6f84bf4d6731fd9c55ed b27ed951f2ab0639b39e98254a63a2b6db2e6b16 2fc7a91b346b7e88f77f5d32b8633aa9c653a3bf 426fbe324de7a36d3f987fba42b6af3ec494fbba 84d1c23fae4349ad5bde26e304a75454802fd552 b0fa1c15789b0b026206aa81583a6e970dbb6296 ab48a1894513442b61d779c5c19d707a0af44b76"
+          PACK_SHA256: "e920d85773d662e9446636e25a6930de915efdbdea79e57e6f36d1eff79ff7da"
+          CANDIDATE_TREE: "402911a6ea71fb691f0eada0bce2aefa7d65ca14"
+        run: |
+          set -euo pipefail
+          branch=integration/upstream-2026-11-main-catchup
+          previous=62807ee7e0d0b8fadee8318f5b3ee0b964983637
+          upstream=6e40d9a639ff048ac4e0ac6634b724a8c16215cb
+          base=f95abcb3743dcf13b6eb5cfa65e44a5a140b1448
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$previous"
+          test "$(git diff --name-only "$previous" HEAD)" = ".github/workflows/import-reviewed-upstream.yml"
+          git fetch --no-tags origin "refs/heads/$branch"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git -c 'http.https://github.com/.extraheader=' fetch --no-tags https://github.com/QuantumNous/new-api.git "$upstream"
+          test "$(git rev-parse FETCH_HEAD)" = "$upstream"
+          merge_pack="$RUNNER_TEMP/reviewed-upstream.pack"
+          python3 - "$merge_pack" <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import sys
+          import urllib.request
+          
+          ids = os.environ["PACK_BLOBS"].split()
+          if not ids or any(re.fullmatch(r"[0-9a-f]{40}", sha) is None for sha in ids):
+              raise SystemExit("Invalid pack blob IDs")
+          digester = hashlib.sha256()
+          with open(sys.argv[1], "wb") as pack:
+              for sha in ids:
+                  request = urllib.request.Request(
+                      f"https://api.github.com/repos/ripotala2024/new-api/git/blobs/{sha}",
+                      headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + os.environ["GH_TOKEN"]},
+                  )
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      blob = json.load(response)
+                  raw = base64.b64decode("".join(blob["content"].split()), validate=True)
+                  header = f"blob {len(raw)}".encode() + bytes(1)
+                  if hashlib.sha1(header + raw).hexdigest() != sha:
+                      raise SystemExit("Git pack blob hash mismatch")
+                  digester.update(raw)
+                  pack.write(raw)
+          if digester.hexdigest() != os.environ["PACK_SHA256"]:
+              raise SystemExit("Git pack SHA-256 mismatch")
+          PY
+          git index-pack --fix-thin --stdin < "$merge_pack"
+          git cat-file -e "$CANDIDATE_TREE^{tree}"
+          
+          # Keep the writable runner's existing workflow paths byte-for-byte.
+          # The repository connector applies the reviewed workflow changes.
+          GIT_INDEX_FILE="$RUNNER_TEMP/upstream-import.index" git read-tree "$CANDIDATE_TREE"
+          workflows="$(git rev-parse "$HEAD_SHA:.github/workflows")"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/upstream-import.index"
+          git ls-files -z -- .github/workflows | git update-index --force-remove -z --stdin
+          git read-tree --prefix=.github/workflows/ "$workflows"
+          imported="$(git write-tree)"
+          unset GIT_INDEX_FILE
+          test "$(git rev-parse "$imported:.github/workflows")" = "$workflows"
+          git diff --quiet "$CANDIDATE_TREE" "$imported" -- . ':!.github/workflows'
+          git merge-base --is-ancestor "$base" "$HEAD_SHA"
+          verified="$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$imported" -p "$HEAD_SHA" -p "$upstream" -m 'Merge reviewed official New API main 6e40d9a6 into the integration branch' -m 'The code tree follows a three-way merge from the content-equivalent official Nov 3 baseline. The existing workflows are retained during Git transport and reconciled in the following CI candidate commit.')"
+          test "$(git show -s --format=%P "$verified")" = "$HEAD_SHA $upstream"
+          git fetch --no-tags origin "refs/heads/$branch"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          git push --porcelain origin "$verified:refs/heads/$branch"
+          printf 'Imported merge %s tree %s verified candidate tree %s\n' "$verified" "$imported" "$CANDIDATE_TREE"
