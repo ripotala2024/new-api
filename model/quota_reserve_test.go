@@ -358,3 +358,43 @@ func TestSynchronousReserveRejectsStaleHighCache(t *testing.T) {
 	require.Zero(t, reloaded.RemainQuota)
 	require.Equal(t, 10, reloaded.UsedQuota)
 }
+
+func TestSynchronousQuotaWriteFailureDoesNotChangeCache(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+
+	user := createReserveTestUser(t, 20)
+	require.NoError(t, populateUserCache(user))
+	creditToken := createReserveTestToken(t, 30)
+	debitToken := createReserveTestToken(t, 40)
+	_, err := GetTokenByKey(creditToken.Key, true)
+	require.NoError(t, err)
+	_, err = GetTokenByKey(debitToken.Key, true)
+	require.NoError(t, err)
+
+	const callbackName = "test:reject_synchronous_quota_write"
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callbackName, func(tx *gorm.DB) {
+		tx.AddError(gorm.ErrInvalidTransaction)
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, DB.Callback().Update().Remove(callbackName))
+	})
+
+	require.ErrorIs(t, DecreaseUserQuota(user.Id, 3, false), gorm.ErrInvalidTransaction)
+	require.ErrorIs(t, IncreaseTokenQuota(creditToken.Id, creditToken.Key, 5), gorm.ErrInvalidTransaction)
+	require.ErrorIs(t, DecreaseTokenQuota(debitToken.Id, debitToken.Key, 7), gorm.ErrInvalidTransaction)
+
+	// Separate tokens prevent a credit and debit from masking each other.
+	assert.Never(t, func() bool {
+		u, userErr := cacheGetUserBase(user.Id)
+		c, creditErr := cacheGetTokenByKey(creditToken.Key)
+		d, debitErr := cacheGetTokenByKey(debitToken.Key)
+		return userErr != nil || creditErr != nil || debitErr != nil ||
+			u.Quota != 20 || c.RemainQuota != 30 || c.UsedQuota != 0 ||
+			d.RemainQuota != 40 || d.UsedQuota != 0
+	}, 200*time.Millisecond, 10*time.Millisecond)
+	assert.Equal(t, 20, getUserQuotaFromDB(t, user.Id))
+	assert.Equal(t, 30, getTokenFromDB(t, creditToken.Id).RemainQuota)
+	assert.Equal(t, 40, getTokenFromDB(t, debitToken.Id).RemainQuota)
+}

@@ -478,6 +478,13 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
+	batched := common.BatchUpdateEnabled
+	// A failed synchronous database write must not schedule a cache credit.
+	if !batched {
+		if err := increaseTokenQuota(tokenId, quota); err != nil {
+			return err
+		}
+	}
 	if common.RedisEnabled {
 		gopool.Go(func() {
 			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
@@ -487,11 +494,10 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
+	if batched {
 		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
-		return nil
 	}
-	return increaseTokenQuota(tokenId, quota)
+	return nil
 }
 
 func increaseTokenQuota(id int, quota int) (err error) {
@@ -509,6 +515,12 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
+	batched := common.BatchUpdateEnabled
+	if !batched {
+		if err := decreaseTokenQuota(id, quota); err != nil {
+			return err
+		}
+	}
 	if common.RedisEnabled {
 		gopool.Go(func() {
 			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
@@ -516,11 +528,10 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
+	if batched {
 		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
-		return nil
 	}
-	return decreaseTokenQuota(id, quota)
+	return nil
 }
 
 func decreaseTokenQuota(id int, quota int) (err error) {

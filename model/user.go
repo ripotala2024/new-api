@@ -1437,17 +1437,23 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
+	batched := !db && common.BatchUpdateEnabled
+	// A failed synchronous database write must not schedule a cache debit.
+	if !batched {
+		if err := decreaseUserQuota(id, quota); err != nil {
+			return err
+		}
+	}
 	gopool.Go(func() {
 		err := cacheDecrUserQuota(id, int64(quota))
 		if err != nil {
 			common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
 		}
 	})
-	if !db && common.BatchUpdateEnabled {
+	if batched {
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
-		return nil
 	}
-	return decreaseUserQuota(id, quota)
+	return nil
 }
 
 func decreaseUserQuota(id int, quota int) (err error) {
