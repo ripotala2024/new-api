@@ -129,6 +129,10 @@ jobs:
           export ANALYTICS_BROWSER_MODULE_DIR="$RUNNER_TEMP/analytics-browser"
           export ANALYTICS_UI_ARTIFACT_DIR="$RUNNER_TEMP/analytics-log-detail"
           node analytics-site/qa/bulk-import-browser.mjs
+      - name: Verify scoped PAT receipt contract against upgraded source PG and Redis
+        run: |
+          docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture < analytics-site/qa/embed-pat-fixture.sql
+          python3 analytics-site/qa/embed-pat-e2e.py
       - name: Retain isolated Portal screenshots
         if: always()
         uses: actions/upload-artifact@v4

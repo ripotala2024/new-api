@@ -260,13 +260,28 @@ func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, pa
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(body, &errResp)
+		// A misconfigured upstream must not reflect a credential into the
+		// operator's browser via an arbitrary error string.
+		if strings.HasPrefix(st.SK, "nap_") {
+			switch errResp.Error {
+			case "EMBED_ADMIN_REQUIRED", "EMBED_ROOT_REQUIRED", "EMBED_SOURCE_AUTH_UNAVAILABLE",
+				"EMBED_AUTH_UNAVAILABLE", "EMBED_AUTH_BUSY", "EMBED_SOURCE_GRANT_USED",
+				"EMBED_PAT_GRANT_REQUIRED", "INVALID_EMBED_TICKET", "INVALID_EMBED_PARENT",
+				"EMBED_MIRROR_REQUIRED", "ACTION_HEADER_REQUIRED":
+			default:
+				errResp.Error = "EMBED_SOURCE_GRANT_UNAVAILABLE"
+			}
+		}
 		return ticket, &analyticsTicketError{
 			Status: resp.StatusCode,
 			Code:   strings.TrimSpace(errResp.Error),
 		}
 	}
 	if readErr != nil || len(body) > 16384 || json.Unmarshal(body, &ticket) != nil ||
-		!validAnalyticsTicket(ticket.Frame) || !validAnalyticsTicket(ticket.Ticket) {
+		!validAnalyticsTicket(ticket.Frame) || !validAnalyticsTicket(ticket.Ticket) ||
+		(strings.HasPrefix(st.SK, "nap_") && (strings.Contains(ticket.Frame, credential) ||
+			strings.Contains(ticket.Ticket, credential) || strings.Contains(ticket.Frame, st.SK) ||
+			strings.Contains(ticket.Ticket, st.SK))) {
 		return analyticsEmbedTicket{}, &analyticsTicketError{Code: "INVALID_TICKET_RESPONSE", Detail: "分析站返回了无效票据格式"}
 	}
 	return ticket, nil

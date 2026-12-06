@@ -220,3 +220,10 @@ func TestBillExportAccessTokenLeastPrivilege(t *testing.T) {
 		assert.Equal(t, "session", rule.Kind(), key)
 	}
 }
+
+func TestAnalyticsEmbedGrantAccessTokenRule(t *testing.T) {
+	rule, ok := middleware.AccessTokenRouteRule("POST /api/analytics/embed/grant")
+	require.True(t, ok)
+	assert.Equal(t, "scope", rule.Kind())
+	assert.Equal(t, "log:read", rule.Scope())
+}

@@ -98,7 +98,11 @@ func IssueAnalyticsEmbedGrant(c *gin.Context) {
 	db := model.DB.WithContext(c.Request.Context())
 	var user model.User
 	if err := db.Select("id", "username", "role", "status", "auth_version").First(&user, uid).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) { deny() } else { unavailable() }
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			deny()
+		} else {
+			unavailable()
+		}
 		return
 	}
 	if user.Status != common.UserStatusEnabled || strings.TrimSpace(user.Username) == "" ||
@@ -109,7 +113,11 @@ func IssueAnalyticsEmbedGrant(c *gin.Context) {
 	}
 	var token model.UserAccessToken
 	if err := db.Where("id = ? AND user_id = ?", tokenID, uid).First(&token).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) { deny() } else { unavailable() }
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			deny()
+		} else {
+			unavailable()
+		}
 		return
 	}
 	now := common.GetTimestamp()

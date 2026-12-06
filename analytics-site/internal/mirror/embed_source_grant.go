@@ -46,6 +46,7 @@ func (s Source) embedSourceGrant(ctx context.Context, uid int64, raw, page, pare
  AND g.expires_at>$6 AND (t.expires_at<=0 OR t.expires_at>$6)
  AND t.token_hash=g.token_ref AND encode(sha256(convert_to(t.scopes::text,'UTF8')),'hex')=g.scope_hash
  AND u.role=g.role AND u.role IN (10,100) AND u.auth_version=g.auth_version
+ AND (g.page NOT IN ('error-governance','error-overview','error-alert-delivery') OR u.role=100)
  AND u.status=1 AND u.deleted_at IS NULL AND btrim(u.username)<>''
  )`, embedSourceGrantHash(raw), uid, page, parent, billWrite, time.Now().Unix()).Scan(&ok)
 	if err != nil {
