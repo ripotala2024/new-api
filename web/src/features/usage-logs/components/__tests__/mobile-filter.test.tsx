@@ -415,7 +415,7 @@ it.each([
     />
   )
   await user.click(screen.getByRole('button', { name: /^2026/ }))
-  await user.click(screen.getByRole('button', { name: label, exact: true }))
+  await user.click(screen.getByRole('button', { name: label }))
   expect(onChange).toHaveBeenCalledWith({
     start: new Date(now.getTime() - minutes * 60_000),
     end: now,
