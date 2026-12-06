@@ -268,6 +268,23 @@ it('places the end action between Search and View on desktop', () => {
   expect(names.slice(-4)).toEqual(['Reset', 'Search', 'Export', 'View'])
 })
 
+it('does not invalidate hidden statistics when applying log filters', async () => {
+  const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+  await renderMobileFilter()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['logs'] })
+  expect(invalidate).not.toHaveBeenCalledWith({
+    queryKey: ['usage-logs-stats'],
+  })
+  await user.click(screen.getByRole('button', { name: 'Show Statistics' }))
+  expect(await screen.findByText('Usage')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  expect(invalidate).toHaveBeenCalledWith({
+    queryKey: ['usage-logs-stats'],
+  })
+})
+
 it('collapses only date and statistics while keeping the right-hand quick actions visible', async () => {
   // The old private UI wrote true even though stats were hard-disabled.
   localStorage.setItem(oldStatsPreferenceKey, 'true')

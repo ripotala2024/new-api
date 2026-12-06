@@ -157,6 +157,22 @@ export function hasToolSurcharge(other: LogOtherData | null): boolean {
 }
 
 /**
+ * Historical private-main verification predicate. Successful backfill alone
+ * is not proof of upstream usage, and later lookup evidence does not replace
+ * the original settlement.
+ */
+export function hasVerifiedUpstreamUsage(other: LogOtherData | null): boolean {
+  const admin = other?.admin_info
+  const backfill = admin?.usage_backfill
+  return (
+    backfill?.status === 'success' &&
+    admin?.local_count_tokens !== true &&
+    (backfill.upstream_stream_status === 'ok' ||
+      backfill.usage_recovered_from_upstream === true)
+  )
+}
+
+/**
  * Parse the 'other' field from JSON string to object
  */
 export function parseLogOther(other: string): LogOtherData | null {

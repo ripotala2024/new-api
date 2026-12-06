@@ -229,9 +229,11 @@ export function CommonLogsFilterBar<TData>(
         },
       })
       queryClient.invalidateQueries({ queryKey: ['logs'] })
-      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+      if (statsVisible) {
+        queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+      }
     },
-    [filters, logType, navigate, queryClient]
+    [filters, logType, navigate, queryClient, statsVisible]
   )
 
   const handleReset = useCallback(() => {
@@ -257,8 +259,10 @@ export function CommonLogsFilterBar<TData>(
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
+    if (statsVisible) {
+      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    }
+  }, [navigate, queryClient, statsVisible])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
