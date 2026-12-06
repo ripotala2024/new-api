@@ -3,6 +3,10 @@
 *.md
 .vscode
 .gitignore
+# Local credentials used by dev.sh and service-specific tools.
+**/.env
+**/.env.local
+**/.env.*.local
 Makefile
 docs
 .eslintcache
