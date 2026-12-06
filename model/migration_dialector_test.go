@@ -1,10 +1,12 @@
 package model
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
@@ -76,13 +78,58 @@ func TestMigrationSchemaStability(t *testing.T) {
 				t.Skip("test database DSN is not configured")
 			}
 			t.Setenv("MIGRATION_TEST_DSN", dsn)
-			db, _, err := chooseDB("MIGRATION_TEST_DSN", false)
+			db, kind, err := chooseDB("MIGRATION_TEST_DSN", false)
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = sqlDB.Close() })
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
+
+			t.Run("wallet_64bit_columns", func(t *testing.T) {
+				// Use a unique fixture table: never alter the real users table.
+				table := fmt.Sprintf("wallet_width_fixture_%d", time.Now().UnixNano())
+				require.False(t, db.Migrator().HasTable(table))
+				t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(table)) })
+				tableDB := db.Table(table)
+				require.NoError(t, tableDB.AutoMigrate(&User{}))
+				verifyColumns := func() {
+					t.Helper()
+					columns, err := tableDB.Migrator().ColumnTypes(&User{})
+					require.NoError(t, err)
+					for _, expected := range userQuotaColumns {
+						found := false
+						for _, column := range columns {
+							if !strings.EqualFold(column.Name(), expected) {
+								continue
+							}
+							found = true
+							if dialect != "sqlite" {
+								assert.True(t, is64BitIntegerType(kind, column.DatabaseTypeName()), "%s: %s", expected, column.DatabaseTypeName())
+							}
+						}
+						assert.True(t, found, "missing wallet column %s", expected)
+					}
+				}
+				verifyColumns()
+				const amount = 3_000_000_000
+				original := User{
+					Username: "wallet-width-fixture", Password: "fixture-only",
+					AffCode: "wallet-width-fixture", Quota: amount, UsedQuota: amount + 1,
+					AffQuota: amount + 2, AffHistoryQuota: amount + 3,
+				}
+				require.NoError(t, tableDB.Create(&original).Error)
+				for range 2 {
+					require.NoError(t, tableDB.AutoMigrate(&User{}))
+					verifyColumns()
+					var saved User
+					require.NoError(t, tableDB.Where("id = ?", original.Id).First(&saved).Error)
+					assert.Equal(t, original.Quota, saved.Quota)
+					assert.Equal(t, original.UsedQuota, saved.UsedQuota)
+					assert.Equal(t, original.AffQuota, saved.AffQuota)
+					assert.Equal(t, original.AffHistoryQuota, saved.AffHistoryQuota)
+				}
+			})
 
 			t.Run("identity_and_indexes", func(t *testing.T) {
 				const table = "migration_identity_test"

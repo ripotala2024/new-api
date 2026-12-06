@@ -410,6 +410,11 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	// Fresh installations and AutoMigrate must satisfy the same wallet-width
+	// contract as existing databases. Never silently start with a narrower schema.
+	if err := ensureUserQuotaColumns(DB, common.MainDatabaseType()); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}

@@ -49,3 +49,11 @@ CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不
 ## P7 契约检查入口
 
 旧 `.superpowers/.../resolve_routes.py` 不在候选 Git 树内，缺失时原脚本会跳过路由检查。现使用 `go test -mod=readonly -count=1 ./router -run '^TestUpstreamPrivateRouteContract$'` 检查真实 Gin 注册表，不是鉴权或业务验收。`scripts/verify-upstream-sync-contract.sh` 的本地检查要求 Go 和已有前端 embed 产物；缺失依赖或构建失败即失败。可选 live 模式只面向隔离测试实例，要求 `BASE_URL`、有相应读取 scope 的管理员 `TOKEN`、`TOKEN_USER_ID`；检查 HTTP 200 和 JSON success，令牌列表须为 collection。禁止将生产凭据写入报告。没有执行 live 检查时不声称端到端通过。CI 三站镜像矩阵固定 PR head SHA，记录 revision 和 image ID，不发布。
+
+## P8 钱包字段升级前置条件（必须在候选启动前完成）
+
+官版新增 `ensureUserQuotaColumns` 要求 PostgreSQL/MySQL 的 `users.quota`、`users.used_quota`、`users.aff_quota`、`users.aff_history` 为 64 位整数；旧版及原同步基线的 User GORM 标签仍为 `type:int`，新装与重复启动存在不一致。候选已将四列声明为 `bigint`，AutoMigrate 后也执行同一检查；**保留升级前检查，不自动改旧库，不设置 `SKIP_64BIT_QUOTA_SCHEMA_CHECK` 绕过门禁。**
+
+隔离测试环境中，先停止所有旧版本写入并备份数据库和相关卷；检查四列实际类型、nullable、default、索引/约束及行数/额度抽样。PostgreSQL 可用 `information_schema.columns` 按当前 schema 和 `table_name='users'` 查询；MySQL 同样按 `table_schema=DATABASE()` 查询。若为 32 位列，需先由 DBA 审核针对现有 schema 的 BIGINT 扩宽 DDL（保留原有 NULL/default/约束），在独立副本执行并比对四列数值与行数，确认后再启动候选。PostgreSQL ALTER TYPE 可能重写表并持有强锁；MySQL MODIFY COLUMN 可能重建表且需完整列定义。此处不提供未审阅生产 schema 的自动 DDL，不在真实生产库执行。回滚旧应用前验证其 AutoMigrate 不会将宽列改窄；不满足时仅恢复匹配的备份快照，不以旧版本直接连接已升级数据库。
+
+新增的 `TestMigrationSchemaStability/*/wallet_64bit_columns` 通过独立命名 fixture 表测试建表、超过 32 位的四列数值保留和重复 AutoMigrate；需在现有 SQLite、PostgreSQL、MySQL fixture 工作流实跑。不是生产升级已通过。
