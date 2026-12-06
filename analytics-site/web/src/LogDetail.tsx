@@ -8,7 +8,7 @@ type BillingLine={key:string;label:string;quantity:number;unit:string;unit_price
 type Billing={mode:string;status:string;reason?:string;funding_source?:string;recorded_quota:number;recorded_display:string;recorded_usd:number;recorded_original_quota?:number;group_ratio?:number;group_source?:string;model_ratio?:number;completion_ratio?:number;cache_ratio?:number;cache_creation_ratio?:number;model_price?:number;matched_tier?:string;expression?:string;usage_semantic:string;prompt_tokens?:number;completion_tokens?:number;uncached_input?:number;total_input?:number;cache_read?:number;cache_write?:number;lines:BillingLine[];original_usd?:number;recomputed_usd?:number;recomputed_display?:string;recomputed_quota?:number;difference_quota?:number;quota_per_unit:number;currency_rate:number;currency_symbol:string;tokens_mode:boolean}
 const categories:Obj={common:'使用日志',login:'登录日志',drawing:'绘图日志',task:'任务日志'}
 const types:Obj={1:'充值',2:'消费',3:'管理',4:'系统',5:'错误',6:'退款'}
-const modes:Obj={ratio:'按 Token 倍率计费',per_call:'按次计费',tiered:'分层表达式计费',unavailable:'计费模式待核实',not_consumption:'非消费记录'}
+const modes:Obj={ratio:'按 Token 倍率计费',per_call:'按次计费',tiered:'分层表达式计费',manual_adjustment:'人工调账',unavailable:'计费模式待核实',not_consumption:'非消费记录'}
 const present=(v:any)=>v!==null&&v!==undefined&&v!==''
 const numeric=(v:any):number|undefined=>present(v)&&Number.isFinite(Number(v))?Number(v):undefined
 const num=(v:any,digits=3)=>numeric(v)===undefined?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:digits})
@@ -53,7 +53,7 @@ function BillingPanel({b:recorded,d,demo,createdAt}:{b?:Billing;d:Obj;demo:boole
  const computed=present(b.recomputed_usd)&&b.lines?.length>0
  const tokens=b.mode==='ratio'||b.mode==='tiered'
  const source=b.funding_source==='subscription'?'订阅额度':b.funding_source==='wallet'?'钱包余额':b.funding_source||'未记录'
- const chips:[string,any][]=[['模型倍率',b.model_ratio],['输出倍率',b.completion_ratio],['缓存读取倍率',b.cache_ratio],['缓存创建倍率',b.cache_creation_ratio],['5 分钟创建倍率',d.cache_creation_ratio_5m],['1 小时创建倍率',d.cache_creation_ratio_1h],['生效倍率',b.group_ratio]]
+ const chips:[string,any][]=[['模型倍率',b.model_ratio],['输出倍率',b.completion_ratio],['缓存读取倍率',b.cache_ratio],['缓存创建倍率',b.cache_creation_ratio],['5 分钟创建倍率',d.cache_creation_ratio_5m],['1 小时创建倍率',d.cache_creation_ratio_1h],['12 小时创建倍率',d.cache_creation_ratio_12h],['生效倍率',b.group_ratio]]
  const priced=(b.lines||[]).filter(line=>present(line.unit_price_usd))
  const active=priced.filter(line=>line.quantity>0)
  const terms=active.length?active:priced

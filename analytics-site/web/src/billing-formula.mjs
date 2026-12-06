@@ -105,7 +105,7 @@ function parseTieredTokenPrices(expression, matchedTier) {
   const literal=String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
   const condition=String.raw`(?:p|c|len)\s*(?:<=|>=|<|>)\s*${literal}`
   const clause=new RegExp(String.raw`^(?:(${condition}(?:\s*&&\s*${condition})*)\s*\?\s*)?tier\(\s*"([^"\\\r\n]+)"\s*,\s*([^()]*)\)`)
-  const term=new RegExp(String.raw`^\s*(p|c|cr|cc|cc1h)\s*\*\s*(${literal})\s*`)
+  const term=new RegExp(String.raw`^\s*(p|c|cr|cc|cc1h|cc12h)\s*\*\s*(${literal})\s*`)
   function parseTerms(body) {
     const prices=new Map()
     let rest=body.trim()
@@ -165,11 +165,14 @@ export function previewTieredBilling(b,d,createdAt) {
     values.cr=read
     if(!claude)values.p-=read
   }
-  if(used.has('cc')||used.has('cc1h')){
+  const twelve=count(d.cache_creation_tokens_12h)
+  if(d.cache_creation_tokens_12h!=null&&twelve===undefined)return
+  if(used.has('cc')||used.has('cc1h')||used.has('cc12h')||(twelve??0)>0){
     const aggregate=count(d.cache_creation_tokens),normalized=count(b.cache_write)
     const five=count(d.cache_creation_tokens_5m),one=count(d.cache_creation_tokens_1h)
     if([[d.cache_creation_tokens,aggregate],[b.cache_write,normalized],[d.cache_creation_tokens_5m,five],[d.cache_creation_tokens_1h,one]].some(([raw,n])=>raw!=null&&n===undefined))return
     if(claude){
+      if((twelve??0)>0||used.has('cc12h'))return
       // Claude's tiered settlement uses explicit TTL buckets, not the aggregate.
       const split=(five??0)+(one??0)
       if(aggregate===undefined&&normalized===undefined&&five===undefined&&one===undefined)return
@@ -182,12 +185,24 @@ export function previewTieredBilling(b,d,createdAt) {
       // a recorded cache-read field before relying on that omission.
       if(aggregate===undefined&&normalized===undefined&&count(d.cache_tokens)===undefined)return
       if(aggregate!==undefined&&normalized!==undefined&&aggregate!==normalized)return
-      values.cc=aggregate??normalized??0
-      if(used.has('cc'))values.p-=values.cc
+      const totalWrites = aggregate ?? normalized ?? 0
+      const longWrites = twelve ?? 0
+      if (longWrites > totalWrites) return
+      const separateLongWrites = used.has('cc12h')
+      values.cc12h = separateLongWrites ? longWrites : 0
+      if (separateLongWrites) values.p -= longWrites
+
+      // The gateway bills an unpriced 12h write twice at the short-write
+      // rate, or twice at the input rate when no cache-write rate is used.
+      const shortWrites = totalWrites - longWrites
+      const unpricedLongWrites = separateLongWrites ? 0 : longWrites
+      values.cc = shortWrites + 2 * unpricedLongWrites
+      if (used.has('cc')) values.p -= shortWrites + unpricedLongWrites
+      else values.p += unpricedLongWrites
     }
   }
   if(values.p<0||!Number.isSafeInteger(values.p))return
-  const labels={p:['input',claude?'非缓存输入':'输入（未单独计价部分）'],c:['output','输出'],cr:['cache_read','缓存读取'],cc:[claude?'cache_write_5m':'cache_write',claude?'缓存创建 · 5 分钟':'缓存创建'],cc1h:['cache_write_1h','缓存创建 · 1 小时']}
+  const labels={p:['input',claude?'非缓存输入':'输入（未单独计价部分）'],c:['output','输出'],cr:['cache_read','缓存读取'],cc:[claude?'cache_write_5m':'cache_write',claude?'缓存创建 · 5 分钟':'缓存创建'],cc1h:['cache_write_1h','缓存创建 · 1 小时'],cc12h:['cache_write_12h','缓存创建 · 12 小时']}
   const lines=[]
   let original=0,total=0
   for(const [variable,price] of selected){

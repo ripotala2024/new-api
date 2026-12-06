@@ -75,3 +75,29 @@ test('reported GPT tiers and Shanghai weekday peak rules',()=>{
  const free=previewTieredBilling({...dynamic,group_ratio:0},d,Date.parse(cases[1][0])/1000)
  assert.equal(free.estimatedTotal,0)
 })
+
+test('OpenAI 12-hour cache write pricing uses recorded or built-in fallback rates', () => {
+  const billing = {
+    mode: 'tiered',
+    usage_semantic: 'inclusive',
+    prompt_tokens: 1000,
+    completion_tokens: 100,
+    cache_read: 100,
+    cache_write: 300,
+    group_ratio: 1,
+    matched_tier: 'base',
+  }
+  const details = {cache_tokens: 100, cache_creation_tokens: 300, cache_creation_tokens_12h: 200}
+  const lines = (expression, log = details) =>
+    previewTieredBilling({...billing, expression}, log)?.lines.map(line => [line.key, line.quantity])
+  assert.deepEqual(lines('tier("base", p * 2 + cr * 0.2 + cc * 2.5 + cc12h * 5)'), [
+    ['input', 600], ['cache_read', 100], ['cache_write', 100], ['cache_write_12h', 200],
+  ])
+  assert.deepEqual(lines('tier("base", p * 2 + cr * 0.2 + cc * 2.5)'), [
+    ['input', 600], ['cache_read', 100], ['cache_write', 500],
+  ])
+  assert.deepEqual(lines('tier("base", p * 2 + cr * 0.2)'), [
+    ['input', 1100], ['cache_read', 100],
+  ])
+  assert.equal(lines('tier("base", p * 2 + cc12h * 5)', {...details, cache_creation_tokens_12h: 301}), undefined)
+})
