@@ -1,5 +1,18 @@
 import type { NavGroup, NavItem } from './nav'
 
+export const ERROR_OVERVIEW_PATH = '/analytics/embed?page=error-overview'
+
+// Only the server's super-admin-only governance entry authorizes this
+// separate, narrower overview route; the server verifies it again.
+export function canOpenErrorOverview(items: NavItem[]) {
+  return items.some(item => item.id === 'error-monitor') &&
+    items.some(item => item.id === 'analytics-error-governance' && item.level === 'write')
+}
+
+export function mobileMonitorPath(items: NavItem[], fallback: string) {
+  return canOpenErrorOverview(items) ? ERROR_OVERVIEW_PATH : fallback
+}
+
 export const MINIAPP_MORE_PATH = '/miniapp/more'
 export const MINIAPP_REAUTH_PATH = '/api/dingtalk/miniapp/reauth'
 
@@ -37,7 +50,7 @@ export function miniappTabs(items: NavItem[]) {
   return [
     ...MINIAPP_PRIMARY.map(tab => ({
       ...tab,
-      path: tab.id === 'analytics-logs' ? mobileAnalysisNavItem(items)?.path || '' : items.find(item => item.id === tab.id)?.path || '',
+      path: tab.id === 'error-monitor' ? mobileMonitorPath(items, items.find(item => item.id === tab.id)?.path || '') : tab.id === 'analytics-logs' ? mobileAnalysisNavItem(items)?.path || '' : items.find(item => item.id === tab.id)?.path || '',
       unavailable: '未授权',
     })),
     { id: 'assistant', label: '助手', title: '助手暂未开放', icon: 'assistant', path: '', unavailable: '暂未开放' } as const,

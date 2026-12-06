@@ -40,9 +40,9 @@ function Distribution({view,selected,onSelect,onAlert,Panel,Btn}:any){
     <div className="flex max-w-full flex-wrap justify-center gap-x-4 gap-y-2 text-xs">{entries.map(g=><span key={g.code} className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)} {view.total?(100*g.count/view.total).toFixed(1):'0.0'}%</span>)}</div>
    </div>
    <div className="min-w-0">
-    <p className="mb-2 text-xs text-muted">点击状态码筛选趋势，或创建对应告警规则。</p>
-    <div className="max-h-80 overflow-auto"><table className="ea-distribution"><thead><tr><th>状态码</th><th>次数</th><th>占比</th><th>操作</th></tr></thead><tbody>
-    {view.distribution.map((x:CodeCount)=><tr key={x.code} className={selected===x.code?'bg-teal-50':''}><td><button className="font-medium text-teal-700 hover:underline" onClick={()=>onSelect(selected===x.code?'':x.code)}>{label(x.code)}</button></td><td className="num">{number(x.count)}</td><td>{view.total?(100*x.count/view.total).toFixed(1):'0.0'}%</td><td><Btn onClick={()=>onAlert({kind:'status',value:x.code})}>设告警</Btn></td></tr>)}
+    <p className="mb-2 text-xs text-muted">点击状态码筛选趋势{onAlert?'，或创建对应告警规则':''}。</p>
+    <div className="max-h-80 overflow-auto"><table className="ea-distribution"><thead><tr><th>状态码</th><th>次数</th><th>占比</th>{onAlert&&<th>操作</th>}</tr></thead><tbody>
+    {view.distribution.map((x:CodeCount)=><tr key={x.code} className={selected===x.code?'bg-teal-50':''}><td><button className="font-medium text-teal-700 hover:underline" onClick={()=>onSelect(selected===x.code?'':x.code)}>{label(x.code)}</button></td><td className="num">{number(x.count)}</td><td>{view.total?(100*x.count/view.total).toFixed(1):'0.0'}%</td>{onAlert&&<td><Btn onClick={()=>onAlert({kind:'status',value:x.code})}>设告警</Btn></td>}</tr>)}
     </tbody></table>{!view.distribution.length&&<p className="p-4 text-sm text-muted">该区间没有错误日志。</p>}</div>
    </div>
   </div>
@@ -90,7 +90,7 @@ function ErrorDrilldown({request,api,post,Panel,Btn,onClose,active}:any){
  </Panel>
 }
 
-function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
+function Trend({view,selected,onSelect,onDrill,Panel,Btn,compact=false}:any){
  const [mode,setMode]=useState<'bar'|'line'>('bar')
  const legend=groups(view)
  const entries=selected?[{code:selected,count:0,color:legend.find(g=>g.code===selected)?.color||colors[0]}]:legend
@@ -106,9 +106,10 @@ function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
  const totals=Array.from({length:n},(_,i)=>entries.reduce((sum,g)=>sum+(series.get(g.code)?.[i]||0),0))
  const peak=Math.max(1,...totals),unit=Math.pow(10,Math.floor(Math.log10(peak)))
  const max=peak<=10?10:Math.ceil(peak/unit)*unit
- const W=920,H=286,L=70,R=20,T=16,B=48,PW=W-L-R,PH=H-T-B,dx=PW/Math.max(1,n)
+ const W=compact?480:920,H=compact?250:286,L=70,R=20,T=16,B=48,PW=W-L-R,PH=H-T-B,dx=PW/Math.max(1,n)
  const x=(i:number)=>L+(i+.5)*dx,y=(v:number)=>T+PH-v/max*PH
- const ticks=Array.from({length:Math.min(6,n)},(_,j)=>Math.round(j*Math.max(0,n-1)/Math.max(1,Math.min(6,n)-1)))
+ const tickCount=Math.min(compact?3:6,n)
+ const ticks=Array.from({length:tickCount},(_,j)=>Math.round(j*Math.max(0,n-1)/Math.max(1,tickCount-1)))
  const bounds=(i:number)=>({start:Math.max(view.start,first+i*step),end:Math.min(view.end,first+(i+1)*step)})
  const interval=(i:number)=>date(bounds(i).start,true)+' — '+date(bounds(i).end,true)
  const drill=(i:number,code:string)=>{if(code!==other)onDrill(code,bounds(i).start,bounds(i).end)}
@@ -118,17 +119,17 @@ function Trend({view,selected,onSelect,onDrill,Panel,Btn}:any){
   <div className="min-w-0 space-y-3 p-4">
    <div className="flex flex-wrap items-center gap-2 text-sm"><label className="flex items-center gap-2">状态码<select className={field} value={selected} onChange={e=>onSelect(e.target.value)}><option value="">全部状态码</option>{view.distribution.map((g:CodeCount)=><option key={g.code} value={g.code}>{label(g.code)}</option>)}</select></label><Btn onClick={()=>onDrill(selected,view.start,view.end)}>查看当前范围来源</Btn><span className="text-xs text-muted">每个桶 {step/60} 分钟 · 北京时间 · 点击柱体、数据点或峰值时段下钻</span></div>
    <div className="flex flex-wrap gap-1.5" aria-label="趋势状态码快捷筛选"><Btn primary={!selected} onClick={()=>onSelect('')}>全部</Btn>{view.distribution.map((g:CodeCount)=><Btn key={g.code} primary={selected===g.code} onClick={()=>onSelect(g.code)}>{label(g.code)}</Btn>)}</div>
-   <div className="overflow-x-auto"><svg viewBox={'0 0 '+W+' '+H} className="w-full min-w-[620px]" role="img" aria-label="按时间分桶的错误日志数量趋势图">
-    {[0,.25,.5,.75,1].map(t=><g key={t}><line x1={L} x2={W-R} y1={y(t*max)} y2={y(t*max)} stroke="#e2e8f0"/><text x={L-9} y={y(t*max)+4} fontSize="11" fill="#64748b" textAnchor="end">{number(Math.round(t*max))}</text></g>)}
+   <div className="overflow-x-auto"><svg viewBox={'0 0 '+W+' '+H} className={compact?"w-full":"w-full min-w-[620px]"} role="img" aria-label="按时间分桶的错误日志数量趋势图">
+    {[0,.25,.5,.75,1].map(t=><g key={t}><line x1={L} x2={W-R} y1={y(t*max)} y2={y(t*max)} stroke="#e2e8f0"/><text x={L-9} y={y(t*max)+4} fontSize={compact?14:11} fill="#64748b" textAnchor="end">{number(Math.round(t*max))}</text></g>)}
     {mode==='bar'?totals.map((_,i)=>{let stack=0;return <g key={i}>{entries.map(g=>{const v=series.get(g.code)?.[i]||0,top=stack+v,yy=y(top),height=y(stack)-yy;stack=top;return v>0?<rect key={g.code} x={x(i)-dx*.36} y={yy} width={Math.max(.7,dx*.72)} height={height} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></rect>:null})}</g>}):entries.map(g=>{const a=series.get(g.code)||[];return <g key={g.code}><polyline points={a.map((v,i)=>x(i)+','+y(v)).join(' ')} fill="none" stroke={g.color} strokeWidth="2"/>{a.map((v,i)=>v>0?<circle key={i} cx={x(i)} cy={y(v)} r={n>200?2:4} fill={g.color} {...interact(i,g.code,v)}><title>{interval(i)} · {label(g.code)}：{number(v)} 条</title></circle>:null)}</g>})}
-    {ticks.map((i,j)=><text key={j} x={x(i)} y={H-18} textAnchor={j===0?'start':j===ticks.length-1?'end':'middle'} fill="#64748b" fontSize="11">{date(Math.max(view.start,first+i*step),true)}</text>)}
+    {ticks.map((i,j)=><text key={j} x={x(i)} y={H-18} textAnchor={j===0?'start':j===ticks.length-1?'end':'middle'} fill="#64748b" fontSize={compact?14:11}>{date(Math.max(view.start,first+i*step),true)}</text>)}
    </svg></div>
    <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="趋势图例">{legend.map(g=>g.code===other?<span key={g.code} className="inline-flex items-center gap-1 px-2 py-1 text-muted"><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</span>:<button type="button" key={g.code} aria-pressed={selected===g.code} className={"inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 hover:bg-slate-50 "+(selected===g.code?"border-accent bg-teal-50 font-medium":selected?"opacity-50":"")} onClick={()=>onSelect(selected===g.code?"":g.code)}><i className="h-2.5 w-2.5 rounded-sm" style={{background:g.color}}/>{label(g.code)}</button>)}</div>
    {!!peaks.length&&<div className="rounded-lg bg-slate-50 p-3 text-sm"><strong>峰值时段</strong><div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">{peaks.map(i=><button type="button" key={i} className="rounded border border-line bg-white px-2 py-1 hover:text-accent" onClick={()=>drill(i,selected)}>{interval(i)} <strong className="text-slate-800">{number(totals[i])} 条</strong> · 查看来源</button>)}</div></div>}
   </div>
  </Panel>
 }
-function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerprints}:any){
+function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerprints,overviewOnly=false}:any){
  const [status,setStatus]=useState<Obj|null>(null),[start,setStart]=useState(''),[end,setEnd]=useState('')
  const [selected,setSelected]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [preset,setPreset]=useState<number|null>(1440),[waitingDefault,setWaitingDefault]=useState(false)
@@ -179,7 +180,7 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
   <Panel title="统计时间范围">
    <div className="space-y-3 p-4">
     <div className="flex flex-wrap gap-2">{[[60,'最近1小时'],[360,'最近6小时'],[1440,'最近24小时'],[10080,'最近7天'],[43200,'最近30天']].map(([m,t])=><Btn key={m} primary={preset===m} disabled={busy||running||!status?.available} onClick={()=>choose(Number(m))}>{t}</Btn>)}</div>
-    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>{setPreset(null);setStart(e.target.value)}}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>{setPreset(null);setEnd(e.target.value)}}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
+    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1 text-xs text-muted">开始时间<input className={field} type="datetime-local" value={start} onChange={e=>{setPreset(null);setStart(e.target.value)}}/></label><label className="grid gap-1 text-xs text-muted">结束时间（不含）<input className={field} type="datetime-local" value={end} onChange={e=>{setPreset(null);setEnd(e.target.value)}}/></label><Btn primary disabled={!valid||busy||running} onClick={()=>submit(fromInput(start),fromInput(end))}>查询概览</Btn>{running&&!overviewOnly&&<Btn onClick={async()=>{try{await post(root+'/overview/cancel',{id:view.id})}catch(e){setError(message(e))}}}>取消统计</Btn>}</div>
     <p className="text-xs text-muted">可用范围：{date(status?.coverage_start)} — {date(status?.data_as_of)}。按本地已同步快照统计，不扫描生产 PG。</p>
     {status&&!status.available&&<p className="text-sm text-muted">当前分析站未提供错误归因统计。</p>}
     {waitingDefault&&<p role="status" className="text-xs text-muted">已有统计任务正在运行，结束后将自动查询最新同步水位之前的最近24小时。</p>}
@@ -189,9 +190,9 @@ function OverviewPanel({api,post,Panel,Btn,active,refreshToken,onAlert,onFingerp
   </Panel>
   {actual&&<>
    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[['错误日志总数',view.total],['状态码种类',view.distribution.length],['未知状态码',view.unknown],['缺少指纹',view.missing_fingerprint]].map(([k,v])=><div key={String(k)} className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">{k}</div><strong className="mt-2 block text-xl tabular-nums">{number(v)}</strong></div>)}</div>
-   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted"><span>统计范围：{date(view.start)} — {date(view.end)}；口径为 type=5 错误日志条数，不是去重失败请求数。</span><Btn onClick={()=>onFingerprints(view.start,view.end)}>查看错误指纹</Btn></div>
+   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted"><span>统计范围：{date(view.start)} — {date(view.end)}；口径为 type=5 错误日志条数，不是去重失败请求数。</span>{onFingerprints&&<Btn onClick={()=>onFingerprints(view.start,view.end)}>查看错误指纹</Btn>}</div>
    <Distribution view={view} selected={selected} onSelect={selectCode} onAlert={onAlert} Panel={Panel} Btn={Btn}/>
-   <Trend view={view} selected={selected} onSelect={selectCode} onDrill={openDrill} Panel={Panel} Btn={Btn}/>
+   <Trend compact={overviewOnly} view={view} selected={selected} onSelect={selectCode} onDrill={openDrill} Panel={Panel} Btn={Btn}/>
    {drillRequest&&drillRequest.overview_id===view.id&&<ErrorDrilldown key={JSON.stringify(drillRequest)} request={drillRequest} api={api} post={post} Panel={Panel} Btn={Btn} active={active} onClose={()=>setDrillRequest(null)}/>}
   </>}
  </div>
@@ -234,6 +235,7 @@ export default function ErrorAttributionCenter(props:any){
  const active=props.active!==false
  const onAlert=(v:Target)=>{setTarget({...v});setTab('alerts')}
  const onFingerprints=(start:number,end:number)=>{setWindow({start,end});setTab('fingerprints')}
+ if(props.overviewOnly)return <div className="error-overview-only min-w-0"><OverviewPanel {...props} active={active}/></div>
  return <div className="min-w-0 space-y-4">
   <div className="rounded-xl border border-line bg-white p-2" role="tablist" aria-label="错误归因">{tabs.map(t=><button key={t.id} role="tab" aria-selected={t.id===tab} className={'rounded-md px-3 py-2.5 text-sm font-medium '+(tab===t.id?'bg-accent text-white':'text-muted hover:bg-slate-50')} onClick={()=>setTab(t.id)}>{t.label}</button>)}</div>
   <div hidden={tab!=='overview'} role="tabpanel"><OverviewPanel {...props} active={active&&tab==='overview'} onAlert={onAlert} onFingerprints={onFingerprints}/></div>

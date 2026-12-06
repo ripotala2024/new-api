@@ -334,8 +334,8 @@ func explainAnalyticsTicketError(err error, page string) (title, code, msg, hint
 		msg = "错误日志清理需要源站超级管理员（role=100）的管理 SK / UID。"
 		hint = "请核对当前运营站点的管理员凭据。普通管理员仍可使用原有分析页面；清理入口不开放给普通角色。"
 	case "INVALID_EMBED_TICKET":
-		if page == "error-governance" {
-			msg = "目标分析站尚未支持错误日志清理嵌入。"
+		if page == "error-governance" || page == "error-overview" {
+			msg = "目标分析站尚未支持错误归因或错误概览嵌入。"
 			hint = "请同时升级分析站和运管站，然后重新签发会话。"
 		} else if page == "bills" {
 			msg = "分析站当前版本的 v2 嵌入协议暂未开放「账单中心（bills）」页面。"
@@ -398,13 +398,13 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 	if page == "" {
 		page = "overview"
 	}
-	if page != "overview" && page != "logs" && page != "rank" && page != "bills" && page != "error-governance" {
+	if page != "overview" && page != "logs" && page != "rank" && page != "bills" && page != "error-governance" && page != "error-overview" {
 		http.Error(w, "invalid analytics page", http.StatusBadRequest)
 		return
 	}
 	// Both the ticket and describe paths must deny role-delegated access,
 	// even if a stale or manually inserted permission row names this page.
-	if page == "error-governance" {
+	if page == "error-governance" || page == "error-overview" {
 		_, full, ok := s.userPermMap(s.currentUser(r))
 		if !ok || !full {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -416,7 +416,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 	}
 	// A destructive page must be bound to an explicitly registered station;
 	// do not silently fall back to a different station or global URL.
-	if page == "error-governance" && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
+	if (page == "error-governance" || page == "error-overview") && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
 		http.Error(w, "error governance requires an explicit station", http.StatusBadRequest)
 		return
 	}

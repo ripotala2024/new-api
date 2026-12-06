@@ -47,6 +47,7 @@ const datasourceTabTitles: Record<string, string> = {
 }
 
 export const nativePages: NativePage[] = [
+  { navId: 'error-monitor', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-overview', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-rank', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-bills', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },

@@ -101,3 +101,5 @@ tr:hover td { background: #fafcfe; }
  .analytics-toolbar{position:relative}
  .analytics-confirm-dialog{max-height:calc(100vh - 12px);max-height:calc(100dvh - 12px)}
 }
+
+.analytics-overview-chrome-hidden{display:none!important}

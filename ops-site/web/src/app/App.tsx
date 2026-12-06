@@ -9,8 +9,10 @@ import { AppContext, type AppContextValue } from './context'
 import { LegacyFrame, type LinkedFrame } from './LegacyFrame'
 import { MobileTabbar, Sidebar } from './Navigation'
 import { MiniappMore, MiniappTabbar } from './MiniappNavigation'
-import { MINIAPP_MORE_PATH, MINIAPP_REAUTH_PATH, miniappDefaultPath, mobileAnalysisActiveId, mobileAnalysisItems, mobileAnalysisNavItem } from './miniapp-nav'
+import { MINIAPP_MORE_PATH, MINIAPP_REAUTH_PATH, canOpenErrorOverview, miniappDefaultPath, mobileMonitorPath, mobileAnalysisActiveId, mobileAnalysisItems, mobileAnalysisNavItem } from './miniapp-nav'
 import { isSuperAdmin, linkedViewPath, normalizeGroups, preferredMobileIds, type LinkedSite, type MeInfo, type NavGroup, type NavItem } from './nav'
+import { useNarrow } from '../lib/useMediaQuery'
+import { ErrorMonitoringTabs } from '../features/monitor/MergedMonitoringPages'
 import { findNativePage } from './pages'
 import { decodeRoute, parseRoute, routeHash, type Route } from './route'
 
@@ -32,6 +34,7 @@ function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, h
     nativeId = route.query.get('kind') === 'availability' ? 'probe-availability' : 'probe-intelligence'
   } else if (route.path === '/analytics/embed') {
     const page = route.query.get('page')
+    if (page === 'error-overview') return canOpenErrorOverview(items) ? items.find(item => item.id === 'error-monitor') : undefined
     nativeId =
       page === 'rank'
         ? 'analytics-rank'
@@ -94,6 +97,7 @@ export function App() {
   useSessionKeepalive()
 
   const miniapp = me?.is_dingtalk_webview === true
+  const narrow = useNarrow()
   useEffect(() => {
     // Acknowledge an authenticated, mounted H5 workspace, not merely an HTTP
     // redirect. Native recovery can distinguish a loaded view from a dead one.
@@ -117,6 +121,7 @@ export function App() {
   const nativeCandidate = activeItem ? findNativePage(route.path, activeItem.id) : undefined
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
   const analyticsActive = !!nativePage && route.path === '/analytics/embed'
+  const monitorOverviewActive = analyticsActive && route.query.get('page') === 'error-overview'
   const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills','analytics-error-governance'].includes(item.id))
 
   const isLinkedView = activeItem?.id === 'linked-sites'
@@ -316,7 +321,7 @@ export function App() {
             open={drawerOpen}
             superAdmin={superAdmin}
             me={me}
-            onNavigate={(item) => navigate(item.path)}
+            onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path) : item.path)}
             onLogout={logout}
           />}
           {!miniapp && drawerOpen && (
@@ -400,6 +405,7 @@ export function App() {
 
             {me && hasAnalytics && !loggingOut && (
               <div hidden={!analyticsActive} className={miniapp ? 'ding-miniapp-analytics-content' : 'ops-analytics-content mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'} key={me.username+':'+me.role_name+':'+me.is_super_admin}>
+                {monitorOverviewActive && <ErrorMonitoringTabs route={route} />}
                 {analyticsActive && activeItem && analysisItems.length > 1 && analysisItems.some(item => item.id === activeItem.id) && (
                   <Segmented<string>
                     ariaLabel="移动端分析分类"
@@ -437,7 +443,7 @@ export function App() {
             )}
 
             {miniapp ? <MiniappTabbar items={items} activeId={activeItem?.id} navRef={bottomNavRef} navigate={navigate} /> :
-              <MobileTabbar items={mobileItems} activeId={mobileAnalysisActiveId(activeItem?.id)} navRef={bottomNavRef} onNavigate={(item) => navigate(item.path)} />}
+              <MobileTabbar items={mobileItems} activeId={mobileAnalysisActiveId(activeItem?.id)} navRef={bottomNavRef} onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path) : item.path)} />}
           </main>
         </div>
       </FeedbackProvider>

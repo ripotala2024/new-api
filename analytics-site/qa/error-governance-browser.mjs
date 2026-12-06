@@ -22,20 +22,21 @@ async function assertFingerprintWrapped(cell){
  })
  assert.equal(result.whiteSpace,'pre-wrap');assert.equal(result.tableLayout,'fixed');assert.ok(result.within,'fingerprint text must stay inside its own column');assert.ok(result.lines>1,'long unbroken IDs must wrap')
 }
-let cluster={state:'idle'},records=[],audits=[],rules=[],embeddedMode=false
+let cluster={state:'idle'},records=[],audits=[],rules=[],embeddedMode=false,overviewOnly=false
 let drillBody=null,drillReleases=0
 let overviewView={id:'overview-old',state:'ready',snapshot_id:'local-snapshot',start:latestMinute-3600,end:latestMinute,bucket_seconds:300,total:700,unknown:0,missing_fingerprint:0,distribution:[{code:'503',count:700}],buckets:[{stamp:latestMinute-300,code:'503',count:700}],slices_done:1,slices_total:1}
 page.on('pageerror',e=>errors.push(e.message))
 try{
- await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:embeddedMode?'embed-error-governance':'admin',mode:'demo'}}))
+ await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:overviewOnly?'embed-error-overview':embeddedMode?'embed-error-governance':'admin',mode:'demo'}}))
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,detail_text_enabled:false}}))
  await page.route(base,route=>{
   if(embeddedMode){const h=route.request().headers();assert.equal(h['x-analytics-embed-session'],'fixture-session');assert.equal(h['x-analytics-embed-frame'],'fixture-frame');assert.equal(h['x-analytics-embed'],'1')}
   return route.fulfill({json:{available:true,write_enabled:true,cluster_source:'duckdb',now,data_as_of:now,coverage_start:now-7*86400,snapshot_id:'local-snapshot',text_enabled:false,cluster,records,audit_total:audits.length,rules}})
  })
  await page.route('**/api/analytics/v1/embed/session',route=>{
-  assert.deepEqual(route.request().postDataJSON(),{skey:'fixture-ticket',frame:'fixture-frame',page:'error-governance'})
-  return route.fulfill({json:{role:'embed-error-governance',page:'error-governance',session:'fixture-session',expires_in_seconds:1800}})
+  const scope=overviewOnly?'error-overview':'error-governance'
+  assert.deepEqual(route.request().postDataJSON(),{skey:'fixture-ticket',frame:'fixture-frame',page:scope})
+  return route.fulfill({json:{role:'embed-'+scope,page:scope,session:'fixture-session',expires_in_seconds:1800}})
  })
  await page.route(base+'/clusters',route=>{
   const body=route.request().postDataJSON()
@@ -186,5 +187,33 @@ try{
  assert.equal(new URL(page.url()).hash,'','one-time ticket must be removed from URL')
  assert.deepEqual(errors,[])
  assert.ok(drillReleases>=1,'drilldown must release its waiter')
+ // The monitoring view has a narrower ticket and never mounts governance controls.
+ overviewOnly=true
+ const unexpected=[]
+ page.on('request',req=>{
+  if(!overviewOnly)return
+  const pathname=new URL(req.url()).pathname
+  const root='/api/analytics/v1/admin/error-governance'
+  if(pathname.startsWith(root)&&pathname!==root+'/overview'&&!pathname.startsWith(root+'/drilldown'))unexpected.push(pathname)
+ })
+ await page.setViewportSize({width:390,height:844})
+ await page.goto(origin+'/?embed=1&page=error-overview&frame=fixture-frame#skey=fixture-ticket')
+ await page.getByRole('img',{name:'HTTP 状态码错误日志占比环图'}).waitFor()
+ await page.getByRole('img',{name:'按时间分桶的错误日志数量趋势图'}).waitFor()
+ assert.equal(await page.getByRole('tablist',{name:'错误归因'}).count(),0)
+ for(const name of ['设告警','查看错误指纹','确认开始删除','取消统计']){
+  assert.equal(await page.getByRole('button',{name,exact:true}).count(),0)
+ }
+ assert.ok(await page.getByRole('button',{name:'最近24小时',exact:true}).evaluate(el=>el.classList.contains('bg-accent')))
+ await page.locator('[aria-label="趋势图例"]').getByRole('button',{name:'HTTP 503',exact:true}).click()
+ await page.getByRole('button',{name:'查看当前范围来源',exact:true}).click()
+ await page.getByTestId('error-drilldown').getByText('alice',{exact:true}).waitFor()
+ await page.getByTestId('error-drilldown').getByText('work-token',{exact:true}).waitFor()
+ await page.getByTestId('error-drilldown').getByText('provider-a',{exact:true}).waitFor()
+ assert.equal(drillBody.code,'503')
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile overview must not overflow viewport')
+ await page.getByRole('button',{name:'关闭下钻',exact:true}).click()
+ assert.deepEqual(unexpected,[])
+ assert.deepEqual(errors,[])
  console.log('PASS error attribution drilldown, compact actions, default 24h, separate seven-day audit and existing cleanup controls')
 }finally{await browser.close()}

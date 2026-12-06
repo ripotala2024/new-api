@@ -328,6 +328,8 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
    if s.embeddedErrorAlertDelivery(r){
     if !embeddedErrorAlertDeliveryRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if s.embeddedErrorOverview(r){
+    if !embeddedErrorOverviewRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
    }else if s.embeddedErrorGovernance(r){
     if !embeddedErrorGovernanceRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
    }else if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
