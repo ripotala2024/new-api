@@ -29,3 +29,77 @@ tr:hover td { background: #fafcfe; }
 .analytics-confirm-dialog[open] { display:flex; flex-direction:column; }
 .analytics-confirm-dialog::backdrop { background:rgb(15 23 42 / 0.5); }
 @media(max-width:480px){.analytics-confirm-dialog{width:calc(100% - 24px);max-height:calc(100dvh - 24px)}}
+
+/* Keep the modal's scroll container independent of document/iframe scroll.
+   Explicit viewport sizing also covers older WebViews without dvh support. */
+.analytics-modal-overlay{position:fixed;inset:0;overflow:hidden}
+.analytics-modal-panel{min-height:0;max-height:90vh;max-height:90dvh}
+.analytics-modal-header{flex:0 0 auto;min-width:0;gap:8px}
+.analytics-modal-body{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.analytics-modal-close-text{display:none}
+.analytics-tab-short{display:none}
+@media(max-width:767px){
+ .analytics-modal-overlay{padding:0;align-items:stretch;height:100%;height:100dvh}
+ .analytics-modal-overlay .analytics-modal-panel{width:100%;max-width:100%;height:100%;max-height:100%;border-radius:0}
+ .analytics-modal-header{background:#fff;padding:8px 12px}
+ .analytics-modal-header h3{font-size:15px}
+ .analytics-modal-close{display:inline-flex;align-items:center;gap:3px;min-height:40px;padding:6px 8px;color:#126f68}
+ .analytics-modal-close-text{display:inline;font-size:12px}
+ .analytics-modal-body{padding:12px}
+ .analytics-tab-full{display:none}
+ .analytics-tab-short{display:inline}
+ [role="tablist"],.analytics-compact-tabs{display:flex;flex-wrap:nowrap;min-width:0;max-width:100%;width:100%;overflow-x:auto;overscroll-behavior-x:contain;gap:2px;padding:3px;scrollbar-width:none}
+ [role="tablist"]::-webkit-scrollbar,.analytics-compact-tabs::-webkit-scrollbar{display:none}
+ [role="tablist"]>button,.analytics-compact-tabs>button{flex:1 0 auto;white-space:nowrap;min-width:0;padding:7px 5px;font-size:12px;line-height:1.35;font-weight:550;min-height:32px;text-align:center}
+}
+@media(max-width:360px){[role="tablist"]>button,.analytics-compact-tabs>button{font-size:11px;padding:6px 3px}}
+
+@media(max-width:767px){
+ .analytics-query-context{min-width:0;max-width:100%;padding:6px 9px;font-size:11px}
+ .analytics-query-context>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+}
+
+@media(max-width:767px){
+ .kpi{min-width:0;padding:10px}
+ .kpi>.num{min-width:0;font-size:clamp(15px,4.5vw,21px);line-height:1.35;overflow-wrap:anywhere}
+}
+
+/* Shared narrow-screen layout: avoid forcing a text row, chart, or control
+   into a fixed-height box when its content wraps. Desktop geometry is unchanged. */
+@media(max-width:767px){
+ .analytics-main,.analytics-workspace,.analytics-panel{min-width:0;max-width:100%}
+ .analytics-workspace{padding:8px;display:flex;flex-direction:column;gap:10px}
+ .analytics-workspace>*{min-width:0;max-width:100%;margin-block:0}
+ .analytics-toolbar{min-height:0;padding:6px 10px;gap:6px;font-size:12px}
+ .analytics-toolbar>.ml-auto{gap:5px;min-width:0}
+ .analytics-toolbar button{padding:5px 8px;font-size:12px}
+ .analytics-breadcrumb{display:none}
+ .analytics-page-heading{gap:6px;align-items:center;min-width:0}
+ .analytics-page-intro h1{font-size:20px;line-height:1.3}
+ .analytics-page-intro>p{font-size:11px;margin-top:4px}
+ .analytics-as-of{max-width:100%;min-width:0;padding:5px 8px;text-align:left;overflow-wrap:anywhere;font-size:12px}
+ .analytics-main[data-embedded="true"] .analytics-page-intro{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .analytics-main[data-embedded="true"] .analytics-as-of{width:100%;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 6px;border:0;background:transparent;padding:2px 4px;font-size:11px}
+ .analytics-main[data-embedded="true"] .analytics-as-of>.num{margin-top:0}
+ .analytics-panel-header{min-width:0;padding:9px 10px;gap:5px}
+ .analytics-panel-header>h3{min-width:0;font-size:13px;overflow-wrap:anywhere}
+ .analytics-panel-header>div{min-width:0;max-width:100%;flex-wrap:wrap}
+ .analytics-panel-header button{font-size:12px;padding:6px 8px}
+ .analytics-query-bar form{padding:8px}
+ .analytics-query-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+ .analytics-query-controls .dr-control,.analytics-query-controls .dr-trigger{width:100%}
+ .analytics-query-actions{margin-left:0;justify-content:flex-end;gap:5px}
+ .analytics-query-actions button{min-height:32px;padding:6px 8px;font-size:12px}
+ .analytics-histogram{height:auto;min-height:128px;gap:2px;padding-top:8px;align-items:end}
+ .analytics-histogram-bin{display:grid;grid-template-rows:minmax(24px,auto) 80px minmax(24px,auto);height:auto;min-width:0;gap:3px;justify-items:center;align-items:end}
+ .analytics-histogram-bin>span{overflow-wrap:anywhere;text-align:center;font-size:9px;line-height:1.25}
+ .analytics-histogram-bar{flex-shrink:0;align-self:end}
+ [data-testid="traffic-trend"] .grid>div{min-width:0;overflow-wrap:anywhere}
+ [data-testid="traffic-trend"] .grid .num{font-size:16px}
+}
+@media(max-height:480px) and (max-width:900px){
+ .analytics-toolbar{position:relative}
+ .analytics-confirm-dialog{max-height:calc(100vh - 12px);max-height:calc(100dvh - 12px)}
+}
+
+.analytics-overview-chrome-hidden{display:none!important}

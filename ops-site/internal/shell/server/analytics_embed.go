@@ -217,16 +217,17 @@ func validAnalyticsTicket(v string) bool {
 	return true
 }
 
-func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, parent, page string, st station.Station) (analyticsEmbedTicket, error) {
+func requestAnalyticsTicket(ctx context.Context, client *http.Client, target, parent, page string, st station.Station, billWrite bool) (analyticsEmbedTicket, error) {
 	var ticket analyticsEmbedTicket
 	canonical, ok := station.NormalizeAnalyticsOrigin(target)
 	if !ok || canonical.String() != target || strings.TrimSpace(st.SK) == "" || st.UID <= 0 {
 		return ticket, &analyticsTicketError{Code: "LOCAL_CREDENTIAL_INVALID", Detail: "运营站点管理员 SK / UID 或分析站 HTTPS 地址无效"}
 	}
-	raw, _ := json.Marshal(map[string]string{
-		"page":          page,
-		"parent_origin": parent,
-	})
+	ticketRequest := map[string]any{"page": page, "parent_origin": parent}
+	if page == "bills" && billWrite {
+		ticketRequest["bill_write"] = true
+	}
+	raw, _ := json.Marshal(ticketRequest)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target+"/api/analytics/v1/embed/ticket", bytes.NewReader(raw))
 	if err != nil {
 		return ticket, &analyticsTicketError{Code: "REQUEST_BUILD_FAILED", Detail: "构造换票请求失败"}
@@ -329,8 +330,14 @@ func explainAnalyticsTicketError(err error, page string) (title, code, msg, hint
 	case "EMBED_ADMIN_REQUIRED":
 		msg = "分析站拒绝了该运营站点的管理员凭据核验。"
 		hint = "请到「数据源设置 → 运营站点」核对该站点的管理员系统访问令牌（SK）和 UID，确认对应账号在源站为启用状态的管理员（role 10/100）且分析站指向同一源站库。"
+	case "EMBED_ROOT_REQUIRED":
+		msg = "错误日志清理需要源站超级管理员（role=100）的管理 SK / UID。"
+		hint = "请核对当前运营站点的管理员凭据。普通管理员仍可使用原有分析页面；清理入口不开放给普通角色。"
 	case "INVALID_EMBED_TICKET":
-		if page == "bills" {
+		if page == "error-governance" || page == "error-overview" {
+			msg = "目标分析站尚未支持错误归因或错误概览嵌入。"
+			hint = "请同时升级分析站和运管站，然后重新签发会话。"
+		} else if page == "bills" {
 			msg = "分析站当前版本的 v2 嵌入协议暂未开放「账单中心（bills）」页面。"
 			hint = "当前分析站 v2 嵌入仅支持 overview（经营总览）、rank（分类排行）与 logs（日志查询）；账单中心请直接从分析站独立访问或待分析站侧放开 bills 白名单。"
 		} else {
@@ -370,8 +377,8 @@ var analyticsFrameRevisionKey = func() [32]byte {
  if _,err:=rand.Read(key[:]);err!=nil{panic("analytics frame revision entropy unavailable")}
  return key
 }()
-func analyticsFrameRevision(target,parent,user string,st station.Station) string {
- raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL})
+func analyticsFrameRevision(target,parent,user string,st station.Station,billWrite ...bool) string {
+ raw,_:=json.Marshal([]any{target,parent,user,st.ID,st.UID,st.SK,st.BaseURL,len(billWrite)>0&&billWrite[0]})
  mac:=hmac.New(sha256.New,analyticsFrameRevisionKey[:])
  _,_=mac.Write(raw)
  return hex.EncodeToString(mac.Sum(nil))
@@ -391,12 +398,26 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 	if page == "" {
 		page = "overview"
 	}
-	if page != "overview" && page != "logs" && page != "rank" && page != "bills" {
+	if page != "overview" && page != "logs" && page != "rank" && page != "bills" && page != "error-governance" && page != "error-overview" {
 		http.Error(w, "invalid analytics page", http.StatusBadRequest)
 		return
 	}
-	if !s.requestHasPerm(r, "analytics-"+page, "read") {
+	// Both the ticket and describe paths must deny role-delegated access,
+	// even if a stale or manually inserted permission row names this page.
+	if page == "error-governance" || page == "error-overview" {
+		_, full, ok := s.userPermMap(s.currentUser(r))
+		if !ok || !full {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	} else if !s.requestHasPerm(r, "analytics-"+page, "read") {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	// A destructive page must be bound to an explicitly registered station;
+	// do not silently fall back to a different station or global URL.
+	if (page == "error-governance" || page == "error-overview") && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
+		http.Error(w, "error governance requires an explicit station", http.StatusBadRequest)
 		return
 	}
 	parent, ok := resolveAnalyticsParentOrigin(r)
@@ -412,7 +433,8 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 
  // A local permission/configuration check on every activation; no upstream
  // request, no PG validation or Redis nonce allocation on this path.
- revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st)
+ billWrite:=page=="bills"&&s.requestHasPerm(r,permAnalyticsBills,"write")
+ revision:=analyticsFrameRevision(target.String(),parent,s.currentUser(r),st,billWrite)
  if r.URL.Query().Get("describe")=="1"{
   w.Header().Set("Content-Type","application/json")
   _=json.NewEncoder(w).Encode(map[string]string{"origin":target.String(),"revision":revision,"station_id":st.ID})
@@ -424,7 +446,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
   if r.URL.Query().Get("revision")!=revision{http.Error(w,"analytics configuration changed; retry",http.StatusConflict);return}
  }
 
-	ticket, err := requestAnalyticsTicket(r.Context(), s.analyticsHTTPClient(), target.String(), parent, page, st)
+	ticket, err := requestAnalyticsTicket(r.Context(), s.analyticsHTTPClient(), target.String(), parent, page, st, billWrite)
 	if err != nil {
 		title, code, msg, hint := explainAnalyticsTicketError(err, page)
 		writeAnalyticsEmbedError(w, http.StatusBadGateway, title, code, msg, hint, st.Name, target.String(), parent, !requestIsHTTPS(r))

@@ -244,3 +244,143 @@ func TestEmbedBillsReadOnlyPreviewAndDownload(t *testing.T){
   t.Fatalf("active bill-preview without waiter_id allowed: %d %s",w.Code,w.Body.String())
  }
 }
+
+func TestEmbedBillWriteGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"}}
+ frame:=embedClaims{Page:"bills",Parent:"https://ops.example.test",Nonce:strings.Repeat("a",32),UserID:42,Expires:time.Now().Add(time.Minute).Unix(),BillWrite:true}
+ f,_:=s.signEmbed("frame",frame)
+ session,_:=s.signEmbed("session",frame)
+ read:=frame;read.BillWrite=false
+ readFrame,_:=s.signEmbed("frame",read)
+ readSession,_:=s.signEmbed("session",read)
+ rank:=read;rank.Page="rank"
+ rankFrame,_:=s.signEmbed("frame",rank)
+ rankSession,_:=s.signEmbed("session",rank)
+ invalid:=rank;invalid.BillWrite=true
+ invalidFrame,_:=s.signEmbed("frame",invalid)
+ invalidSession,_:=s.signEmbed("session",invalid)
+ for _,tc:=range []struct{method,path,frame,session string;action bool;want int}{
+  {"POST","/bills",f,session,true,204},
+  {"POST","/bills/job/cancel",f,session,true,204},
+  {"POST","/bills/job/void",f,session,true,204},
+  {"DELETE","/bills/job",f,session,true,204},
+  {"POST","/bills",f,session,false,403},
+  {"POST","/bills",readFrame,readSession,true,403},
+  {"POST","/bills",rankFrame,rankSession,true,403},
+  {"POST","/bills",readFrame,session,true,401},
+  {"POST","/bills",invalidFrame,invalidSession,true,401},
+  {"POST","/admin/sync",f,session,true,403},
+  {"DELETE","/admin/config",f,session,true,403},
+ }{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,tc.frame);r.Header.Set(embedSessionHeader,tc.session)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder()
+  s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s: got %d want %d: %s",tc.method,tc.path,w.Code,tc.want,w.Body.String())}
+ }
+ if embedRole(frame)!="embed-bill-write"||embedRole(read)!="embed-readonly"{t.Fatal("incorrect grant role")}
+}
+
+func TestEmbedErrorGovernanceGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"},errLogs:&errorGovernance{cluster:errorClusterView{State:"idle"}}}
+ now:=time.Now()
+ root:=embedClaims{Page:embedErrorGovernancePage,Parent:"https://ops.example.test",Nonce:strings.Repeat("e",32),UserID:105,Expires:now.Add(time.Minute).Unix()}
+ frame,_:=s.signEmbed("frame",root);session,_:=s.signEmbed("session",root)
+ ordinary:=root;ordinary.Page="overview"
+ ordinaryFrame,_:=s.signEmbed("frame",ordinary);ordinarySession,_:=s.signEmbed("session",ordinary)
+ bill:=root;bill.Page="bills";bill.BillWrite=true
+ billFrame,_:=s.signEmbed("frame",bill);billSession,_:=s.signEmbed("session",bill)
+ if embedRole(root)!="embed-error-governance"{t.Fatal("incorrect error governance role")}
+ if got:=s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-governance&frame="+frame,nil));got!=root.Parent{t.Fatal("error frame parent",got)}
+ cases:=[]struct{method,path,f,v string;action bool;want int}{
+  {"GET","/me",frame,session,false,204},
+  {"GET","/status",frame,session,false,204},
+  {"GET","/admin/error-governance",frame,session,false,204},
+  {"POST","/admin/error-governance/clusters",frame,session,true,204},
+  {"POST","/admin/error-governance/clusters/control",frame,session,true,204},
+  {"POST","/admin/error-governance/preview",frame,session,true,204},
+  {"POST","/admin/error-governance/start",frame,session,true,204},
+  {"POST","/admin/error-governance/control",frame,session,true,204},
+  {"POST","/admin/error-governance/rules",frame,session,true,204},
+  {"GET","/admin/error-governance/audit",frame,session,false,204},
+  {"GET","/admin/error-governance/audit",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/drilldown",frame,session,true,204},
+  {"POST","/admin/error-governance/drilldown",frame,session,false,403},
+  {"POST","/admin/error-governance/drilldown",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/drilldown",billFrame,billSession,true,403},
+  {"GET","/admin/error-governance/drilldown/11111111111111111111111111111111",frame,session,false,204},
+  {"GET","/admin/error-governance/drilldown/arbitrary",frame,session,false,403},
+  {"POST","/admin/error-governance/drilldown/11111111111111111111111111111111/release",frame,session,true,204},
+  {"POST","/admin/error-governance/drilldown/11111111111111111111111111111111/cancel",frame,session,true,403},
+  {"POST","/admin/error-governance/rules",frame,session,false,403},
+  {"POST","/admin/error-governance/rules",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/rules",billFrame,billSession,true,403},
+  {"POST","/admin/error-governance/start",frame,session,false,403},
+  {"POST","/admin/error-governance/start",ordinaryFrame,ordinarySession,true,403},
+  {"POST","/admin/error-governance/start",billFrame,billSession,true,403},
+  {"GET","/admin/error-governance",ordinaryFrame,ordinarySession,true,403},
+  {"GET","/admin/config",frame,session,false,403},
+  {"POST","/admin/sync",frame,session,true,403},
+  {"POST","/admin/pg-maintenance/start",frame,session,true,403},
+  {"POST","/admin/error-governance/arbitrary",frame,session,true,403},
+  {"DELETE","/admin/error-governance",frame,session,true,403},
+  {"POST","/queries",frame,session,true,403},
+  {"POST","/bills",frame,session,true,403},
+  {"POST","/admin/error-governance/start",frame,ordinarySession,true,401},
+ }
+ for _,tc:=range cases{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,tc.f);r.Header.Set(embedSessionHeader,tc.v)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder()
+  s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s got %d want %d: %s",tc.method,tc.path,w.Code,tc.want,w.Body.String())}
+ }
+ r:=httptest.NewRequest("GET",apiPrefix+"/admin/error-governance",nil)
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+ if !s.errorGovernanceAuthenticated(r)||s.authenticated(r)||s.errorGovernanceOperator(r)!="embedded_source_root_uid:105"{t.Fatal("wrong scoped identity")}
+ w:=httptest.NewRecorder();s.auth(s.errorGovernanceStatus)(w,r)
+ if w.Code!=200||!strings.Contains(w.Body.String(),"duckdb"){t.Fatalf("actual status handler rejected embed %d %s",w.Code,w.Body.String())}
+ r=httptest.NewRequest("POST",apiPrefix+"/admin/error-governance/start",strings.NewReader("{}"))
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session);r.Header.Set("X-Analytics-Action","1")
+ w=httptest.NewRecorder();s.auth(s.startErrorCleanup)(w,r)
+ if w.Code!=409||!strings.Contains(w.Body.String(),"PG_MAINTENANCE_DISABLED"){t.Fatalf("embedded grant bypassed write gate: %d %s",w.Code,w.Body.String())}
+}
+
+func TestEmbedErrorOverviewGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"}}
+ c:=embedClaims{Page:embedErrorOverviewPage,Parent:"https://ops.example.test",Nonce:strings.Repeat("a",32),UserID:105,Expires:time.Now().Add(time.Minute).Unix()}
+ frame,_:=s.signEmbed("frame",c);session,_:=s.signEmbed("session",c)
+ if embedRole(c)!="embed-error-overview"{t.Fatal("incorrect overview role")}
+ if s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-overview&frame="+frame,nil))!=c.Parent{t.Fatal("overview frame parent")}
+ if s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-governance&frame="+frame,nil))!=""{t.Fatal("overview grant used as governance frame")}
+ cases:=[]struct{method,path string;action bool;want int}{
+  {"GET","/me",false,204},{"GET","/status",false,204},
+  {"GET","/admin/error-governance/overview",false,204},{"POST","/admin/error-governance/overview",true,204},
+  {"POST","/admin/error-governance/overview",false,403},{"POST","/admin/error-governance/overview/cancel",true,403},
+  {"POST","/admin/error-governance/drilldown",true,204},
+  {"GET","/admin/error-governance/drilldown/11111111111111111111111111111111",false,204},
+  {"POST","/admin/error-governance/drilldown/11111111111111111111111111111111/release",true,204},
+  {"GET","/admin/error-governance",false,403},{"GET","/admin/error-governance/audit",false,403},
+  {"GET","/admin/error-governance/alerts",false,403},{"POST","/admin/error-governance/alerts/rules",true,403},
+  {"POST","/admin/error-governance/clusters",true,403},{"POST","/admin/error-governance/preview",true,403},
+  {"POST","/admin/error-governance/start",true,403},{"POST","/admin/error-governance/control",true,403},
+  {"POST","/admin/error-governance/rules",true,403},{"POST","/queries",true,403},{"GET","/admin/config",false,403},
+ }
+ for _,tc:=range cases{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder();s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s got %d want %d",tc.method,tc.path,w.Code,tc.want)}
+ }
+ r:=httptest.NewRequest("GET",apiPrefix+"/admin/error-governance/overview",nil)
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+ if !s.errorOverviewAuthenticated(r)||s.errorGovernanceAuthenticated(r){t.Fatal("overview grant has wrong scope")}
+ w:=httptest.NewRecorder();s.auth(s.errorAttributionStatus)(w,r)
+ if w.Code!=200{t.Fatalf("overview handler rejected grant: %d %s",w.Code,w.Body.String())}
+}

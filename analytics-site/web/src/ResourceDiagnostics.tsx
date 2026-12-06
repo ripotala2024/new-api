@@ -41,7 +41,7 @@ function cgroupStat(raw:any):Obj{
  return out
 }
 const strategyLabels:Obj={stable:'稳定优先',balanced:'均衡模式',performance:'性能优先'}
-const taskLabels:Obj={read:'读取 / 查询',write:'同步 / 写入',restore:'恢复校验',waiting:'准入等待',idle:'空闲'}
+const taskLabels:Obj={read:'读取 / 查询',write:'同步 / 写入',restore:'恢复校验',waiting:'准入等待',idle:'空闲',control:'控制操作',sync:'增量同步',customer:'对客查询',query:'在线查询',export:'导出分片',maintenance:'历史导入 / 维护',count:'统计计数',warm:'预热'}
 const laneLabels:Obj={admin:'管理端',customer:'对客端'}
 const triggerLabels:Obj={task_finished:'任务结束',admission:'压力准入',idle_pressure:'空闲高压'}
 function RecoveryRows({items}:{items:Obj[]}){
@@ -60,6 +60,7 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
  const d=status.duckdb||{},r=status.redis||{},c=status.cache||{},storage=status.storage||{},guard=status.warm_guard||{},g=guard.current||{},prior=guard.previous
  const cg=cgroupStat(status.resource?.sample?.memory_stat),events=cgroupStat(status.resource?.sample?.memory_events),go=status.go_memory||{}
  const recovery=status.memory_recovery
+ const governor=recovery?.governor
  const memLimit=d.sample_budget?.memory_mb?Number(d.sample_budget.memory_mb)*1000000:known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
  const lastSample=d.sampled_at?time(d.sampled_at):'尚未采样'
  const redisSample=r.sampled_at?time(r.sampled_at):'尚未采样'
@@ -69,6 +70,14 @@ export default function ResourceDiagnostics({status,restart}:{status:Obj;restart
   {recovery&&<Section title="资源运行策略与内存回收" description="稳定优先模式将管理端和对客端冷计算串行化，缓存命中不占用计算槽。主动 GC 只回收 Go 管理的内存，原生内存效果需看匿名内存的实测变化。" testid="memory-recovery">
    <FieldGrid items={[['当前运行策略',strategyLabels[recovery.strategy]||recovery.strategy],['重型计算槽',recovery.shared_engine_slot?'全局共享 1 个':'各通道独立'],['共享槽等待任务',recovery.shared_engine_slot?integer(recovery.waiting):'—'],['普通任务当前预算',recovery.admission_blocked?'高压 · 暂缓':known(recovery.next_admin_read_budget?.memory_mb)?recovery.next_admin_read_budget.memory_mb+' MB':'—'],['主动 Go GC 次数（本次启动）',integer(recovery.gc_count)],['最近主动回收',time(Number(recovery.last_gc_at)/1000)],['GOGC',known(go.gc_percent)?integer(go.gc_percent):'—'],['回收记录持久化',recovery.storage_error?'写入失败':'正常']]}/>
    {recovery.strategy==='stable'&&<p className="text-xs text-muted">工作集 ≥50% 暂缓历史预热，≥60% 暂停新预热，≥70% 新计算先回收并有限等待，≥80% 请求取消可中断的只读查询。已进入写入发布阶段的任务不会被强制终止。资源仍不足时返回可重试的压力错误。</p>}
+   {governor&&<div className="space-y-3 rounded-lg border border-line p-3" data-testid="resource-governor">
+    <h5 className="text-xs font-semibold">全局计算资源租约与调度</h5>
+    <FieldGrid items={[[ 'DuckDB 总准入预算',integer(governor.ceiling_mb)+' MB'],['当前已租用',integer(governor.leased_mb)+' MB'],['当前引擎线程合计',integer(governor.leased_threads)],['资源准入拒绝（本次启动）',integer(governor.refused)]]}/>
+    <MemoryBar used={Number(governor.leased_mb)*1000000} limit={Number(governor.ceiling_mb)*1000000} label="已租用 DuckDB 预算 / 总准入预算"/>
+    {governor.active?.length>0?<div className="space-y-1 text-xs">{governor.active.map((lease:Obj)=><div key={lease.lane}>{laneLabels[lease.lane]||lease.lane} · {taskLabels[lease.task]||lease.task} · {integer(lease.budget?.memory_mb)} MB · {integer(lease.budget?.threads)} 线程 · {time(lease.since)}</div>)}</div>:<p className="text-xs text-muted">当前没有引擎内存租约。</p>}
+    <FieldGrid items={Object.entries(governor.waiting||{}).map(([task,count])=>[taskLabels[task]||task,integer(count)])}/>
+    <p className="text-xs leading-5 text-muted">同步和对客优先于在线查询及后台任务；等待中的导出和维护会逐步提升优先级。现有计算完成后才让行，不抢占写入发布。租约是 DuckDB 预算，不是进程 RSS 或 Go、压缩等内存的硬限制。</p>
+   </div>}
    <CatchupTuning sync={status.sync} compact/>
    <div className="rounded-md border border-line px-3 py-2">
     <h5 className="mb-2 text-xs font-semibold">最近任务前后内存（最多 24 条）</h5>

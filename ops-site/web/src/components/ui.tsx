@@ -251,7 +251,7 @@ export function Segmented<T extends string>({
   ariaLabel?: string
 }) {
   return (
-    <div role="tablist" aria-label={ariaLabel} className={cx('flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1', className)}>
+    <div role="tablist" aria-label={ariaLabel} className={cx('ops-segmented flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1', className)}>
       {options.map(([key, label]) => (
         <button
           key={key}

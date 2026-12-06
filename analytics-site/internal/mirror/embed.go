@@ -28,12 +28,16 @@ const embedTicketTTL=90*time.Second
 
 type embedClaims struct {
  Page string `json:"page"`
+ BillWrite bool `json:"bill_write,omitempty"`
  Parent string `json:"parent"`
  Nonce string `json:"nonce"`
  UserID int64 `json:"uid"`
  Expires int64 `json:"exp"`
 }
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"}
+const embedErrorGovernancePage="error-governance"
+const embedErrorOverviewPage="error-overview"
+const embedErrorAlertDeliveryPage="error-alert-delivery"
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage||p==embedErrorOverviewPage||p==embedErrorAlertDeliveryPage}
 
 // Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
 // wildcards, whitespace, or CSP delimiters in frame-ancestors.
@@ -69,21 +73,27 @@ func(s *Server) verifyEmbed(kind,raw string,now time.Time)(c embedClaims,ok bool
  if !hmac.Equal(b,mac.Sum(nil)){return c,false}
  data,e:=base64.RawURLEncoding.DecodeString(body);if e!=nil||json.Unmarshal(data,&c)!=nil{return c,false}
  parent,valid:=embedOrigin(c.Parent);nonce,nerr:=hex.DecodeString(c.Nonce)
- return c,valid&&parent==c.Parent&&nerr==nil&&len(nonce)==16&&c.UserID>0&&embedPage(c.Page)&&c.Expires>now.Unix()
+ return c,valid&&parent==c.Parent&&nerr==nil&&len(nonce)==16&&c.UserID>0&&embedPage(c.Page)&&(!c.BillWrite||c.Page=="bills")&&c.Expires>now.Unix()
 }
-func sameEmbed(a,b embedClaims)bool{return a.Page==b.Page&&a.Parent==b.Parent&&a.Nonce==b.Nonce&&a.UserID==b.UserID}
+func sameEmbed(a,b embedClaims)bool{return a.Page==b.Page&&a.Parent==b.Parent&&a.Nonce==b.Nonce&&a.UserID==b.UserID&&a.BillWrite==b.BillWrite}
 
 // Existing management access token, never an inference token. Check against
 // this warehouse's fixed source using a parameterized, read-only query.
 // Do not SELECT or return the token, do not mirror it, and suppress PG errors.
 // Send only a domain-separated digest as the PG parameter, not the bearer token.
 func(s Source) embedAdmin(ctx context.Context,uid int64,token string)(bool,error){
+ return s.embedSourceAdmin(ctx,uid,token,false)
+}
+// Production log deletion is not an ordinary read/analysis permission. A
+// dedicated error-governance page grant requires a source root (role 100)
+// credential, even when the caller requests a ticket directly.
+func(s Source) embedSourceAdmin(ctx context.Context,uid int64,token string,rootOnly bool)(bool,error){
  ctx,cancel:=context.WithTimeout(context.WithValue(ctx,sourceTimeoutKey{},5),5*time.Second);defer cancel()
  conn,e:=s.connect(ctx);if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  defer conn.Close(context.Background())
  var ok bool
  digest:=sha256.Sum256([]byte("analytics-admin-sk-v1|"+token))
- e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:]).Scan(&ok)
+ e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND (NOT $3::boolean OR role=100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:],rootOnly).Scan(&ok)
  if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  return ok,nil
 }
@@ -107,21 +117,21 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
  token,uid,valid:=validEmbedCredential(r.Header.Get("Authorization"),r.Header.Get("New-Api-User"))
  if !valid{fail(w,401,"EMBED_ADMIN_REQUIRED");return}
- var b struct{Page string `json:"page"`;ParentOrigin string `json:"parent_origin"`}
- if decode(w,r,&b)!=nil||!embedPage(b.Page){fail(w,400,"INVALID_EMBED_TICKET");return}
+ var b struct{Page string `json:"page"`;ParentOrigin string `json:"parent_origin"`;BillWrite bool `json:"bill_write,omitempty"`}
+ if decode(w,r,&b)!=nil||!embedPage(b.Page)||(b.BillWrite&&b.Page!="bills"){fail(w,400,"INVALID_EMBED_TICKET");return}
  parent,ok:=embedOrigin(b.ParentOrigin);if !ok{fail(w,400,"INVALID_EMBED_PARENT");return}
  if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
  // A source binding change requires an independently reviewed restart.
  if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- allowed,e:=s.opt.Source.embedAdmin(r.Context(),uid,token)
+ allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage)
  if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- if !allowed{fail(w,403,"EMBED_ADMIN_REQUIRED");return}
+ if !allowed{if b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  var nonce [16]byte;if _,e=rand.Read(nonce[:]);e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  now:=time.Now()
- frame:=embedClaims{Page:b.Page,Parent:parent,Nonce:hex.EncodeToString(nonce[:]),UserID:uid,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
+ frame:=embedClaims{Page:b.Page,BillWrite:b.BillWrite,Parent:parent,Nonce:hex.EncodeToString(nonce[:]),UserID:uid,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
  ticket:=frame;ticket.Expires=now.Add(embedTicketTTL).Unix()
  frameRaw,e:=s.signEmbed("frame",frame);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ticketRaw,e:=s.signEmbed("ticket",ticket);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
@@ -133,7 +143,7 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
 func(s *Server) embedFrameParent(r *http.Request)string{
  if !s.embedAvailable()||(r.URL.Path!="/"&&r.URL.Path!="/index.html")||r.URL.Query().Get("embed")!="1"{return ""}
  frame,ok:=s.verifyEmbed("frame",r.URL.Query().Get("frame"),time.Now())
- if !ok||frame.Page!=r.URL.Query().Get("page"){return ""}
+ if !ok||frame.Page==embedErrorAlertDeliveryPage||frame.Page!=r.URL.Query().Get("page"){return ""}
  return frame.Parent
 }
 func embeddedRequested(r *http.Request)bool{return r.Header.Get("X-Analytics-Embed")!=""||r.Header.Get(embedSessionHeader)!=""||r.Header.Get(embedFrameHeader)!=""}
@@ -149,14 +159,88 @@ func embeddedQueryJobOperation(op string)bool{
  return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"||op=="bill-preview"
 }
 
-// Embedded sessions have read-only operational access, never independent
-// admin configuration/backup/sync permissions or bill mutations. Query handles are temporary.
+// Embedded sessions keep operational read access. Only an explicitly signed
+// bills-page write grant permits bill mutations; admin routes remain isolated.
+func embeddedBillWrite(s *Server,r *http.Request)bool{
+ // Called after embeddedAuthenticated; still verify the signed session.
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page=="bills"&&c.BillWrite
+}
+func embedRole(c embedClaims)string{if c.Page==embedErrorAlertDeliveryPage{return "embed-error-alert-delivery"};if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page==embedErrorOverviewPage{return "embed-error-overview"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
+
+// The error-governance grant has its own closed route allowlist. It is
+// neither a standalone admin session nor an ordinary embedded read grant.
+func(s *Server) embeddedErrorGovernance(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorGovernancePage
+}
+func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
+ if embeddedErrorDrilldownRouteAllowed(r){return true}
+ p:=r.URL.Path
+ switch r.Method{
+ case http.MethodGet:
+  return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance"||p==apiPrefix+"/admin/error-governance/audit"||p==apiPrefix+"/admin/error-governance/overview"||p==apiPrefix+"/admin/error-governance/alerts"
+ case http.MethodPost:
+  switch p{
+  case apiPrefix+"/admin/error-governance/clusters",apiPrefix+"/admin/error-governance/clusters/control",apiPrefix+"/admin/error-governance/preview",apiPrefix+"/admin/error-governance/start",apiPrefix+"/admin/error-governance/control",apiPrefix+"/admin/error-governance/rules",apiPrefix+"/admin/error-governance/overview",apiPrefix+"/admin/error-governance/overview/cancel",apiPrefix+"/admin/error-governance/alerts/rules":return true
+  }
+ }
+ return false
+}
+// An overview grant may start bounded local statistics and drilldown queries,
+// but cannot manage shared jobs, alert rules, fingerprints, or cleanup.
+func(s *Server) embeddedErrorOverview(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorOverviewPage
+}
+func embeddedErrorOverviewRouteAllowed(r *http.Request)bool{
+ if embeddedErrorDrilldownRouteAllowed(r){return true}
+ p:=r.URL.Path
+ if r.Method==http.MethodGet{return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance/overview"}
+ return r.Method==http.MethodPost&&p==apiPrefix+"/admin/error-governance/overview"
+}
+func(s *Server) errorOverviewAuthenticated(r *http.Request)bool{
+ if embeddedRequested(r){return s.embeddedErrorOverview(r)||s.embeddedErrorGovernance(r)}
+ return s.authenticated(r)
+}
+// Delivery grants cannot access any browser, query, or cleanup endpoint.
+func(s *Server) embeddedErrorAlertDelivery(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorAlertDeliveryPage
+}
+func embeddedErrorAlertDeliveryRouteAllowed(r *http.Request)bool{
+ return r.Method=="POST"&&(r.URL.Path==apiPrefix+"/error-alert-delivery/claim"||r.URL.Path==apiPrefix+"/error-alert-delivery/ack")
+}
+// Never allow a standalone cookie to elevate an explicitly embedded request.
+func(s *Server) errorGovernanceAuthenticated(r *http.Request)bool{
+ if embeddedRequested(r){return s.embeddedErrorGovernance(r)}
+ return s.authenticated(r)
+}
+func(s *Server) errorGovernanceOperator(r *http.Request)string{
+ if s.embeddedErrorGovernance(r){
+  c,_:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+  return "embedded_source_root_uid:"+strconv.FormatInt(c.UserID,10)
+ }
+ return "standalone_admin"
+}
+func embeddedBillMutation(r *http.Request)bool{
+ p:=r.URL.Path
+ if !strings.HasPrefix(p,apiPrefix+"/"){return false}
+ parts:=strings.Split(strings.TrimPrefix(p,apiPrefix+"/"),"/")
+ if r.Method=="POST"{
+  return p==apiPrefix+"/bills"||(len(parts)==3&&parts[0]=="bills"&&parts[1]!=""&&(parts[2]=="cancel"||parts[2]=="void"))
+ }
+ return r.Method=="DELETE"&&len(parts)==2&&parts[0]=="bills"&&parts[1]!=""
+}
 func embeddedRouteAllowed(r *http.Request)bool{
  p:=r.URL.Path
  parts:=strings.Split(strings.TrimPrefix(p,apiPrefix+"/"),"/")
  switch r.Method{
  case "GET":
-  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"||p==apiPrefix+"/bills"{return true}
+  if p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/filter-options"||p==apiPrefix+"/traffic/trend"||p==apiPrefix+"/bills"{return true}
   if !strings.HasPrefix(p,apiPrefix+"/"){return false}
   return (len(parts)==3&&parts[0]=="queries"&&parts[1]!=""&&parts[2]!="")||
    (len(parts)==2&&parts[0]=="query-jobs"&&parts[1]!="")||
@@ -185,8 +269,8 @@ func(s *Server) exchangeEmbed(w http.ResponseWriter,r *http.Request){
  if !used{fail(w,401,"EMBED_TICKET_USED");return}
  session:=frame;session.Expires=min(frame.Expires,now.Add(embedSessionTTL).Unix())
  value,e:=s.signEmbed("session",session);if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
- // The short-lived read-only token lives in iframe JS memory, never in
+ // The short-lived scoped token lives in iframe JS memory, never in
  // cookies, storage, query parameters or the ops-site session.
  s.embedLastAccepted.Store(now.Unix())
- writeJSON(w,200,map[string]any{"role":"embed-readonly","page":frame.Page,"session":value,"expires_in_seconds":session.Expires-now.Unix()})
+ writeJSON(w,200,map[string]any{"role":embedRole(frame),"page":frame.Page,"session":value,"expires_in_seconds":session.Expires-now.Unix()})
 }

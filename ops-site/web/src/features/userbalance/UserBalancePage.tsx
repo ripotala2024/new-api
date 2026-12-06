@@ -564,7 +564,7 @@ export function UserBalancePage({ embedded = false, canWriteOverride }: { embedd
         item.unlimited ? (
           <span className="text-muted">无限额度</span>
         ) : (
-          <span className={cx('font-medium', item.state === 'below' ? 'text-rose-600' : 'text-emerald-600')}>{money(item.balance_display, item.quota)}</span>
+          <span data-balance-tone={item.state === 'below' || item.quota < 0 ? 'bad' : 'good'} className={cx('font-medium', item.state === 'below' || item.quota < 0 ? 'text-rose-600' : 'text-emerald-600')}>{money(item.balance_display, item.quota)}</span>
         ),
     },
     {

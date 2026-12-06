@@ -2,6 +2,7 @@ package mirror
 
 import (
  "os"
+ "runtime"
  "runtime/debug"
  "runtime/metrics"
  "strconv"
@@ -24,16 +25,44 @@ func memoryPressureLevel(r ResourceSample) int {
 // Runtime admission applies only at safe task boundaries, not while a
 // snapshot is being published. Redis hits never open an engine. Preserve
 // the configured budget and explicit maintenance budget in diagnostics.
+func memoryHardLimit(r ResourceSample)uint64{
+ n,e:=strconv.ParseUint(r.MemoryMax,10,64)
+ if e!=nil{return 0}
+ return n
+}
+
 func managedReadBudget(b EngineBudget,r ResourceSample)(EngineBudget,error){
+ return pressureAdjustedReadBudget(b,r,true)
+}
+
+// Stable retains its original small-task caps. Balanced and performance
+// scale pressure caps with actual bounded pod capacity. Leave 1/8 of larger
+// pods uncommitted. This is conservative admission, not a hard RSS limit
+// or an atomic reservation across the two engine lanes.
+func pressureAdjustedReadBudget(b EngineBudget,r ResourceSample,balanced bool)(EngineBudget,error){
  level:=memoryPressureLevel(r)
- if level>=4{return b,warmResourceError("RESOURCE_MEMORY_PRESSURE")}
- if n,e:=strconv.ParseUint(r.MemoryMax,10,64);e==nil&&n>0&&n<=1024*1024*1024{
-  b.MemoryMB=min(b.MemoryMB,320)
- }
+ if level>=4{return b,errResourcePressure}
+ limit:=memoryHardLimit(r)
+ if balanced&&limit>0&&limit<=1<<30{b.MemoryMB=min(b.MemoryMB,320)}
+ scale:=min(max(limit,uint64(1<<30)),uint64(64<<30))
+ capAt:=func(mb int)int{return int(uint64(mb)*scale/(1<<30))}
  switch level{
- case 1:b.MemoryMB=min(b.MemoryMB,320)
- case 2:b.MemoryMB=min(b.MemoryMB,256)
- case 3:b.MemoryMB=min(b.MemoryMB,192)
+ case 1:b.MemoryMB=min(b.MemoryMB,capAt(320))
+ case 2:b.MemoryMB=min(b.MemoryMB,capAt(256))
+ case 3:b.MemoryMB=min(b.MemoryMB,capAt(192))
+ }
+ if limit>1<<30{
+  used,_,_:=workingSet(r)
+  if used==nil{
+   // Never grant enlarged admission when the working set is unavailable.
+   b.MemoryMB=min(b.MemoryMB,512)
+   return b,nil
+  }
+  reserve:=limit/8
+  if *used>=limit||limit-*used<=reserve{return b,errResourcePressure}
+  freeMB:=(limit-*used-reserve)/1000000
+  if freeMB<128{return b,errResourcePressure}
+  b.MemoryMB=min(b.MemoryMB,int(min(freeMB,uint64(32768))))
  }
  return b,nil
 }
@@ -47,13 +76,24 @@ func adaptiveSyncBatch(n,level int)int{
  }
 }
 
-// A Go soft limit does not govern cgo/DuckDB allocations or page cache.
-// Respect operator-supplied GOMEMLIMIT. Only auto-tune bounded small pods.
-func configureManagedGoMemory(r ResourceSample){
- if os.Getenv("GOMEMLIMIT")!=""{return}
- n,e:=strconv.ParseUint(r.MemoryMax,10,64)
- if e!=nil||n<256*1024*1024||n>2*1024*1024*1024{return}
- debug.SetMemoryLimit(int64(n/4))
+// Keep the small-pod defaults. Larger explicitly bounded containers can
+// use more Go-managed memory and scheduler threads. Neither setting is a
+// hard cgroup memory limit.
+func processResourceDefaults(r ResourceSample)(memory int64,procs int){
+ memory=160<<20
+ limit:=memoryHardLimit(r)
+ if limit>=256<<20&&limit<=1<<30{memory=min(memory,int64(limit/4))}
+ if limit>1<<30{memory=int64(min(max(limit/8,uint64(160<<20)),uint64(1024<<20)))}
+ _,procs=budgetCeiling(r)
+ return memory,min(procs,4)
+}
+
+// ConfigureProcessResources applies the same defaults to serve and offline
+// commands. Explicit operator environment variables always take precedence.
+func ConfigureProcessResources(){
+ memory,procs:=processResourceDefaults(resourceSample())
+ if os.Getenv("GOMEMLIMIT")==""{debug.SetMemoryLimit(memory)}
+ if os.Getenv("GOMAXPROCS")==""{runtime.GOMAXPROCS(min(procs,runtime.NumCPU()))}
 }
 
 type goResourceMemory struct{

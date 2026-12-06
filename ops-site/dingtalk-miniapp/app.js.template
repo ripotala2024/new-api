@@ -7,6 +7,7 @@ App({
   },
 
   onLaunch() {
+    // 唯一原生入口 onReady/onShow 自动验证身份，业务导航完全复用 H5。
     // 运行 npm run dev/preview/upload 时由 scripts/run-ding.js 注入 .env 配置。
   }
 });

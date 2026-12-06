@@ -36,12 +36,14 @@ var featureGroup = map[string]string{
 	"analytics-rank":     groupChannel,
 	"analytics-bills":    groupChannel,
 	"analytics-logs":     groupMonitor,
+	"analytics-error-governance": groupMonitor,
 	"error-monitor":      groupMonitor,
 	"balance-monitor":    groupMonitor,
 	"probe-intelligence": groupTest,
 	"probe-availability": groupTest,
 	"ops-sites":          groupOps,
 	"admin":              groupOps,
+	"dingtalk-admin": groupOps,
 }
 
 // navExcludedIDs 登记挂载了路由但不进导航列表的 feature。

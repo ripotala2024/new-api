@@ -18,19 +18,19 @@ const listen=server=>new Promise((resolve,reject)=>{
 })
 const close=server=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections?.()})
 
-async function issue(parent){
+async function issue(parent,page='overview'){
  const res=await fetch(new URL(api+'/embed/ticket',base),{
   method:'POST',headers:{'Content-Type':'application/json','X-Analytics-Action':'1','Authorization':'Bearer '+fixtureSK,'New-Api-User':'101'},
-  body:JSON.stringify({page:'overview',parent_origin:parent})
+  body:JSON.stringify({page,parent_origin:parent})
  })
  assert.equal(res.status,200,'fixture administrator ticket should be issued')
  const grant=await res.json()
  assert.ok(grant.frame&&grant.ticket)
  return grant
 }
-function frameURL(target,grant){
+function frameURL(target,grant,page='overview'){
  const u=new URL('/',target)
- u.search=new URLSearchParams({embed:'1',page:'overview',frame:grant.frame}).toString()
+ u.search=new URLSearchParams({embed:'1',page,frame:grant.frame}).toString()
  u.hash=new URLSearchParams({skey:grant.ticket}).toString()
  return u.href
 }
@@ -127,5 +127,54 @@ test('托管嵌入会话休眠时暂停轮询，恢复及刷新不再次换票',
   await page.evaluate(()=>window.control(true,1))
   await refresh
   assert.equal(total('/embed/session'),1,'business refresh must not exchange session again')
+  const traffic=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/traffic/trend'&&r.ok())
+  await frame.getByRole('tab',{name:'模型调用趋势',exact:true}).click()
+  await traffic
+  await frame.getByTestId('traffic-chart').waitFor({timeout:20000})
+  const beforeTrafficQueries=total('/queries')
+  const trafficRefresh=page.waitForResponse(r=>new URL(r.url()).pathname===api+'/traffic/trend'&&r.ok())
+  await page.evaluate(()=>window.control(true,2))
+  await trafficRefresh
+  assert.equal(total('/queries'),beforeTrafficQueries,'traffic refresh must not start a snapshot query')
+  assert.equal(total('/embed/session'),1,'traffic refresh must not exchange session again')
+  await frame.getByRole('tab',{name:'经营概况',exact:true}).click()
+  await frame.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:45000})
+ }finally{await browser?.close();if(parent)await close(parent)}
+})
+
+test('narrow embedded logs show core fields and the detail scrolls without losing its close action',async()=>{
+ let parent,browser,target=''
+ try{
+  parent=http.createServer((req,res)=>{
+   res.setHeader('Content-Type','text/html; charset=utf-8')
+   res.setHeader('Cache-Control','no-store')
+   res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}iframe{display:block;width:100%;height:470px;border:0}</style><div>运营站点</div><iframe id="analytics"></iframe><div>首页 · 监控 · 余额 · 日志</div><script>document.getElementById("analytics").src='+JSON.stringify(target)+'</script>')
+  })
+  const port=await listen(parent),origin='http://localhost:'+port
+  target=frameURL(base.origin,await issue(origin,'logs'),'logs')
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
+  const page=await browser.newPage({viewport:{width:390,height:640},isMobile:true,hasTouch:true})
+  await page.goto(origin)
+  const frame=page.frameLocator('#analytics')
+  const list=frame.getByTestId('log-mobile-list')
+  await list.waitFor({timeout:60000})
+  const row=list.getByTestId('log-mobile-row').filter({hasText:'消费'}).first()
+  await row.waitFor()
+  for(const key of ['created_at','username','model_name','quota','type'])assert.ok(await row.getByTestId('log-copy-'+key).isVisible(),key)
+  const tabs=frame.locator('[aria-label="日志分类"]')
+  const layout=await tabs.evaluate(el=>({rows:new Set([...el.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top))).size,width:el.clientWidth,scroll:el.scrollWidth}))
+  assert.equal(layout.rows,1);assert.ok(layout.scroll<=layout.width+1)
+  await row.getByRole('button',{name:'详情',exact:true}).tap()
+  const dialog=frame.getByRole('dialog')
+  await dialog.getByTestId('request-inspector').waitFor({timeout:45000})
+  const scrollBody=dialog.getByTestId('analytics-modal-body')
+  await scrollBody.evaluate(el=>{el.scrollTop=el.scrollHeight})
+  assert.ok(await scrollBody.evaluate(el=>el.scrollTop>0&&el.scrollHeight>el.clientHeight))
+  const closeButton=dialog.getByRole('button',{name:'关闭',exact:true})
+  const bounds=await closeButton.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight}})
+  assert.ok(bounds.top>=0&&bounds.bottom<=bounds.height,JSON.stringify(bounds))
+  await closeButton.tap()
+  await dialog.waitFor({state:'hidden'})
+  await list.waitFor()
  }finally{await browser?.close();if(parent)await close(parent)}
 })

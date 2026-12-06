@@ -26,10 +26,23 @@ export function currentReturnPath() {
 }
 
 let redirecting = false
+let verifiedDingTalkWorkspace = false
+
+export function setDingTalkWorkspace(value: boolean) {
+  verifiedDingTalkWorkspace = value
+}
+
+export function isDingTalkWorkspace() {
+  return verifiedDingTalkWorkspace || new URLSearchParams(window.location.search).get('client') === 'dingtalk'
+}
 
 export function redirectToLogin() {
   if (redirecting) return
   redirecting = true
+  if (isDingTalkWorkspace()) {
+    window.location.assign('/api/dingtalk/miniapp/reauth')
+    return
+  }
   window.location.assign(`/login?expired=1&return=${encodeURIComponent(currentReturnPath())}`)
 }
 

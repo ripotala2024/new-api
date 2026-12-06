@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"syscall"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/QuantumNous/new-api/analytics-site/internal/cache"
@@ -25,7 +24,7 @@ import (
 var version = "dev"
 
 func run()error{
-	runtime.GOMAXPROCS(1)
+	mirror.ConfigureProcessResources()
  if len(os.Args)>=2&&os.Args[1]=="config"{return mirror.RuntimeConfigCLI(os.Args[2:],os.Stdout)}
  if len(os.Args)==2&&os.Args[1]=="serve"{return mirror.ServeManaged(portalAssets(),version)}
  if len(os.Args)==2&&os.Args[1]=="version"{fmt.Println("analytics-site",version);return nil}

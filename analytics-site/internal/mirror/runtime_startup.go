@@ -69,7 +69,7 @@ func validateRuntimeValues(v map[string]string)(Options,config.Config,error){
  o,e:=readOptionsFrom(valueGetter(v));if e!=nil{return o,config.Config{},e}
  cfg,e:=config.LoadFrom(valueLookup(v));if e!=nil{return o,cfg,e}
  sample:=resourceSample()
- if e=validateEngineBudget(configBudget(cfg),sample);e!=nil{return o,cfg,e}
+ if e=validateOrdinaryBudget(configBudget(cfg),sample);e!=nil{return o,cfg,e}
  if o.SelfRanking.Enabled{
   if e=validateEngineBudget(o.SelfRanking.Budget,sample);e!=nil{return o,cfg,e}
   max,_:=budgetCeiling(sample);if max-o.SelfRanking.Budget.MemoryMB<128{return o,cfg,errEngineBudget}

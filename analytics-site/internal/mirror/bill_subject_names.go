@@ -5,8 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 )
 
 // Older jobs do not carry the label captured at preview time. Read a small
@@ -27,11 +25,7 @@ func billJobWithSubjectNames(root string, job AnalyticsBillJob) AnalyticsBillJob
 	checked := 0
 	for i := len(job.Artifacts) - 1; i >= 0 && checked < 3; i-- {
 		a := job.Artifacts[i]
-		day := strings.TrimSuffix(a.Name, ".csv")
-		if a.Kind != "detail" || a.Name != day+".csv" || a.ID != "detail-"+day {
-			continue
-		}
-		if _, e := time.Parse(time.DateOnly, day); e != nil {
+		if !validBillDetailArtifact(a) {
 			continue
 		}
 		path := filepath.Join("exports", "bills", job.ID, a.Name)

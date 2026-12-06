@@ -372,7 +372,7 @@ export function ChannelBalancePage({ embedded = false, canWriteOverride }: { emb
       render: (target) => {
         if (target.balance == null) return '—'
         const warn = target.state === 'below' || target.balance < 0
-        return <span className={cx('text-[15px] font-semibold', warn ? 'text-rose-600' : 'text-emerald-600')}>{money(target.balance)}</span>
+        return <span data-balance-tone={warn ? 'bad' : 'good'} className={cx('text-[15px] font-semibold', warn ? 'text-rose-600' : 'text-emerald-600')}>{money(target.balance)}</span>
       },
     },
     { key: 'threshold', title: '阈值', sortable: true, align: 'right', render: (target) => money(target.threshold) },

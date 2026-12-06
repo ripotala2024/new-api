@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { AdminPage } from '../features/admin/AdminPage'
+import { DingTalkAdminPage } from '../features/admin/DingTalkAdminPage'
 import { AlertPage } from '../features/alert/AlertPage'
 import { AnalyticsEmbedPage } from '../features/analytics/AnalyticsEmbedPage'
 import { BenchmarkPage } from '../features/benchmark/BenchmarkPage'
@@ -46,10 +47,12 @@ const datasourceTabTitles: Record<string, string> = {
 }
 
 export const nativePages: NativePage[] = [
+  { navId: 'error-monitor', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-overview', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-rank', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-bills', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   { navId: 'analytics-logs', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
+  { navId: 'analytics-error-governance', matches: (path) => path === '/analytics/embed', render: (route) => <AnalyticsEmbedPage route={route} /> },
   {
     navId: 'error-monitor',
     matches: (path) => path === '/f/errmon/' || path === '/f/errmon/detail' || path === '/f/latmon/' || path === '/f/billingalert/',
@@ -72,6 +75,7 @@ export const nativePages: NativePage[] = [
   { navId: 'sqltpl', matches: (path) => path === '/f/sqltpl/', render: () => <SqlTplPage /> },
   { navId: 'alert', matches: (path) => path === '/f/alert/', render: () => <AlertPage /> },
   { navId: 'admin', matches: (path) => path === '/admin/', render: () => <AdminPage /> },
+  { navId: 'dingtalk-admin', matches: (path) => path === '/admin/dingtalk', render: () => <DingTalkAdminPage /> },
 ]
 
 export function findNativePage(path: string, navId?: string) {

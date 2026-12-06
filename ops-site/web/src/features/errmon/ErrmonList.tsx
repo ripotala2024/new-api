@@ -536,9 +536,9 @@ export function ErrmonList({
         />
       )}
       {!canWrite && <ReadonlyNote />}
-      <section className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white px-4 py-3">
-        <span className="text-sm font-semibold">监控设置</span>
-        <span className="flex-1 text-sm text-muted">
+      <section className="ops-monitor-settings flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white px-4 py-3">
+        <span className="ops-monitor-settings-title text-sm font-semibold">监控设置</span>
+        <span className="ops-monitor-settings-description flex-1 text-sm text-muted">
           {retention.data
             ? `保留最近 ${retention.data.retention_days} 天 · ${retention.data.realert_window_min > 0 && retention.data.realert_min_logs > 0 ? `再次告警：近 ${retention.data.realert_window_min} 分钟新增 ≥ ${retention.data.realert_min_logs} 条` : '再次告警：关闭（每事件只告警一次）'}`
             : retention.error ? '配置读取失败' : '加载中…'}

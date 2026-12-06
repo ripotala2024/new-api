@@ -17,6 +17,8 @@ const (
 	permAnalyticsRank     = "analytics-rank"
 	permAnalyticsBills    = "analytics-bills"
 	permAnalyticsLogs     = "analytics-logs"
+	// Reserved for the super-admin-only destructive governance entry; not a delegatable role permission.
+	permAnalyticsErrorGovernance = "analytics-error-governance"
 
 	permDatasourceMonitor      = "datasource-monitor"
 	permDatasourceOperate      = "datasource-operate"
@@ -123,7 +125,7 @@ func (s *Server) buildPermissionCatalog() []featureView {
 	if mounted["channel"] != "" {
 		add(featureView{ID: "channel", Title: "渠道管理", Group: "渠道与运营", GroupOrder: 1, Description: "查看与管理渠道启停、编辑与测速", Levels: readWrite})
 	}
-	add(featureView{ID: permAnalyticsBills, Title: "账单中心", Group: "渠道与运营", GroupOrder: 1, Description: "查看账单中心分析页", Levels: readOnly})
+	add(featureView{ID: permAnalyticsBills, Title: "账单中心", Group: "渠道与运营", GroupOrder: 1, Description: "查看与管理账单（确认生成、取消、作废、删除）", Levels: readWrite})
 
 	// 2. 日志与监控
 	add(featureView{ID: permAnalyticsLogs, Title: "日志查询", Group: "日志与监控", GroupOrder: 2, Description: "查看分析站日志查询", Levels: readOnly})
@@ -571,6 +573,8 @@ func (s *Server) buildEffectivePermsForMe(perms map[string]string, full bool) ma
 		out["linked-sites"] = authz.LevelWrite
 		out["ops-sites"] = authz.LevelRead
 		out["admin"] = authz.LevelWrite
+		out[permAnalyticsErrorGovernance] = authz.LevelWrite
+		if s.opts.DingTalk.IsManaged() { out["dingtalk-admin"] = authz.LevelWrite }
 		return out
 	}
 
@@ -581,7 +585,7 @@ func (s *Server) buildEffectivePermsForMe(perms map[string]string, full bool) ma
 	}
 	// 透传任何额外存储的非目录权限（兼容旧键或扩展测试键）。
 	for k, v := range perms {
-		if v != "" && out[k] == "" {
+		if k != permAnalyticsErrorGovernance && v != "" && out[k] == "" {
 			out[k] = v
 		}
 	}

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CI-only synthetic isolated mirror API smoke. Does not access production."""
 import http.cookiejar
+import hashlib
 import json
 import os
 import time
@@ -54,7 +55,27 @@ def check():
         raise AssertionError("unauthenticated request succeeded")
     except urllib.error.HTTPError as exc:
         assert exc.code==401,exc.code
+    try:
+        request("/log-exports")
+        raise AssertionError("unauthenticated log export list succeeded")
+    except urllib.error.HTTPError as exc:
+        assert exc.code==401,exc.code
+    try:
+        request("/traffic/trend")
+        raise AssertionError("unauthenticated traffic request succeeded")
+    except urllib.error.HTTPError as exc:
+        assert exc.code==401,exc.code
     request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    # No dedicated New API HTTP origin or admin credential is configured.
+    # This is sourced directly from quota_data, not the mirror logs or snapshots.
+    traffic=request("/traffic/trend")
+    assert traffic["status"]=="ok",traffic
+    chart=traffic["data"]
+    assert len(chart["buckets"])==48 and chart["buckets"][-1]["partial"],chart
+    assert sum(b["total"] for b in chart["buckets"])==28,chart
+    assert sorted(b["total"] for b in chart["buckets"] if b["reported"])==[8,20],chart
+    assert sum(m["counts"][i] for m in chart["models"] if m["name"]=="traffic-a" for i in range(48))==25,chart
+    assert request("/traffic/trend")["data"]==chart
     status=request("/status")
     assert status["mode"]=="mirror" and status["redis_ok"],status
     assert status["settings"]["SyncIntervalSeconds"]==120
@@ -162,6 +183,22 @@ def check():
     assert error_detail["id"]==1 and error_detail["upstream_request_id"]=="up-1",error_detail
     csv=get(q,"export",raw=True)
     assert csv.startswith(b"\xef\xbb\xbf") and b"alice" in csv
+    # Detached log export retains the query snapshot and exact legacy bytes.
+    export_job=request("/log-exports",{"query_id":q["query_id"]})
+    export_id=export_job["id"]
+    deadline=time.monotonic()+60
+    while export_job["state"] in ("queued","running","canceling") and time.monotonic()<deadline:
+        time.sleep(0.2)
+        export_job=request("/log-exports/"+export_id)
+    assert export_job["state"]=="succeeded",export_job
+    assert export_job["query"]["snapshot_id"]==q["query"]["snapshot_id"],export_job
+    assert request("/log-exports/"+export_id+"/download",raw=True)==csv
+    assert export_job["sha256"]==hashlib.sha256(csv).hexdigest()
+    with opener.open(urllib.request.Request(prefix+"/log-exports/"+export_id+"/download",headers={"Range":"bytes=0-2"}),timeout=30) as res:
+        assert res.status==206 and res.read()==b"\xef\xbb\xbf"
+        assert "attachment" in res.headers["Content-Disposition"]
+    assert any(j["id"]==export_id for j in request("/log-exports"))
+    assert request("/log-exports/"+export_id,method="DELETE")["deleted"]
     for kind in ("login","drawing","task"):
         sub=query(kind)
         rows=get(sub,"logs")["data"]

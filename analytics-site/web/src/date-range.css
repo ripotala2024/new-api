@@ -90,3 +90,19 @@
  .dr-actions{gap:5px}
  .dr-cancel,.dr-confirm{padding:7px 12px}
 }
+
+/* Small iframe heights are independent of the enclosing phone's height. */
+.dr-popover{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px)}
+.dr-body{flex:1 1 auto;-webkit-overflow-scrolling:touch}
+.dr-trigger-value{min-width:0}
+@media(max-width:767px){
+ .dr-footer-actions{flex-wrap:wrap}
+ .dr-footer-actions>span{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+ .dr-actions{margin-left:auto}
+}
+@media(max-height:480px){
+ .dr-header,.dr-footer{padding:6px 10px}
+ .dr-footer-actions{margin-top:5px}
+ .dr-presets{display:flex;overflow-x:auto;gap:3px;scrollbar-width:none}
+ .dr-presets button{flex:1 0 auto;padding:5px 6px;font-size:11px}
+}

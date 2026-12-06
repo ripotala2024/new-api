@@ -155,7 +155,7 @@ type backupSource struct {
 }
 
 func (s *Store) pinBackupManifest(ctx context.Context, id string) (Manifest, error) {
-	if err := s.acquire(ctx); err != nil {
+	if err := s.acquire(withResourceTask(ctx,resourceMaintenance)); err != nil {
 		return Manifest{}, err
 	}
 	defer s.release()

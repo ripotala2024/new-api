@@ -26,7 +26,7 @@ function useOverlayBehavior(panel: RefObject<HTMLElement | null>, mode: DismissM
     const overflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const target = initialFocus?.current ?? panel.current?.querySelector<HTMLElement>(focusableSelector)
-    target?.focus()
+    target?.focus({ preventScroll: true })
 
     function onKeyDown(event: KeyboardEvent) {
       if (overlayStack[overlayStack.length - 1] !== id) return
@@ -57,7 +57,7 @@ function useOverlayBehavior(panel: RefObject<HTMLElement | null>, mode: DismissM
       document.removeEventListener('keydown', onKeyDown)
       overlayStack.splice(overlayStack.indexOf(id), 1)
       if (!overlayStack.length) document.body.style.overflow = overflow
-      previous?.focus?.()
+      previous?.focus?.({ preventScroll: true })
     }
     // 打开期间关闭策略不变，只在挂载时绑定一次；回调经 dismissRef 取最新值。
   }, [])
@@ -95,15 +95,15 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === 'string' ? title : undefined}
-        className={cx('flex max-h-[calc(100dvh-16px)] w-full flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[90dvh]', width)}
+        className={cx('ops-viewport-modal flex max-h-[calc(100dvh-16px)] w-full flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[90dvh]', width)}
       >
         <header className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3 sm:px-6">
-          <h3 className="text-lg font-semibold">{title}</h3>
-          <button type="button" aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100">
+          <h3 className="min-w-0 break-words text-lg font-semibold">{title}</h3>
+          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 rounded p-2 hover:bg-slate-100">
             <Icon name="close" />
           </button>
         </header>
-        <div className="min-h-0 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div>
+        <div className="ops-overlay-body min-h-0 flex-1 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div>
         {footer && <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-line px-4 py-3 sm:px-6">{footer}</footer>}
       </section>
     </div>,
@@ -140,11 +140,11 @@ export function Drawer({
             <h3 className="truncate text-lg font-semibold">{title}</h3>
             {subtitle && <div className="mt-0.5 truncate text-xs text-muted">{subtitle}</div>}
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100">
+          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 rounded p-2 hover:bg-slate-100">
             <Icon name="close" />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div>
+        <div className="ops-overlay-body min-h-0 flex-1 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div>
       </section>
     </div>,
     document.body,
@@ -172,8 +172,8 @@ export function ConfirmDialog({
   useOverlayBehavior(panel, 'confirm', () => undefined, okRef)
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={onBackdrop('confirm', () => undefined)}>
-      <section ref={panel} role="alertdialog" aria-modal="true" aria-label={title} className="w-full max-w-md rounded-xl bg-white shadow-2xl">
-        <div className="flex gap-3 px-5 pt-5">
+      <section ref={panel} role="alertdialog" aria-modal="true" aria-label={title} className="ops-viewport-confirm flex w-full max-w-md flex-col rounded-xl bg-white shadow-2xl">
+        <div className="min-h-0 overflow-auto flex gap-3 px-5 pt-5">
           <div className={cx('flex size-9 shrink-0 items-center justify-center rounded-full', danger ? 'bg-rose-50 text-rose-600' : 'bg-teal-50 text-accent')}>
             <Icon name={danger ? 'alert' : 'check'} />
           </div>
@@ -182,7 +182,7 @@ export function ConfirmDialog({
             {message && <div className="mt-2 text-sm leading-relaxed break-words whitespace-pre-line text-muted">{message}</div>}
           </div>
         </div>
-        <footer className="mt-5 flex justify-end gap-2 border-t border-line px-5 py-3">
+        <footer className="mt-5 flex shrink-0 flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
           {cancelText !== null && (
             <button type="button" className="rounded-lg border border-line bg-white px-3.5 py-2 text-sm font-medium hover:bg-slate-50" onClick={() => onResult(false)}>
               {cancelText}

@@ -167,16 +167,21 @@ type Server struct {
 	storageMu sync.Mutex
 	lastStorage StorageInfo
  snapshotGC *snapshotGCController
+ traffic *trafficService
 	backups      backupGate
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
  pgMaint *pgMaintenance
+ errLogs *errorGovernance
+ errorAttribution *errorAttributionService
+ errorAlerts *errorAlertService
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
  customerMetrics [2]customerAPIMetrics
  selfStore *Store
  billService *AnalyticsBillService
+ logExports *LogExportService
  selfJobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
@@ -206,12 +211,14 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	s.jobs=NewQueryJobs()
  s.jobs.gcScope=store.beginGCScope
  s.snapshotGC=newSnapshotGCController(o.SnapshotGC)
+ if o.Mode=="mirror"{s.traffic=newTrafficService(o.Source)}
  if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {
 		return nil, err
 	}
 	s.billService = billService
+ logExports,err:=NewLogExportService(store);if err!=nil{return nil,err};s.logExports=logExports
  if o.SelfRanking.Enabled{
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
@@ -220,6 +227,11 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
  }
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  if e:=s.initPGMaintenance();e!=nil{return nil,e}
+ if e:=s.initErrorGovernance();e!=nil{return nil,e}
+ if s.errLogs!=nil{
+  s.errorAttribution=newErrorAttributionService()
+  if source,e:=s.opt.Source.Identity();e==nil{s.errorAlerts=newErrorAlertService(s.errLogs.dir,source)}
+ }
  s.kube,err=newKubeConfigClient();if err!=nil{s.kubeError=err.Error()}
  s.routes(assets)
 	return s, nil
@@ -314,7 +326,13 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
   // session, even if the browser happens to possess both credentials.
   if embeddedRequested(r){
    if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
-   if !embeddedRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   if s.embeddedErrorAlertDelivery(r){
+    if !embeddedErrorAlertDeliveryRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if s.embeddedErrorOverview(r){
+    if !embeddedErrorOverviewRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if s.embeddedErrorGovernance(r){
+    if !embeddedErrorGovernanceRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+   }else if !embeddedRouteAllowed(r)&&!(embeddedBillWrite(s,r)&&embeddedBillMutation(r)){fail(w,403,"EMBED_READ_ONLY");return}
   }else if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
 			fail(w, 403, "ACTION_HEADER_REQUIRED")
@@ -362,7 +380,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/embed/ticket",s.issueEmbed)
  m.HandleFunc("POST "+apiPrefix+"/embed/session",s.exchangeEmbed)
 	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
-  role:="admin";if embeddedRequested(r){role="embed-readonly"}
+  role:="admin";if embeddedRequested(r){c,_:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now());role=embedRole(c)}
 		writeJSON(w, 200, map[string]string{"role": role, "mode": s.opt.Mode})
 	}))
 	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +388,7 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/traffic/trend",s.auth(s.trafficTrend))
  m.HandleFunc("GET "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/storage/gc",s.auth(s.snapshotGCAction))
  m.HandleFunc("GET "+apiPrefix+"/admin/resources/restart",s.auth(s.resourceRestartStatus))
@@ -377,12 +396,19 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports",s.auth(s.startLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports",s.auth(s.listLogExports))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}",s.auth(s.getLogExport))
+ m.HandleFunc("POST "+apiPrefix+"/log-exports/{id}/cancel",s.auth(s.cancelLogExport))
+ m.HandleFunc("DELETE "+apiPrefix+"/log-exports/{id}",s.auth(s.deleteLogExport))
+ m.HandleFunc("GET "+apiPrefix+"/log-exports/{id}/download",s.auth(s.downloadLogExport))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))
  m.HandleFunc("POST "+apiPrefix+"/bills",s.auth(s.createBill))
  m.HandleFunc("GET "+apiPrefix+"/bills",s.auth(s.listBills))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}",s.auth(s.getBill))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/cancel",s.auth(s.cancelBill))
+ m.HandleFunc("POST "+apiPrefix+"/bills/{id}/recover-publication",s.auth(s.recoverBillPublication))
  m.HandleFunc("POST "+apiPrefix+"/bills/{id}/void",s.auth(s.voidBill))
  m.HandleFunc("DELETE "+apiPrefix+"/bills/{id}",s.auth(s.deleteBill))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}/artifacts/{artifact}",s.auth(s.downloadBillArtifact))
@@ -429,6 +455,24 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/cancel",s.auth(s.cancelPGMaintenance))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance",s.auth(s.errorGovernanceStatus))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/audit",s.auth(s.errorCleanupAuditPage))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/clusters",s.auth(s.startErrorClusters))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/clusters/control",s.auth(s.controlErrorClusters))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/preview",s.auth(s.previewErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/start",s.auth(s.startErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/control",s.auth(s.controlErrorCleanup))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/rules",s.auth(s.saveErrorAutoRule))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/overview",s.auth(s.errorAttributionStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/overview",s.auth(s.startErrorAttribution))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/overview/cancel",s.auth(s.cancelErrorAttribution))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/drilldown",s.auth(s.startErrorDrilldown))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/drilldown/{job}",s.auth(s.errorDrilldownJob))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/drilldown/{job}/release",s.auth(s.releaseErrorDrilldown))
+ m.HandleFunc("GET "+apiPrefix+"/admin/error-governance/alerts",s.auth(s.errorAlertStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/error-governance/alerts/rules",s.auth(s.saveErrorAlertRule))
+ m.HandleFunc("POST "+apiPrefix+"/error-alert-delivery/claim",s.auth(s.claimErrorAlert))
+ m.HandleFunc("POST "+apiPrefix+"/error-alert-delivery/ack",s.auth(s.ackErrorAlert))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -716,6 +760,8 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 			if q.Category == "common" {
 				row["billing"] = explainBilling(row, s.currency())
 			}
+			// Governance fingerprints are internal, not opt-in log content.
+			if d:=detailFields(row);d[errorLabelKey]!=nil||d[errorCleanableKey]!=nil{delete(d,errorLabelKey);delete(d,errorCleanableKey);if raw,err:=json.Marshal(d);err==nil{row["detail"]=string(raw)}}
 			data = row
 		}
 	case "statistics", "rankings", "ranking":
@@ -1073,6 +1119,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Only after the exclusive data-root lock is acquired; this directory
  // contains query-generated disposable files, never manifest state.
  if e=cleanupRankScratch(root);e!=nil{return e}
+ if e=cleanupExportScratch(root);e!=nil{return e}
  if e = checkBootstrapFiles(root); e != nil { return e }
 	modePath := filepath.Join(root, "MODE")
 	if b, e := os.ReadFile(modePath); e == nil {
@@ -1125,8 +1172,9 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	}
  }
 	cfg=cfg.WithDefaults()
-	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
- if o.Mode=="mirror"{configureManagedGoMemory(resourceSample());configureResourceStrategy(o.ResourceStrategy)}
+	if e=validateOrdinaryBudget(configBudget(cfg),resourceSample());e!=nil{return e}
+ ConfigureProcessResources()
+ if o.Mode=="mirror"{configureResourceStrategy(o.ResourceStrategy)}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
@@ -1167,9 +1215,23 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
  // Bind before starting any background worker. The guard additionally
  // delays cache warming during startup; /healthz never acquires its lock.
  listener,e:=net.Listen("tcp",o.Listen);if e!=nil{return e}
+ // Resume only after the data root, resource stores and listener are ready.
+ // Both workers pin their snapshots before GC or HTTP can run.
+ defer func(){stop();shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.billService.Close(shutdown);e!=nil{log.Printf("analytics bill export shutdown: %v",e)}}()
+ if e=s.billService.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
+ if e=s.logExports.ResumeInterrupted(ctx,!s.activationBlocked());e!=nil{listener.Close();return e}
 	errc := make(chan error, 1)
 	go func() { errc <- server.Serve(listener) }()
  go s.runWarmGuard(ctx)
+ autoCleanupDone:=make(chan struct{})
+ go func(){defer close(autoCleanupDone);s.runErrorAutoScheduler(ctx)}()
+ defer func(){stop();<-autoCleanupDone}()
+ errorAlertsDone:=make(chan struct{})
+ go func(){defer close(errorAlertsDone);s.runErrorAlertScheduler(ctx)}()
+ defer func(){stop();<-errorAlertsDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();_ = s.waitErrorAttribution(shutdown)}()
+ logPruneDone:=make(chan struct{})
+ go func(){defer close(logPruneDone);s.logExports.runPrune(ctx)}()
+ defer func(){stop();<-logPruneDone;shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();if e:=s.logExports.Close(shutdown);e!=nil{log.Printf("analytics log export shutdown: %v",e)}}()
 	go s.runWarm(ctx)
  gcDone:=make(chan struct{})
  go func(){defer close(gcDone);s.runSnapshotGC(ctx)}()
@@ -1186,7 +1248,12 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
+  if waitErr:=s.logExports.Close(shutdown);e==nil{e=waitErr}
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
+  <-autoCleanupDone
+  <-errorAlertsDone
+  if waitErr:=s.waitErrorAttribution(shutdown);e==nil{e=waitErr}
+  if waitErr:=s.waitErrorCleanup(shutdown);e==nil{e=waitErr}
 		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e
 	case e := <-errc:

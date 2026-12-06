@@ -1,0 +1,79 @@
+name: Ops DingTalk release
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ops-site/dingtalk-miniapp/**'
+      - '.claude/skills/ops-site-dingtalk-publish/**'
+      - '.github/workflows/ops-dingtalk-release.yml'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Preview for device testing, or upload a version to DingTalk (not publish to employees)'
+        type: choice
+        required: true
+        default: preview
+        options:
+          - preview
+          - upload
+      confirm_upload:
+        description: 'Confirm uploading an app version to DingTalk'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ops-dingtalk-release
+  cancel-in-progress: false
+jobs:
+  build:
+    # Secrets are never used by pull_request jobs or feature branches.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check source and run mock regressions
+        working-directory: ops-site/dingtalk-miniapp
+        run: |
+          npm run lint
+          npm test
+      - name: Install pinned official CLI
+        run: |
+          npm install --global dingtalk-design-cli@1.0.10 dingtalk-miniapp-opensdk@1.0.8 --no-audit --no-fund
+          ding -v
+          echo "DINGTALK_SDK_MODULE=$(npm root -g)/dingtalk-miniapp-opensdk" >> "$GITHUB_ENV"
+      - name: Compile and preview or upload
+        env:
+          DINGTALK_API_BASE_URL: ${{ secrets.DINGTALK_API_BASE_URL }}
+          DINGTALK_CORP_ID: ${{ secrets.DINGTALK_CORP_ID }}
+          DINGTALK_MINI_APP_ID: ${{ secrets.DINGTALK_MINI_APP_ID }}
+          DINGTALK_API_TOKEN: ${{ secrets.DINGTALK_API_TOKEN }}
+          DINGTALK_RELEASE_ENGINE: sdk
+          RELEASE_OPERATION: ${{ inputs.operation || 'preview' }}
+          CONFIRM_UPLOAD: ${{ inputs.confirm_upload || false }}
+        run: |
+          set -Eeuo pipefail
+          bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh check
+          case "$RELEASE_OPERATION" in
+            preview)
+              bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh preview --page pages/home/index
+              ;;
+            upload)
+              if [[ "$CONFIRM_UPLOAD" != true ]]; then
+                echo "Explicit upload confirmation is required" >&2
+                exit 1
+              fi
+              bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Verify no temporary publishing files were tracked
+        if: always()
+        run: git diff --exit-code -- ops-site/dingtalk-miniapp
