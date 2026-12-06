@@ -57,3 +57,7 @@ CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不
 隔离测试环境中，先停止所有旧版本写入并备份数据库和相关卷；检查四列实际类型、nullable、default、索引/约束及行数/额度抽样。PostgreSQL 可用 `information_schema.columns` 按当前 schema 和 `table_name='users'` 查询；MySQL 同样按 `table_schema=DATABASE()` 查询。若为 32 位列，需先由 DBA 审核针对现有 schema 的 BIGINT 扩宽 DDL（保留原有 NULL/default/约束），在独立副本执行并比对四列数值与行数，确认后再启动候选。PostgreSQL ALTER TYPE 可能重写表并持有强锁；MySQL MODIFY COLUMN 可能重建表且需完整列定义。此处不提供未审阅生产 schema 的自动 DDL，不在真实生产库执行。回滚旧应用前验证其 AutoMigrate 不会将宽列改窄；不满足时仅恢复匹配的备份快照，不以旧版本直接连接已升级数据库。
 
 新增的 `TestMigrationSchemaStability/*/wallet_64bit_columns` 通过独立命名 fixture 表测试建表、超过 32 位的四列数值保留和重复 AutoMigrate；需在现有 SQLite、PostgreSQL、MySQL fixture 工作流实跑。不是生产升级已通过。
+
+## P9 PostgreSQL 日志统计保护（强制验收）
+
+修复集成时损坏的迁移器正则与重复代码：以原 sync 完整官版迁移器重建，保留 MySQL decimal 默认值、PG CHAR 长度及唯一约束处理，仅叠加已有 PG float 别名和默认值归一化。保留 AutoMigrate 和真实结构差异迁移，不自动执行 ANALYZE。真实 PG fixture 先验证 request_id varchar(32) 扩宽至 64，生成 8192 行独立数据，再执行一次定向 ANALYZE；连续三次无变更 AutoMigrate 必须无 DDL，四列 pg_stats 必须持续存在，精确 request_id 查询必须保持现有索引及 Index Cond。三次之间严禁重新 ANALYZE 或强制禁用顺序扫描来掩盖问题。fixture 是事务内迁移测试，不等于三个真实 Pod 重启。独立环境仍需实际三次重启、逐次检查 DDL/pg_stats/执行计划，以及对真实发生类型变更的字段在必要时定向 ANALYZE（维护窗口）。

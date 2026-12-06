@@ -56,10 +56,39 @@ func TestPrivateLogPostgresMigrationStability(t *testing.T) {
 	require.NoError(t, tx.Raw("SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = ? AND table_name = 'logs' AND column_name = 'request_id'", schema).Scan(&length).Error)
 	require.Equal(t, 64, length)
 
-	for range 2 {
+	// Populate enough distinct IDs for the planner to choose the real index.
+	// Every row lives in the rollback-only fixture schema.
+	require.NoError(t, tx.Exec(`
+INSERT INTO logs (id, request_id, upstream_request_id, usage_backfill_status, frt_ms)
+SELECT n + 1, 'fixture-id-' || n, 'fixture-upstream-' || n,
+       CASE WHEN n % 2 = 0 THEN 'pending' ELSE 'done' END, n::double precision
+FROM generate_series(1, 8192) AS n`).Error)
+	require.NoError(t, tx.Exec("ANALYZE logs (request_id, upstream_request_id, usage_backfill_status, frt_ms)").Error)
+	assertStatsAndIndex := func() {
+		t.Helper()
+		var columns []string
+		require.NoError(t, tx.Raw(`
+SELECT attname FROM pg_stats
+WHERE schemaname = ? AND tablename = 'logs' AND inherited = false
+  AND attname IN ('request_id', 'upstream_request_id', 'usage_backfill_status', 'frt_ms')
+ORDER BY attname`, schema).Scan(&columns).Error)
+		require.Equal(t, []string{"frt_ms", "request_id", "upstream_request_id", "usage_backfill_status"}, columns,
+			"planner statistics must survive unchanged-schema migrations")
+
+		var plan []string
+		require.NoError(t, tx.Raw("EXPLAIN (COSTS OFF) SELECT id FROM logs WHERE request_id = ?", "fixture-id-not-present").Scan(&plan).Error)
+		text := strings.Join(plan, "\n")
+		require.Contains(t, text, "idx_logs_request_id")
+		require.Contains(t, text, "Index Cond:")
+		require.NotContains(t, text, "Seq Scan on logs")
+	}
+	assertStatsAndIndex()
+	for range 3 {
 		recorder.reset()
 		require.NoError(t, tx.AutoMigrate(&Log{}))
 		require.Empty(t, recorder.schemaMutations(), "an unchanged log schema must not be rewritten at every startup")
+		// No ANALYZE between these passes: it would hide lost statistics.
+		assertStatsAndIndex()
 	}
 
 	var saved Log

@@ -5,6 +5,9 @@ on:
     paths:
       - 'model/log_usage_*.go'
       - 'model/main.go'
+      - 'model/migration_dialector*.go'
+      - 'model/postgres_migrator_test.go'
+      - 'model/private_log_postgres_migration_test.go'
       - 'model/log.go'
       - 'model/quota_reserve*.go'
       - 'model/token_cache.go'
@@ -83,4 +86,4 @@ jobs:
         env:
           TEST_POSTGRES_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/fixture?sslmode=disable
           TEST_MYSQL_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/fixture?parseTime=true&clientFoundRows=true
-        run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability)'
+        run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability|PostgresDialector)'
