@@ -263,7 +263,8 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   const errorDoc=await activeDocument(mobileFrame)
   const errorBoot=await errorDoc.evaluate(()=>window.boot)
   await tabbar.getByRole('button',{name:'经营总览',exact:true}).click()
-  await errorDoc.waitForFunction(()=>window.active===false)
+  // A hidden iframe may stop animation frames while it handles deactivation.
+  await errorDoc.waitForFunction(()=>window.active===false,undefined,{polling:100})
   await tabbar.getByRole('button',{name:'错误监控',exact:true}).click()
   await eventually(async()=>await mobileFrame.count()===1&&(await mobileFrame.getAttribute('src'))?.includes('page=error-overview'))
   assert.equal(await (await activeDocument(mobileFrame)).evaluate(()=>window.boot),errorBoot,'monitoring overview must reuse its own scoped frame')
