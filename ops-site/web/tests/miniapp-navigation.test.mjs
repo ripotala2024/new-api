@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH, ERROR_OVERVIEW_PATH, mobileMonitorPath, mobileAnalysisItems, mobileAnalysisNavItem, mobileAnalysisActiveId } from '../src/app/miniapp-nav.ts'
+import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH, ERROR_OVERVIEW_PATH, canReadErrorOverview, mobileMonitorPath, mobileAnalysisItems, mobileAnalysisNavItem, mobileAnalysisActiveId } from '../src/app/miniapp-nav.ts'
 
 const all = [
   { id: 'analytics-overview', path: '/analytics/embed?page=overview', title: '经营总览', level: 'read' },
@@ -46,10 +46,18 @@ test('analysis combines only authorized log and rank paths', () => {
   assert.deepEqual(miniappMoreGroups([{group:'日志与监控',order:1,items:[rank,logs,all[5]]}]),[{group:'日志与监控',order:1,items:[all[5]]}])
 })
 
-test('monitor defaults to overview only with the existing governance grant', () => {
+test('monitor defaults to overview with errmon read or write, or the existing root grant', () => {
   const normal = all.filter(item => item.id !== 'analytics-error-governance')
   assert.equal(miniappTabs(normal)[1].path, '/f/latmon/')
   assert.equal(mobileMonitorPath(normal, '/f/latmon/'), '/f/latmon/')
+  for(const level of ['read','write']){
+    assert.equal(miniappTabs(normal,level)[1].path,ERROR_OVERVIEW_PATH)
+    assert.equal(mobileMonitorPath(normal,'/f/latmon/',level),ERROR_OVERVIEW_PATH)
+    assert.equal(canReadErrorOverview(level),true)
+  }
+  assert.equal(canReadErrorOverview(''),false)
+  assert.equal(canReadErrorOverview('invalid'),false)
+  assert.equal(miniappTabs([all[5]],'read')[1].path,'')
   assert.equal(mobileMonitorPath(all, '/f/latmon/'), ERROR_OVERVIEW_PATH)
   assert.equal(miniappTabs([all[5]])[1].path, '')
   assert.equal(miniappTabs(all.map(item => item.id === 'analytics-error-governance' ? {...item, level:'read'} : item))[1].path, '/f/latmon/')

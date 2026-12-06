@@ -18,7 +18,7 @@ import { decodeRoute, parseRoute, routeHash, type Route } from './route'
 
 const keepaliveIntervalMs = 5 * 60 * 1000
 
-function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, hasOpsSites: boolean) {
+function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, hasOpsSites: boolean, errmonLevel?: string) {
   if (route.path === linkedViewPath) {
     const existing = items.find((item) => item.id === 'linked-sites')
     if (existing) return existing
@@ -34,7 +34,7 @@ function matchNavItem(items: NavItem[], route: Route, hasLinkedSites: boolean, h
     nativeId = route.query.get('kind') === 'availability' ? 'probe-availability' : 'probe-intelligence'
   } else if (route.path === '/analytics/embed') {
     const page = route.query.get('page')
-    if (page === 'error-overview') return canOpenErrorOverview(items) ? items.find(item => item.id === 'error-monitor') : undefined
+    if (page === 'error-overview') return canOpenErrorOverview(items, errmonLevel) ? items.find(item => item.id === 'error-monitor') : undefined
     nativeId =
       page === 'rank'
         ? 'analytics-rank'
@@ -107,7 +107,8 @@ export function App() {
   const hasLinkedSites = Boolean(me?.has_linked_sites)
   const hasOpsSites = Boolean(me?.has_ops_sites) || items.some((item) => item.id === 'ops-sites')
   const requestedRoute = useMemo(() => parseRoute(rawRoute), [rawRoute])
-  const matchedItem = matchNavItem(items, requestedRoute, hasLinkedSites, hasOpsSites)
+  const errmonLevel = me?.perms?.errmon
+  const matchedItem = matchNavItem(items, requestedRoute, hasLinkedSites, hasOpsSites, errmonLevel)
   // hash 为空或不可访问时落到第一个可访问的导航项；若仅分配了关联系统则直接进入关联系统视图。
   const fallbackLinkedItem = useMemo<NavItem | undefined>(
     () => (hasLinkedSites ? { id: 'linked-sites', title: '关联系统', path: linkedViewPath, level: 'read' } : undefined),
@@ -122,7 +123,7 @@ export function App() {
   const nativePage = nativeCandidate && nativeCandidate.navId === activeItem?.id ? nativeCandidate : undefined
   const analyticsActive = !!nativePage && route.path === '/analytics/embed'
   const monitorOverviewActive = analyticsActive && route.query.get('page') === 'error-overview'
-  const hasAnalytics = items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills','analytics-error-governance'].includes(item.id))
+  const hasAnalytics = canOpenErrorOverview(items, errmonLevel) || items.some(item => ['analytics-overview','analytics-rank','analytics-logs','analytics-bills','analytics-error-governance'].includes(item.id))
 
   const isLinkedView = activeItem?.id === 'linked-sites'
   const showLinkedTabs = hasLinkedSites && activeItem?.id !== 'ops-sites' && linkedSites.length > 0 && (!miniapp || isLinkedView)
@@ -321,7 +322,7 @@ export function App() {
             open={drawerOpen}
             superAdmin={superAdmin}
             me={me}
-            onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path) : item.path)}
+            onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path, errmonLevel) : item.path)}
             onLogout={logout}
           />}
           {!miniapp && drawerOpen && (
@@ -442,8 +443,8 @@ export function App() {
               </div>
             )}
 
-            {miniapp ? <MiniappTabbar items={items} activeId={activeItem?.id} navRef={bottomNavRef} navigate={navigate} /> :
-              <MobileTabbar items={mobileItems} activeId={mobileAnalysisActiveId(activeItem?.id)} navRef={bottomNavRef} onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path) : item.path)} />}
+            {miniapp ? <MiniappTabbar items={items} errmonLevel={errmonLevel} activeId={activeItem?.id} navRef={bottomNavRef} navigate={navigate} /> :
+              <MobileTabbar items={mobileItems} activeId={mobileAnalysisActiveId(activeItem?.id)} navRef={bottomNavRef} onNavigate={(item) => navigate(narrow && item.id === 'error-monitor' ? mobileMonitorPath(items, item.path, errmonLevel) : item.path)} />}
           </main>
         </div>
       </FeedbackProvider>

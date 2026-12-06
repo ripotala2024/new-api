@@ -8,6 +8,9 @@ on:
       - 'model/migration_dialector*.go'
       - 'model/postgres_migrator_test.go'
       - 'model/private_log_postgres_migration_test.go'
+      - 'model/auth_cache_integrity*.go'
+      - 'model/system*task*.go'
+      - 'model/sensitive_word_migration*.go'
       - 'model/log.go'
       - 'model/ranking*.go'
       - 'model/quota_reserve*.go'
@@ -73,6 +76,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+            pluginkit/go.sum
       - name: SQLite receipt, rollback, idempotency and upgrade fixtures
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
       - name: Qiniu channel and task inventory on SQLite, PostgreSQL and MySQL
@@ -96,11 +100,22 @@ jobs:
         env:
           USAGE_RECOVERY_MYSQL_TEST_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/fixture?parseTime=true&clientFoundRows=true
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
-      - name: Upstream schema stability and private PostgreSQL log upgrade
+      - name: Upstream schema, auth cache, and system task upgrade fixtures
         env:
           TEST_POSTGRES_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/fixture?sslmode=disable
           TEST_MYSQL_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports['3306'] }})/fixture?parseTime=true&clientFoundRows=true
-        run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability)'
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/model-upgrade-fixtures.log"
+          go test -count=1 -v ./model \
+            -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability|AuthCacheIntegrityDatabaseMatrix|SystemTaskHistoryDatabaseMatrix|DeleteFinishedSystemTasksDatabaseMatrix|MigrateSensitiveWords)' \
+            | tee "$log"
+          for fixture in AuthCacheIntegrityDatabaseMatrix SystemTaskHistoryDatabaseMatrix DeleteFinishedSystemTasksDatabaseMatrix MigrateSensitiveWords MigrateSensitiveWordsWithoutWords; do
+            for database in sqlite mysql postgres; do
+              grep -Eq "^[[:space:]]+--- PASS: Test${fixture}/${database} " "$log"
+            done
+          done
       - name: PostgreSQL migration mock regression
         run: go test -count=1 -v ./model -run '^TestPostgresDialector_'
       - name: SQLite, PostgreSQL and MySQL log export and archive identity fixtures

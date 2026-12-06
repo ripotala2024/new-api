@@ -37,6 +37,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+            pluginkit/go.sum
 
       - name: Check management script syntax
         run: |
@@ -59,6 +60,10 @@ jobs:
         working-directory: tokenkit
         run: go vet ./...
 
+      - name: Vet pluginkit independently
+        working-directory: pluginkit
+        run: go vet ./...
+
       - name: Build root module
         run: go build ./...
 
@@ -70,6 +75,10 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Build pluginkit independently
+        working-directory: pluginkit
+        run: go build ./...
+
       - name: Test private cross-service route registration
         shell: bash
         run: |
@@ -77,7 +86,7 @@ jobs:
           go test -mod=readonly -count=1 -v ./router -run '^TestUpstreamPrivateRouteContract$' | tee "$RUNNER_TEMP/private-route-contract.log"
           grep -q '^--- PASS: TestUpstreamPrivateRouteContract ' "$RUNNER_TEMP/private-route-contract.log"
 
-      - name: Test root, relaykit, and tokenkit modules
+      - name: Test root, relaykit, tokenkit, and pluginkit modules
         run: make test
 
   frontend:

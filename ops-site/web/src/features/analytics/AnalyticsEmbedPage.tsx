@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
 import { useAnalyticsFrames, type FramePage } from './useAnalyticsFrames'
 import { useApp } from '../../app/context'
+import { canReadErrorOverview } from '../../app/miniapp-nav'
 import type { Route } from '../../app/route'
 import { Icon } from '../../components/Icon'
 import { Badge, Btn, ErrorBanner, Panel, Skeleton } from '../../components/ui'
@@ -89,7 +90,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
     return `/analytics/embed?${params.toString()}`
   }, [canEmbed, effectiveStation, page])
 
-  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => (p==='error-governance'||p==='error-overview') ? me?.is_super_admin===true && levelOf('analytics-error-governance')==='write' : Boolean(levelOf('analytics-' + p)) })
+  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => p==='error-overview' ? canReadErrorOverview(levelOf('errmon'), me?.is_super_admin===true && levelOf('analytics-error-governance')==='write') : p==='error-governance' ? me?.is_super_admin===true && levelOf('analytics-error-governance')==='write' : Boolean(levelOf('analytics-' + p)) })
   const current = pool.activeFrame
   const frameLoading = pool.checking && !current || current?.state === 'loading' && !current.loadedAt || current?.state === 'expired'
 

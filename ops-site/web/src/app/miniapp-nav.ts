@@ -2,15 +2,20 @@ import type { NavGroup, NavItem } from './nav'
 
 export const ERROR_OVERVIEW_PATH = '/analytics/embed?page=error-overview'
 
-// Only the server's super-admin-only governance entry authorizes this
-// separate, narrower overview route; the server verifies it again.
-export function canOpenErrorOverview(items: NavItem[]) {
-  return items.some(item => item.id === 'error-monitor') &&
-    items.some(item => item.id === 'analytics-error-governance' && item.level === 'write')
+// Overview is non-destructive: use the existing errmon read/write permission.
+// The governance nav item remains a super-admin-only fallback, and the
+// server verifies the corresponding permission on every describe/ticket.
+export function canReadErrorOverview(errmonLevel?: string, rootGovernance = false) {
+  return errmonLevel === 'read' || errmonLevel === 'write' || rootGovernance
 }
 
-export function mobileMonitorPath(items: NavItem[], fallback: string) {
-  return canOpenErrorOverview(items) ? ERROR_OVERVIEW_PATH : fallback
+export function canOpenErrorOverview(items: NavItem[], errmonLevel?: string) {
+  return items.some(item => item.id === 'error-monitor') &&
+    canReadErrorOverview(errmonLevel, items.some(item => item.id === 'analytics-error-governance' && item.level === 'write'))
+}
+
+export function mobileMonitorPath(items: NavItem[], fallback: string, errmonLevel?: string) {
+  return canOpenErrorOverview(items, errmonLevel) ? ERROR_OVERVIEW_PATH : fallback
 }
 
 export const MINIAPP_MORE_PATH = '/miniapp/more'
@@ -46,11 +51,11 @@ export function miniappDefaultPath(items: NavItem[]) {
   return items.find(item => item.id === 'analytics-overview')?.path || MINIAPP_MORE_PATH
 }
 
-export function miniappTabs(items: NavItem[]) {
+export function miniappTabs(items: NavItem[], errmonLevel?: string) {
   return [
     ...MINIAPP_PRIMARY.map(tab => ({
       ...tab,
-      path: tab.id === 'error-monitor' ? mobileMonitorPath(items, items.find(item => item.id === tab.id)?.path || '') : tab.id === 'analytics-logs' ? mobileAnalysisNavItem(items)?.path || '' : items.find(item => item.id === tab.id)?.path || '',
+      path: tab.id === 'error-monitor' ? mobileMonitorPath(items, items.find(item => item.id === tab.id)?.path || '', errmonLevel) : tab.id === 'analytics-logs' ? mobileAnalysisNavItem(items)?.path || '' : items.find(item => item.id === tab.id)?.path || '',
       unavailable: '未授权',
     })),
     { id: 'assistant', label: '助手', title: '助手暂未开放', icon: 'assistant', path: '', unavailable: '暂未开放' } as const,

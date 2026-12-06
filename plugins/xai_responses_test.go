@@ -616,11 +616,11 @@ func TestYunwuLiteKeepsItsOwnPricingAcrossSubmitAndPoll(t *testing.T) {
 	plugin := newXAIPlugin(t)
 	const yunwu = "grok-imagine-video1.5-lite"
 	const official = "grok-imagine-video-1.5-lite"
-	expression, ok := billing_setting.ResolveTaskBillingExpr("xai", yunwu, official)
+	expression, _, ok := billing_setting.ResolveTaskBillingExpr("xai", yunwu, official)
 	require.True(t, ok)
 	assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(yunwu))
 	assert.Equal(t, billing_setting.BillingModeRatio, billing_setting.GetBillingMode(official))
-	_, ok = billing_setting.ResolveTaskBillingExpr("xai", official, official)
+	_, _, ok = billing_setting.ResolveTaskBillingExpr("xai", official, official)
 	assert.False(t, ok)
 	schema, _ := plugin.Meta.UsageForModel(yunwu)
 	require.NoError(t, billing_setting.SmokeTestTaskExpr(expression, schema))
