@@ -373,6 +373,10 @@ func DeleteHistoryLogs(c *gin.Context) {
 	// 上游删除了 model.DeleteOldLog（循环版），只保留单批次的 DeleteOldLogBatch，
 	// 并把循环挪进了异步系统任务。本处理器与其路由是我方自有实现，故把循环内联到此处。
 	ctx := c.Request.Context()
+	if err := model.PrepareBillLogCleanup(ctx, targetTimestamp); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	const deleteBatchSize = 100
 	var count int64
 	for {

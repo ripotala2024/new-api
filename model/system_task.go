@@ -15,7 +15,9 @@ const (
 	SystemTaskStatusRunning   SystemTaskStatus = "running"
 	SystemTaskStatusSucceeded SystemTaskStatus = "succeeded"
 	SystemTaskStatusFailed    SystemTaskStatus = "failed"
+	SystemTaskStatusCanceled  SystemTaskStatus = "canceled"
 
+	SystemTaskTypeBillExport     = "bill_export"
 	SystemTaskTypeLogCleanup     = "log_cleanup"
 	SystemTaskTypeChannelTest    = "channel_test"
 	SystemTaskTypeModelUpdate    = "model_update"
@@ -90,6 +92,10 @@ func GenerateSystemTaskID() (string, error) {
 }
 
 func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, error) {
+	return createSystemTask(DB, taskType, payload, state)
+}
+
+func createSystemTask(db *gorm.DB, taskType string, payload any, state any) (*SystemTask, error) {
 	taskID, err := GenerateSystemTaskID()
 	if err != nil {
 		return nil, err
@@ -112,7 +118,7 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 		State:     stateText,
 	}
 
-	if err := DB.Create(task).Error; err != nil {
+	if err := db.Create(task).Error; err != nil {
 		return nil, err
 	}
 	return task, nil
@@ -178,7 +184,7 @@ func FindEarliestPendingSystemTasks(taskTypes []string) (map[string]*SystemTask,
 type SystemTaskFilter struct {
 	Scope  string           `form:"scope" binding:"omitempty,oneof=active history"`
 	Type   string           `form:"type" binding:"max=64"`
-	Status SystemTaskStatus `form:"status" binding:"omitempty,oneof=pending running succeeded failed"`
+	Status SystemTaskStatus `form:"status" binding:"omitempty,oneof=pending running succeeded failed canceled"`
 }
 
 func (filter SystemTaskFilter) query() *gorm.DB {
@@ -187,7 +193,7 @@ func (filter SystemTaskFilter) query() *gorm.DB {
 	case "active":
 		query = query.Where("status IN ?", activeSystemTaskStatuses())
 	case "history":
-		query = query.Where("status IN ?", []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed})
+		query = query.Where("status IN ?", []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed, SystemTaskStatusCanceled})
 	}
 	if filter.Type != "" {
 		query = query.Where("type = ?", filter.Type)
@@ -228,7 +234,10 @@ func DeleteSystemTaskHistory(filter SystemTaskFilter) (int64, error) {
 		newestID = max(newestID, id)
 	}
 	filter.Scope = "history"
-	result := filter.query().Where("id < ? AND id NOT IN ?", newestID, latestIDs).Delete(&SystemTask{})
+	// Bill exports use system task rows as authoritative status for historical
+	// artifacts and retries. Generic scheduler-history cleanup must not remove them.
+	result := filter.query().Where("type <> ?", SystemTaskTypeBillExport).
+		Where("id < ? AND id NOT IN ?", newestID, latestIDs).Delete(&SystemTask{})
 	return result.RowsAffected, result.Error
 }
 
@@ -442,12 +451,16 @@ func ReleaseSystemTaskLock(taskID string, lockedBy string) error {
 }
 
 func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, resultPayload any, errorMessage string) error {
+	return finishSystemTask(DB, taskID, lockedBy, status, resultPayload, errorMessage)
+}
+
+func finishSystemTask(db *gorm.DB, taskID string, lockedBy string, status SystemTaskStatus, resultPayload any, errorMessage string) error {
 	resultText, err := marshalSystemTaskJSON(resultPayload)
 	if err != nil {
 		return err
 	}
 	now := common.GetTimestamp()
-	result := DB.Model(&SystemTask{}).
+	result := db.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
 		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
 		Updates(map[string]any{
@@ -463,7 +476,7 @@ func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, r
 	if result.RowsAffected == 0 {
 		return ErrSystemTaskLockLost
 	}
-	return ReleaseSystemTaskLock(taskID, lockedBy)
+	return db.Where("task_id = ? AND locked_by = ?", taskID, lockedBy).Delete(&SystemTaskLock{}).Error
 }
 
 func (task *SystemTask) DecodePayload(v any) error {

@@ -400,6 +400,8 @@ func migrateDB() error {
 		&SystemInstance{},
 		&SystemTask{},
 		&SystemTaskLock{},
+		&BillExport{},
+		&BillLogCoverage{},
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
