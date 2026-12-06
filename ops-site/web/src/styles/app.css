@@ -169,3 +169,18 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
  [data-balance-tone="good"]{color:#059669;-webkit-text-fill-color:currentColor}
  [data-balance-tone="bad"]{color:#e11d48;-webkit-text-fill-color:currentColor}
 }
+
+/* Shared ops overlays and cards must fit the actual WebView height. */
+.ops-viewport-modal,.ops-viewport-confirm{min-height:0;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:hidden}
+.ops-overlay-body{-webkit-overflow-scrolling:touch;min-width:0}
+@media(max-width:767px){
+ .ops-viewport-modal,.ops-viewport-confirm{max-width:100%}
+ .ops-viewport-modal>header,.ops-viewport-modal>footer{padding:8px 12px;gap:6px}
+ .ops-viewport-modal>header h3{font-size:15px}
+ .ops-overlay-body{padding:12px}
+}
+@media(max-height:420px){
+ .ding-miniapp-analytics-content:not([hidden]){gap:4px;padding:4px}
+ .ding-miniapp-analytics-toolbar{gap:3px}
+ .ops-viewport-confirm>footer{margin-top:5px;padding:6px 10px}
+}

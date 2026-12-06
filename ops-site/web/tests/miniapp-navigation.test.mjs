@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH } from '../src/app/miniapp-nav.ts'
+import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH, mobileAnalysisItems, mobileAnalysisNavItem, mobileAnalysisActiveId } from '../src/app/miniapp-nav.ts'
 
 const all = [
   { id: 'analytics-overview', path: '/analytics/embed?page=overview', title: '经营总览', level: 'read' },
@@ -12,7 +12,7 @@ const all = [
 ]
 test('fixed six tabs, authorized H5 paths only, assistant reserved', () => {
   const tabs = miniappTabs(all)
-  assert.deepEqual(tabs.map(tab => tab.label), ['首页','监控','余额','日志','助手','更多'])
+  assert.deepEqual(tabs.map(tab => tab.label), ['首页','监控','余额','分析','助手','更多'])
   assert.deepEqual(tabs.slice(0,4).map(tab => tab.path), all.slice(0,4).map(item => item.path))
   assert.equal(tabs[4].path,'')
   assert.equal(tabs[5].path,MINIAPP_MORE_PATH)
@@ -31,4 +31,17 @@ test('more lists only the remaining permission-filtered items', () => {
   const groups = [{ group:'运营',order:1,items:all.slice(0,1) },{ group:'系统',order:2,items:all.slice(1) }]
   assert.deepEqual(miniappMoreGroups(groups),[{ group:'系统',order:2,items:[all[4],all[5]] }])
   assert.equal(groups[1].items.length,5,'input nav stays unchanged')
+})
+
+test('analysis combines only authorized log and rank paths', () => {
+  const rank = { id:'analytics-rank', path:'/analytics/embed?page=rank', title:'分类排行', level:'read' }
+  const logs = all[3]
+  assert.deepEqual(mobileAnalysisItems([rank,logs]),[logs,rank])
+  assert.equal(miniappTabs([rank,logs])[3].path,logs.path)
+  assert.equal(miniappTabs([rank])[3].path,rank.path)
+  assert.equal(miniappTabs([])[3].path,'')
+  assert.equal(mobileAnalysisNavItem([rank]).title,'分析')
+  assert.equal(mobileAnalysisActiveId(rank.id),logs.id)
+  assert.equal(miniappActiveTab(rank.id),logs.id)
+  assert.deepEqual(miniappMoreGroups([{group:'日志与监控',order:1,items:[rank,logs,all[5]]}]),[{group:'日志与监控',order:1,items:[all[5]]}])
 })

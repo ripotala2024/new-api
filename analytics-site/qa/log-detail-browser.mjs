@@ -71,6 +71,14 @@ try{
  const mobileConsume=mobileList.getByTestId('log-mobile-row').filter({hasText:'alice'}).filter({hasText:'消费'}).first()
  for(const field of ['created_at','model_name','username','type','quota','channel_id'])assert.ok(await mobileConsume.getByTestId('log-copy-'+field).isVisible(),field)
  assert.equal(await page.getByTestId('log-table').count(),0)
+ const tokenStrip=mobileConsume.getByTestId('log-mobile-tokens')
+ for(const [key,value] of [['prompt_tokens','100'],['completion_tokens','25'],['cache_tokens','20']]){
+  const token=tokenStrip.getByTestId('log-copy-'+key)
+  assert.equal(await token.innerText(),value)
+  assert.equal(await token.locator('svg').count(),1)
+ }
+ await tokenStrip.getByTestId('log-copy-cache_tokens').click()
+ await page.waitForFunction(async()=>await navigator.clipboard.readText()==='20')
  await mobileConsume.locator('summary').click()
  await mobileConsume.getByTestId('log-copy-upstream_request_id').click()
  await page.waitForFunction(async()=>await navigator.clipboard.readText()==='up-2')
