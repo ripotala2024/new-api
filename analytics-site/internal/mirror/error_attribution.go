@@ -151,7 +151,7 @@ func(s *Store) errorAttributionOverview(ctx context.Context,m Manifest,start,end
 }
 
 func(s *Server) errorAttributionStatus(w http.ResponseWriter,r *http.Request){
- if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorOverviewAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  a:=s.errorAttribution
  if a==nil||s.store==nil{writeJSON(w,200,map[string]any{"available":false});return}
  m:=s.store.Current()
@@ -160,7 +160,7 @@ func(s *Server) errorAttributionStatus(w http.ResponseWriter,r *http.Request){
 }
 
 func(s *Server) startErrorAttribution(w http.ResponseWriter,r *http.Request){
- if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorOverviewAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  a:=s.errorAttribution
  if a==nil||s.store==nil{fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var body struct{Start int64 `json:"start"`;End int64 `json:"end"`}

@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {getJSON,describeError} from '../../lib/api'
 
-export type FramePage='overview'|'rank'|'logs'|'bills'|'error-governance'
+export type FramePage='overview'|'rank'|'logs'|'bills'|'error-governance'|'error-overview'
 export type FrameDescriptor={origin:string;revision:string;station_id:string}
 export type CachedFrame={
  id:string;scope:string;page:FramePage;src:string;title:string

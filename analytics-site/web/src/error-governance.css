@@ -30,3 +30,15 @@
 @media(max-width:640px){
  .error-governance table th,.error-governance table td{padding:9px 10px}
 }
+
+/* Read-only mobile monitoring view: do not force wide governance tables. */
+.error-overview-only{min-width:0;max-width:100%}
+.error-overview-only table{width:100%;min-width:0;table-layout:fixed}
+.error-overview-only th,.error-overview-only td{white-space:normal;overflow-wrap:anywhere;padding:8px 6px}
+.error-overview-only input[type="datetime-local"]{max-width:100%;width:100%}
+.error-overview-only label{max-width:100%;min-width:0}
+@media(max-width:640px){
+ .error-overview-only .ea-distribution th,.error-overview-only .ea-distribution td{font-size:12px}
+ .error-overview-only [data-testid="error-drilldown"]{padding:10px}
+ .error-overview-only [data-testid="error-drilldown"] th,.error-overview-only [data-testid="error-drilldown"] td{font-size:11px}
+}

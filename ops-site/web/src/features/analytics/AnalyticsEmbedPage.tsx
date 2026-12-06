@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
 import { useAnalyticsFrames, type FramePage } from './useAnalyticsFrames'
 import { useApp } from '../../app/context'
+import { useNarrow } from '../../lib/useMediaQuery'
 import type { Route } from '../../app/route'
 import { Icon } from '../../components/Icon'
 import { Badge, Btn, ErrorBanner, Panel, Skeleton } from '../../components/ui'
@@ -27,6 +28,7 @@ const pageTitles: Record<AnalyticsPageKey, string> = {
   bills: '账单中心',
   logs: '日志查询',
   'error-governance': '错误归因',
+  'error-overview': '错误概览',
 }
 
 const STORAGE_KEY = 'ops.analytics.selectedStation'
@@ -49,7 +51,7 @@ function writeSavedStation(id: string) {
 }
 
 function parsePageKey(raw: string | null): AnalyticsPageKey {
-  if (raw === 'rank' || raw === 'bills' || raw === 'logs' || raw === 'error-governance') return raw
+  if (raw === 'rank' || raw === 'bills' || raw === 'logs' || raw === 'error-governance' || raw === 'error-overview') return raw
   return 'overview'
 }
 
@@ -57,6 +59,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
   const { navigate, levelOf, refreshToken, miniapp, me } = useApp()
   const canConfigOperate = Boolean(levelOf('datasource-operate'))
   const page = parsePageKey(route.query.get('page'))
+  const compactOverview = useNarrow() && page === 'error-overview'
   const title = pageTitles[page]
   const stationsState = useRemote('analytics-stations', (signal) => getJSON<StationsResponse>('/api/stations', { signal }), { enabled: active })
   const stations = stationsState.data?.stations ?? []
@@ -78,7 +81,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
     return stations.find((st) => st.is_default) || stations[0]
   }, [stations, selectedId])
 
-  const useEnvFallback = page !== 'error-governance' && !effectiveStation?.analytics_configured && envConfigured && !stations.some((st) => st.analytics_configured)
+  const useEnvFallback = page !== 'error-governance' && page !== 'error-overview' && !effectiveStation?.analytics_configured && envConfigured && !stations.some((st) => st.analytics_configured)
   const canEmbed = Boolean(effectiveStation?.analytics_configured || useEnvFallback)
 
   const embedSrc = useMemo(() => {
@@ -88,7 +91,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
     return `/analytics/embed?${params.toString()}`
   }, [canEmbed, effectiveStation, page])
 
-  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => p==='error-governance' ? me?.is_super_admin===true && levelOf('analytics-error-governance')==='write' : Boolean(levelOf('analytics-' + p)) })
+  const pool = useAnalyticsFrames({ scope: embedSrc, page, title: `${effectiveStation?.name ?? '分析站'} · ${title}`, active, refreshToken, permitted: p => (p==='error-governance'||p==='error-overview') ? me?.is_super_admin===true && levelOf('analytics-error-governance')==='write' : Boolean(levelOf('analytics-' + p)) })
   const current = pool.activeFrame
   const frameLoading = pool.checking && !current || current?.state === 'loading' && !current.loadedAt || current?.state === 'expired'
 
@@ -167,7 +170,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
       {/* Keep the container and each keyed iframe mounted across navigation.
           Inactive entries are invisible and get an explicit sleep message. */}
       <div hidden={!canEmbed || !active} data-testid="analytics-frame-pool" className={miniapp ? 'ding-miniapp-frame-pool' : undefined}>
-        <Panel className={miniapp ? 'ding-miniapp-analytics-panel relative overflow-hidden' : 'relative min-h-[calc(100vh-9rem)] overflow-hidden'} bodyClassName={miniapp ? 'ding-miniapp-analytics-body' : 'h-[calc(100vh-9rem)] min-h-[600px]'}>
+        <Panel className={miniapp ? 'ding-miniapp-analytics-panel relative overflow-hidden' : compactOverview ? 'relative overflow-hidden' : 'relative min-h-[calc(100vh-9rem)] overflow-hidden'} bodyClassName={miniapp ? 'ding-miniapp-analytics-body' : compactOverview ? 'h-[calc(100dvh-14rem)] min-h-[280px]' : 'h-[calc(100vh-9rem)] min-h-[600px]'}>
           {frameLoading && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/85 text-sm text-muted">
               <span className="mr-2 size-4 animate-spin rounded-full border-2 border-slate-300 border-t-accent" />
@@ -188,7 +191,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
               aria-hidden={current?.id !== frame.id}
               tabIndex={current?.id === frame.id ? 0 : -1}
               style={{ display: current?.id === frame.id ? 'block' : 'none' }}
-              className={miniapp ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : 'h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]'}
+              className={miniapp ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : compactOverview ? 'h-full min-h-0 w-full border-0 bg-[#f3f6fa]' : 'h-full min-h-[600px] w-full border-0 bg-[#f3f6fa]'}
               referrerPolicy="no-referrer"
             />
           ))}
@@ -203,7 +206,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
                 : '尚未配置可用的分析站嵌入参数'}
             </div>
             <p className="text-muted">
-              {page === 'error-governance' && '错误归因必须明确绑定运营站点，不能使用全局地址兜底。'}请前往「系统与运维 → 数据源设置 → 运营站点」编辑该站点，填写对应分析站的 HTTPS 根地址（如{' '}
+              {(page === 'error-governance'||page === 'error-overview') && '错误归因必须明确绑定运营站点，不能使用全局地址兜底。'}请前往「系统与运维 → 数据源设置 → 运营站点」编辑该站点，填写对应分析站的 HTTPS 根地址（如{' '}
               <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">https://analytics.example.com</code>
               ）；分析站 v2 嵌入协议会自动复用该站点的管理员 SK 与 UID 签发会话。
             </p>

@@ -134,7 +134,7 @@ func(s *Store) errorAttributionDrill(ctx context.Context,m Manifest,r errorDrill
 }
 
 func(s *Server) startErrorDrilldown(w http.ResponseWriter,r *http.Request){
- if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorOverviewAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  a:=s.errorAttribution
  if a==nil||s.store==nil||s.jobs==nil||s.activationBlocked(){fail(w,409,"ERROR_GOVERNANCE_UNAVAILABLE");return}
  var b errorDrillRequest
@@ -156,7 +156,7 @@ func(s *Server) startErrorDrilldown(w http.ResponseWriter,r *http.Request){
  writeJSON(w,202,job)
 }
 func(s *Server) errorDrilldownJob(w http.ResponseWriter,r *http.Request){
- if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorOverviewAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  id:=r.PathValue("job");waiter:=r.URL.Query().Get("waiter_id")
  if !validPGMaintenanceID(id)||!validPGMaintenanceID(waiter){fail(w,400,"ERROR_DRILLDOWN_INVALID");return}
  meta,ok:=s.jobs.Get(id,false)
@@ -166,7 +166,7 @@ func(s *Server) errorDrilldownJob(w http.ResponseWriter,r *http.Request){
  writeJSON(w,200,job)
 }
 func(s *Server) releaseErrorDrilldown(w http.ResponseWriter,r *http.Request){
- if !s.errorGovernanceAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
+ if !s.errorOverviewAuthenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  var body struct{WaiterID string `json:"waiter_id"`}
  id:=r.PathValue("job")
  if decode(w,r,&body)!=nil||!validPGMaintenanceID(id)||!validPGMaintenanceID(body.WaiterID){fail(w,400,"ERROR_DRILLDOWN_INVALID");return}

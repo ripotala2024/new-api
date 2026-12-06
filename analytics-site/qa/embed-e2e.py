@@ -125,3 +125,23 @@ if governance['available']:
     call(API+'/admin/error-governance/preview','POST',{},root_headers,400)
     call(API+'/admin/error-governance/start','POST',{},root_headers,400 if governance['write_enabled'] else 409)
 print('PASS: root-only error governance session, exact route isolation and safe validation')
+
+# Monitoring overview is a separate root-only, non-destructive scope.
+assert issue(101,SK,expected=403,page='error-overview')['error']=='EMBED_ROOT_REQUIRED'
+overview_grant=issue(105,ROOT_SK,page='error-overview')
+assert "frame-ancestors "+PARENT in html(overview_grant['frame'],'error-overview')['Content-Security-Policy']
+assert "frame-ancestors 'none'" in html(overview_grant['frame'],'error-governance')['Content-Security-Policy']
+overview_body={'skey':overview_grant['ticket'],'frame':overview_grant['frame'],'page':'error-overview'}
+call(API+'/embed/session','POST',{**overview_body,'page':'error-governance'},expected=401)
+overview_session=call(API+'/embed/session','POST',overview_body)[0]
+assert overview_session['role']=='embed-error-overview'
+overview_headers={'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':overview_grant['frame'],'X-Analytics-Embed-Session':overview_session['session']}
+assert call(API+'/me',headers=overview_headers)[0]['role']=='embed-error-overview'
+assert 'available' in call(API+'/admin/error-governance/overview',headers=overview_headers)[0]
+for suffix in ('','/audit','/alerts'):
+    call(API+'/admin/error-governance'+suffix,headers=overview_headers,expected=403)
+for suffix in ('/start','/preview','/control','/clusters','/rules','/alerts/rules','/overview/cancel'):
+    call(API+'/admin/error-governance'+suffix,'POST',{},overview_headers,403)
+call(API+'/admin/config',headers=overview_headers,expected=403)
+call(API+'/admin/error-governance/overview',headers=headers,expected=403)
+print('PASS: mobile overview grant cannot access governance actions')

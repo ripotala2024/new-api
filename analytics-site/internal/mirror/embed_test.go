@@ -349,3 +349,38 @@ func TestEmbedErrorGovernanceGrant(t *testing.T){
  w=httptest.NewRecorder();s.auth(s.startErrorCleanup)(w,r)
  if w.Code!=409||!strings.Contains(w.Body.String(),"PG_MAINTENANCE_DISABLED"){t.Fatalf("embedded grant bypassed write gate: %d %s",w.Code,w.Body.String())}
 }
+
+func TestEmbedErrorOverviewGrant(t *testing.T){
+ s:=&Server{opt:Options{Mode:"mirror"}}
+ c:=embedClaims{Page:embedErrorOverviewPage,Parent:"https://ops.example.test",Nonce:strings.Repeat("a",32),UserID:105,Expires:time.Now().Add(time.Minute).Unix()}
+ frame,_:=s.signEmbed("frame",c);session,_:=s.signEmbed("session",c)
+ if embedRole(c)!="embed-error-overview"{t.Fatal("incorrect overview role")}
+ if s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-overview&frame="+frame,nil))!=c.Parent{t.Fatal("overview frame parent")}
+ if s.embedFrameParent(httptest.NewRequest("GET","/?embed=1&page=error-governance&frame="+frame,nil))!=""{t.Fatal("overview grant used as governance frame")}
+ cases:=[]struct{method,path string;action bool;want int}{
+  {"GET","/me",false,204},{"GET","/status",false,204},
+  {"GET","/admin/error-governance/overview",false,204},{"POST","/admin/error-governance/overview",true,204},
+  {"POST","/admin/error-governance/overview",false,403},{"POST","/admin/error-governance/overview/cancel",true,403},
+  {"POST","/admin/error-governance/drilldown",true,204},
+  {"GET","/admin/error-governance/drilldown/11111111111111111111111111111111",false,204},
+  {"POST","/admin/error-governance/drilldown/11111111111111111111111111111111/release",true,204},
+  {"GET","/admin/error-governance",false,403},{"GET","/admin/error-governance/audit",false,403},
+  {"GET","/admin/error-governance/alerts",false,403},{"POST","/admin/error-governance/alerts/rules",true,403},
+  {"POST","/admin/error-governance/clusters",true,403},{"POST","/admin/error-governance/preview",true,403},
+  {"POST","/admin/error-governance/start",true,403},{"POST","/admin/error-governance/control",true,403},
+  {"POST","/admin/error-governance/rules",true,403},{"POST","/queries",true,403},{"GET","/admin/config",false,403},
+ }
+ for _,tc:=range cases{
+  r:=httptest.NewRequest(tc.method,apiPrefix+tc.path,nil)
+  r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+  r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+  if tc.action{r.Header.Set("X-Analytics-Action","1")}
+  w:=httptest.NewRecorder();s.auth(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})(w,r)
+  if w.Code!=tc.want{t.Errorf("%s %s got %d want %d",tc.method,tc.path,w.Code,tc.want)}
+ }
+ r:=httptest.NewRequest("GET",apiPrefix+"/admin/error-governance/overview",nil)
+ r.Header.Set(embedFrameHeader,frame);r.Header.Set(embedSessionHeader,session)
+ if !s.errorOverviewAuthenticated(r)||s.errorGovernanceAuthenticated(r){t.Fatal("overview grant has wrong scope")}
+ w:=httptest.NewRecorder();s.auth(s.errorAttributionStatus)(w,r)
+ if w.Code!=200{t.Fatalf("overview handler rejected grant: %d %s",w.Code,w.Body.String())}
+}

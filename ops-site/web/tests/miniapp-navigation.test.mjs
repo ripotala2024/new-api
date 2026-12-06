@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH } from '../src/app/miniapp-nav.ts'
+import { miniappTabs, miniappDefaultPath, miniappActiveTab, miniappMoreGroups, MINIAPP_MORE_PATH, ERROR_OVERVIEW_PATH, mobileMonitorPath } from '../src/app/miniapp-nav.ts'
 
 const all = [
   { id: 'analytics-overview', path: '/analytics/embed?page=overview', title: '经营总览', level: 'read' },
@@ -13,7 +13,7 @@ const all = [
 test('fixed six tabs, authorized H5 paths only, assistant reserved', () => {
   const tabs = miniappTabs(all)
   assert.deepEqual(tabs.map(tab => tab.label), ['首页','监控','余额','日志','助手','更多'])
-  assert.deepEqual(tabs.slice(0,4).map(tab => tab.path), all.slice(0,4).map(item => item.path))
+  assert.deepEqual(tabs.slice(0,4).map(tab => tab.path), [all[0].path, ERROR_OVERVIEW_PATH, all[2].path, all[3].path])
   assert.equal(tabs[4].path,'')
   assert.equal(tabs[5].path,MINIAPP_MORE_PATH)
   assert.equal(miniappDefaultPath(all),all[0].path)
@@ -31,4 +31,13 @@ test('more lists only the remaining permission-filtered items', () => {
   const groups = [{ group:'运营',order:1,items:all.slice(0,1) },{ group:'系统',order:2,items:all.slice(1) }]
   assert.deepEqual(miniappMoreGroups(groups),[{ group:'系统',order:2,items:[all[4],all[5]] }])
   assert.equal(groups[1].items.length,5,'input nav stays unchanged')
+})
+
+test('monitor defaults to overview only with the existing governance grant', () => {
+  const normal = all.filter(item => item.id !== 'analytics-error-governance')
+  assert.equal(miniappTabs(normal)[1].path, '/f/latmon/')
+  assert.equal(mobileMonitorPath(normal, '/f/latmon/'), '/f/latmon/')
+  assert.equal(mobileMonitorPath(all, '/f/latmon/'), ERROR_OVERVIEW_PATH)
+  assert.equal(miniappTabs([all[5]])[1].path, '')
+  assert.equal(miniappTabs(all.map(item => item.id === 'analytics-error-governance' ? {...item, level:'read'} : item))[1].path, '/f/latmon/')
 })
