@@ -205,3 +205,17 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
  .ding-miniapp-analytics-content:not([hidden]),.ops-mobile-analytics .ops-analytics-content:not([hidden]){overflow-y:auto}
  .ding-miniapp-frame-pool:not([hidden]),.ops-mobile-analytics .ops-analytics-frame-pool:not([hidden]){flex:1 0 180px;min-height:180px}
 }
+
+/* Monitoring settings: the summary must not be squeezed into a few characters
+   by the two action buttons, particularly in narrow embedded workspaces. */
+@media(max-width:767px){
+ .ops-monitor-settings{gap:6px 8px;padding:10px 12px;align-items:center}
+ .ops-monitor-settings-title{flex:0 0 100%}
+ .ops-monitor-settings-description{flex:0 0 100%;min-width:0;line-height:1.45;overflow-wrap:anywhere;font-size:12px}
+ .ops-monitor-settings button{flex:0 0 auto}
+ .ops-segmented{max-width:100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;gap:2px;scrollbar-width:none}
+ .ops-segmented>button{flex:1 0 auto;white-space:nowrap;font-size:12px;padding:7px 5px}
+ .ops-segmented::-webkit-scrollbar{display:none}
+ .kpi{min-width:0;padding:10px;min-height:0}
+ .kpi .num{font-size:clamp(15px,4.5vw,22px);line-height:1.35;overflow-wrap:anywhere}
+}
