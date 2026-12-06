@@ -87,8 +87,25 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if err := applyDeepSeekV4OpenAIThinkingSuffix(info, request); err != nil {
 		return nil, err
 	}
+	ensureToolCallReasoningContent(request)
 
 	return request, nil
+}
+
+// ensureToolCallReasoningContent makes sure DeepSeek receives the required
+// reasoning_content field for assistant messages that contain tool calls.
+// DeepSeek validates this field in thinking mode even when a client or an
+// intermediate converter has removed the original reasoning text. An empty
+// value is accepted and does not fabricate any chain-of-thought content.
+func ensureToolCallReasoningContent(request *dto.GeneralOpenAIRequest) {
+	emptyReasoning := ""
+	for i := range request.Messages {
+		message := &request.Messages[i]
+		if message.Role != "assistant" || len(message.ToolCalls) == 0 || message.ReasoningContent != nil {
+			continue
+		}
+		message.ReasoningContent = &emptyReasoning
+	}
 }
 
 func applyDeepSeekV4OpenAIThinkingSuffix(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) error {
