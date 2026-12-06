@@ -104,7 +104,7 @@ jobs:
           report = Path(os.environ["RUNNER_TEMP"]) / "upstream-catchup-merge-preview.json"
           report.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            summary.write("# Read-only merge preview\n\n")
+              summary.write("# Read-only merge preview\n\n")
               for name, report_data in results.items():
                   summary.write(f"## {name}\n\n")
                   summary.write(f"- Candidate/left: `{report_data['left_sha']}`\n- Target/right: `{report_data['right_sha']}`\n- Real merge-base: `{report_data['merge_base']}`\n- Target is ancestor: {report_data['right_is_ancestor']}\n")
