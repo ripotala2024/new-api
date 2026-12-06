@@ -146,3 +146,82 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 		assert.NotContains(t, userOther, key)
 	}
 }
+
+func setupRelayErrorLogTest(t *testing.T) (*gorm.DB, *gin.Context) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	previousMainDBType, previousLogDBType := common.MainDatabaseType(), common.LogDatabaseType()
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	previousRedisEnabled := common.RedisEnabled
+	common.RedisEnabled = false
+
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.User{}))
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousErrorLogEnabled := constant.ErrorLogEnabled
+	model.DB, model.LOG_DB = db, db
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		constant.ErrorLogEnabled = previousErrorLogEnabled
+		common.SetDatabaseTypes(previousMainDBType, previousLogDBType)
+		common.RedisEnabled = previousRedisEnabled
+		if sqlDB, dbErr := db.DB(); dbErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Set(common.RequestIdKey, "rejection-test-request")
+	return db, ctx
+}
+
+func TestRelayRejectionLoggingRecordsSuppressedErrorsWithoutDuplicates(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		status            int
+		suppress, logsOff bool
+	}{
+		{"wallet_quota_suppressed", 403, true, false},
+		{"upstream_forbidden_already_recorded", 403, false, false},
+		{"upstream_unauthorized_already_recorded", 401, false, false},
+		{"logging_disabled", 403, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := setupRelayErrorLogTest(t)
+			constant.ErrorLogEnabled = !tc.logsOff
+			common.SetContextKey(ctx, constant.ContextKeyUserId, 39)
+			ctx.Set("token_id", 610)
+			ctx.Set("token_name", "quota-token")
+			ctx.Set(common.UpstreamRequestIdKey, "upstream-rejection-request")
+			options := []types.NewAPIErrorOptions{}
+			if tc.suppress {
+				options = append(options, types.ErrOptionWithNoRecordErrorLog())
+			}
+			apiErr := types.NewErrorWithStatusCode(errors.New("用户额度不足"), types.ErrorCodeInsufficientUserQuota, tc.status, options...)
+			processChannelError(ctx, types.ChannelError{ChannelId: 7}, apiErr, nil)
+			params := model.RequestRejectionLogParams{StatusCode: tc.status, Message: apiErr.MaskSensitiveError(), Stage: "billing", ErrorCode: string(apiErr.GetErrorCode())}
+			model.RecordRequestRejection(ctx, params)
+			model.RecordRequestRejection(ctx, params)
+			var logs []model.Log
+			require.NoError(t, db.Find(&logs).Error)
+			if tc.logsOff {
+				require.Empty(t, logs)
+				return
+			}
+			require.Len(t, logs, 1, "a terminal rejection must be stored once, including explicitly suppressed quota errors")
+			require.Equal(t, 39, logs[0].UserId)
+			require.Equal(t, 610, logs[0].TokenId)
+			require.Equal(t, "rejection-test-request", logs[0].RequestId)
+			require.Equal(t, "upstream-rejection-request", logs[0].UpstreamRequestId)
+			var other map[string]interface{}
+			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+			require.Equal(t, float64(tc.status), other["status_code"])
+		})
+	}
+}

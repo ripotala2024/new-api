@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -103,5 +104,8 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		}
 		useTimeSeconds := int(time.Since(startTime).Seconds())
 		model.RecordErrorLog(c, userId, channelError.ChannelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(upstreamURLs...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+		if err.StatusCode == http.StatusUnauthorized || err.StatusCode == http.StatusForbidden {
+			common.SetContextKey(c, constant.ContextKeyRequestErrorLogRecorded, true)
+		}
 	}
 }

@@ -467,7 +467,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		key := c.Request.Header.Get("Authorization")
 		if key == "" {
-			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenNotProvided)))
+			rejectReadOnlyToken(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenNotProvided))
 			c.Abort()
 			return
 		}
@@ -477,11 +477,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		key = strings.TrimPrefix(key, "sk-")
 		parts := strings.Split(key, "-")
 		key = parts[0]
+		setTokenRejectionContext(c, nil, key)
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
+				rejectReadOnlyToken(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
 			} else {
 				common.SysLog(common.LogText("TokenAuthReadOnly GetTokenByKey database error: %s", err.Error()))
 				common.ApiErrorStatus(c, http.StatusInternalServerError, errors.New(common.TranslateMessage(c, i18n.MsgDatabaseError)))
@@ -490,10 +491,11 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 
+		setTokenRejectionContext(c, token, key)
 		// TokenAuthReadOnly must keep allowing other token states to query read-only
 		// data, such as token usage logs; only explicitly disabled tokens are denied.
 		if token.Status == common.TokenStatusDisabled {
-			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenStatusUnavailable)))
+			rejectReadOnlyToken(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenStatusUnavailable))
 			c.Abort()
 			return
 		}
@@ -501,12 +503,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		if allowIps := token.GetIpLimits(); len(allowIps) > 0 {
 			ip := net.ParseIP(c.ClientIP())
 			if ip == nil {
-				common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthClientIPUnresolved)))
+				rejectReadOnlyToken(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthClientIPUnresolved))
 				c.Abort()
 				return
 			}
 			if !common.IsIpInCIDRList(ip, allowIps) {
-				common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthTokenIPNotAllowed)))
+				rejectReadOnlyToken(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthTokenIPNotAllowed))
 				c.Abort()
 				return
 			}
@@ -520,7 +522,10 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 		if userCache.Status != common.UserStatusEnabled {
-			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthUserBanned)))
+			c.Set("username", userCache.Username)
+			common.SetContextKey(c, constant.ContextKeyUserStatus, userCache.Status)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, userCache.Group)
+			rejectReadOnlyToken(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			c.Abort()
 			return
 		}
@@ -577,13 +582,9 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
+		setTokenRejectionContext(c, nil, key)
 		token, err := model.ValidateUserToken(key)
-		if token != nil {
-			id := c.GetInt("id")
-			if id == 0 {
-				c.Set("id", token.UserId)
-			}
-		}
+		setTokenRejectionContext(c, token, key)
 		if err != nil {
 			if errors.Is(err, model.ErrDatabase) {
 				common.SysLog(common.LogText("TokenAuth ValidateUserToken database error: %s", err.Error()))
@@ -621,6 +622,9 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		userEnabled := userCache.Status == common.UserStatusEnabled
 		if !userEnabled {
+			c.Set("username", userCache.Username)
+			common.SetContextKey(c, constant.ContextKeyUserStatus, userCache.Status)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, userCache.Group)
 			abortWithOpenAiMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			return
 		}
@@ -707,6 +711,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "获取令牌部门信息失败")
 			return fmt.Errorf("获取令牌部门信息失败: %w", err)
 		}
+		c.Set("auth_department_status", tokenDept.Status)
 		if tokenDept.Status != common.TokenStatusEnabled {
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenDeptDisabled))
 			return fmt.Errorf("令牌部门已禁用")
@@ -786,4 +791,28 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		}
 	}
 	return nil
+}
+
+// Populate diagnostic identity only from a token obtained from the store.
+// Unresolved credentials are represented by a keyed fingerprint, not the key.
+func setTokenRejectionContext(c *gin.Context, token *model.Token, key string) {
+	if key != "" {
+		common.SetContextKey(c, constant.ContextKeyTokenFingerprint, common.GenerateHMAC(key)[:16])
+	}
+	if token == nil {
+		return
+	}
+	if c.GetInt("id") == 0 {
+		c.Set("id", token.UserId)
+	}
+	c.Set("token_id", token.Id)
+	c.Set("token_name", token.Name)
+	c.Set("auth_token_status", token.Status)
+	common.SetContextKey(c, constant.ContextKeyTokenDeptId, token.DeptId)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
+}
+
+func rejectReadOnlyToken(c *gin.Context, status int, message string) {
+	common.ApiErrorStatus(c, status, errors.New(message))
+	model.RecordRequestRejection(c, model.RequestRejectionLogParams{StatusCode: status, Message: message, Stage: "authentication", ErrorType: "new_api_error"})
 }

@@ -3,6 +3,12 @@ package constant
 type ContextKey string
 
 const (
+	ContextKeyRequestRejectionLogged ContextKey = "request_rejection_logged"
+	ContextKeyRequestErrorLogRecorded ContextKey = "request_error_log_recorded"
+	ContextKeyTokenFingerprint ContextKey = "token_fingerprint"
+)
+
+const (
 	ContextKeyTokenCountMeta  ContextKey = "token_count_meta"
 	ContextKeyPromptTokens    ContextKey = "prompt_tokens"
 	ContextKeyEstimatedTokens ContextKey = "estimated_tokens"

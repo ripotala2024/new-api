@@ -94,8 +94,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)
+			stage := "relay"
+			if newAPIError.GetErrorCode() == types.ErrorCodeInsufficientUserQuota || newAPIError.GetErrorCode() == types.ErrorCodePreConsumeTokenQuotaFailed {
+				stage = "billing"
+			}
+			if !c.Writer.Written() {
+				model.RecordRequestRejection(c, model.RequestRejectionLogParams{StatusCode: newAPIError.StatusCode, Message: newAPIError.MaskSensitiveError(upstreamURLs...), Stage: stage, ErrorType: string(newAPIError.GetErrorType()), ErrorCode: string(newAPIError.GetErrorCode())})
+			}
+			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 				writeRelayStreamError(c, relayFormat, newAPIError)
