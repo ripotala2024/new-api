@@ -213,8 +213,22 @@ func TestFineGrainedMenuAnalyticsAndSubRouteIsolation(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, rootRec.Code)
 	assert.Contains(t, rootRec.Header().Get("Location"), "page=error-governance")
 	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-governance&station=s1&describe=1", "root").Code)
-	for _, suffix := range []string{"", "&describe=1"} {
-		assert.Equal(t, http.StatusForbidden, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview&station=s1"+suffix, "duty").Code)
+	// Read-only errmon operators may query overview, but not governance.
+	dutyOverview := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview&station=s1", "duty")
+	require.Equal(t, http.StatusSeeOther, dutyOverview.Code)
+	assert.Contains(t, dutyOverview.Header().Get("Location"), "page=error-overview")
+	assert.Equal(t, http.StatusOK, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview&station=s1&describe=1", "duty").Code)
+	assert.Equal(t, http.StatusBadRequest, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview", "duty").Code)
+	otherRole, err := store.CreateRole("仅延迟监控", []authz.Perm{
+		{FeatureID: "latmon", Level: authz.LevelRead},
+		{FeatureID: permAnalyticsErrorGovernance, Level: authz.LevelWrite}, // forged legacy grant must not authorize either scope
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUserWithRealName("latencyonly", "延迟值班员", "pass1234", otherRole))
+	for _, page := range []string{"error-overview", "error-governance"} {
+		for _, suffix := range []string{"", "&describe=1"} {
+			assert.Equal(t, http.StatusForbidden, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page="+page+"&station=s1"+suffix, "latencyonly").Code)
+		}
 	}
 	assert.Equal(t, http.StatusBadRequest, doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview", "root").Code)
 	mobileRec := doGateReq(t, srv.Handler(), mgr, http.MethodGet, "/analytics/embed?page=error-overview&station=s1", "root")

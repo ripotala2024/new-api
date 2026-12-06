@@ -402,11 +402,16 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid analytics page", http.StatusBadRequest)
 		return
 	}
-	// Both the ticket and describe paths must deny role-delegated access,
-	// even if a stale or manually inserted permission row names this page.
-	if page == "error-governance" || page == "error-overview" {
+	// The destructive governance scope is never role-delegatable.
+	// Overview is a separate non-destructive ticket, authorized by errmon read.
+	if page == "error-governance" {
 		_, full, ok := s.userPermMap(s.currentUser(r))
 		if !ok || !full {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	} else if page == "error-overview" {
+		if !s.requestHasPerm(r, "errmon", "read") {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -414,7 +419,7 @@ func (s *Server) analyticsEmbed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	// A destructive page must be bound to an explicitly registered station;
+	// Both error scopes must be bound to an explicitly registered station;
 	// do not silently fall back to a different station or global URL.
 	if (page == "error-governance" || page == "error-overview") && strings.TrimSpace(r.URL.Query().Get("station")) == "" {
 		http.Error(w, "error governance requires an explicit station", http.StatusBadRequest)
