@@ -1,6 +1,8 @@
 import { useEffect, useMemo } from 'react'
 import { useApp } from '../../app/context'
 import type { Route } from '../../app/route'
+import { ERROR_OVERVIEW_PATH } from '../../app/miniapp-nav'
+import { useNarrow } from '../../lib/useMediaQuery'
 import { PageHeader, Panel, Segmented } from '../../components/ui'
 import { BillingAlertPage } from '../billingalert/BillingAlertPage'
 import { ChannelBalancePage } from '../channel-balance/ChannelBalancePage'
@@ -8,10 +10,11 @@ import { ErrmonPage } from '../errmon/ErrmonPage'
 import { LatmonPage } from '../latmon/LatmonPage'
 import { UserBalancePage } from '../userbalance/UserBalancePage'
 
-type ErrorTab = 'errors' | 'latency' | 'billing'
+type ErrorTab = 'overview' | 'errors' | 'latency' | 'billing'
 type BalanceTab = 'channel' | 'user'
 
 const ERROR_TABS: ReadonlyArray<{ key: ErrorTab; label: string; permId: string; path: string }> = [
+  { key: 'overview', label: '错误概览', permId: 'analytics-error-governance', path: ERROR_OVERVIEW_PATH },
   { key: 'errors', label: '报错监控', permId: 'errmon', path: '/f/errmon/' },
   { key: 'latency', label: '延迟预警', permId: 'latmon', path: '/f/latmon/' },
   { key: 'billing', label: '扣费异常', permId: 'billingalert', path: '/f/billingalert/' },
@@ -22,17 +25,18 @@ const BALANCE_TABS: ReadonlyArray<{ key: BalanceTab; label: string; permId: stri
   { key: 'user', label: '用户余额', permId: 'userbalance', path: '/f/userbalance/' },
 ]
 
-export function ErrorMonitoringPage({ route }: { route: Route }) {
-  const { navigate, levelOf } = useApp()
+function useErrorMonitoringTabs(route: Route) {
+  const { navigate, levelOf, miniapp, me } = useApp()
+  const narrow = useNarrow()
+  const requestedTab: ErrorTab = route.path === '/analytics/embed' && route.query.get('page') === 'error-overview'
+    ? 'overview' : route.path === '/f/latmon/' ? 'latency' : route.path === '/f/billingalert/' ? 'billing' : 'errors'
+  const compact = miniapp || narrow
   const visibleTabs = useMemo(
-    () => ERROR_TABS.filter((item) => Boolean(levelOf(item.permId))),
-    [levelOf],
+    () => ERROR_TABS.filter(item => item.key === 'overview'
+      ? (compact || requestedTab === 'overview') && me?.is_super_admin === true && levelOf(item.permId) === 'write'
+      : Boolean(levelOf(item.permId))),
+    [levelOf, compact, requestedTab, me?.is_super_admin],
   )
-  const requestedTab = useMemo<ErrorTab>(() => {
-    if (route.path === '/f/latmon/') return 'latency'
-    if (route.path === '/f/billingalert/') return 'billing'
-    return 'errors'
-  }, [route.path])
   const activeTab = visibleTabs.find((item) => item.key === requestedTab) ?? visibleTabs[0]
 
   useEffect(() => {
@@ -51,17 +55,35 @@ export function ErrorMonitoringPage({ route }: { route: Route }) {
     if (hit) navigate(hit.path)
   }
 
+  return { activeTab, options, changeTab, compact }
+}
+
+function ErrorTabsControl({ activeTab, options, changeTab, compact }: ReturnType<typeof useErrorMonitoringTabs>) {
+  return activeTab ? <Segmented<ErrorTab>
+    ariaLabel="错误监控分类"
+    value={activeTab.key}
+    options={options}
+    onChange={changeTab}
+    className={compact ? 'shrink-0 [&>button]:flex-1 [&>button]:whitespace-nowrap [&>button]:px-1.5 [&>button]:py-2 [&>button]:text-xs' : undefined}
+  /> : null
+}
+
+// The overview uses the global cached analytics iframe rather than mounting
+// a second frame pool inside the monitoring workspace.
+export function ErrorMonitoringTabs({ route }: { route: Route }) {
+  return <ErrorTabsControl {...useErrorMonitoringTabs(route)} />
+}
+
+export function ErrorMonitoringPage({ route }: { route: Route }) {
+  const { levelOf } = useApp()
+  const tabs = useErrorMonitoringTabs(route)
+  const { activeTab, options } = tabs
   return (
     <>
       <PageHeader title="错误监控" description="报错、延迟与扣费异常统一在一个工作区查看和处置。" />
       {options.length > 0 && activeTab ? (
         <>
-          <Segmented<ErrorTab>
-            ariaLabel="错误监控分类"
-            value={activeTab.key}
-            options={options}
-            onChange={changeTab}
-          />
+          <ErrorTabsControl {...tabs} />
           {activeTab.key === 'errors' && <ErrmonPage route={route} embedded canWriteOverride={levelOf('errmon') === 'write'} />}
           {activeTab.key === 'latency' && <LatmonPage route={route} embedded canWriteOverride={levelOf('latmon') === 'write'} />}
           {activeTab.key === 'billing' && <BillingAlertPage embedded canWriteOverride={levelOf('billingalert') === 'write'} />}

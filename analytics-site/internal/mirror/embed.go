@@ -35,8 +35,9 @@ type embedClaims struct {
  Expires int64 `json:"exp"`
 }
 const embedErrorGovernancePage="error-governance"
+const embedErrorOverviewPage="error-overview"
 const embedErrorAlertDeliveryPage="error-alert-delivery"
-func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage||p==embedErrorAlertDeliveryPage}
+func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"||p=="bills"||p==embedErrorGovernancePage||p==embedErrorOverviewPage||p==embedErrorAlertDeliveryPage}
 
 // Exact HTTPS origins and HTTP loopback origins only. No paths, credentials,
 // wildcards, whitespace, or CSP delimiters in frame-ancestors.
@@ -122,9 +123,9 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
  // A source binding change requires an independently reviewed restart.
  if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorAlertDeliveryPage)
+ allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage)
  if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- if !allowed{if b.Page==embedErrorGovernancePage||b.Page==embedErrorAlertDeliveryPage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
+ if !allowed{if b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
@@ -165,7 +166,7 @@ func embeddedBillWrite(s *Server,r *http.Request)bool{
  c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
  return ok&&c.Page=="bills"&&c.BillWrite
 }
-func embedRole(c embedClaims)string{if c.Page==embedErrorAlertDeliveryPage{return "embed-error-alert-delivery"};if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
+func embedRole(c embedClaims)string{if c.Page==embedErrorAlertDeliveryPage{return "embed-error-alert-delivery"};if c.Page==embedErrorGovernancePage{return "embed-error-governance"};if c.Page==embedErrorOverviewPage{return "embed-error-overview"};if c.Page=="bills"&&c.BillWrite{return "embed-bill-write"};return "embed-readonly"}
 
 // The error-governance grant has its own closed route allowlist. It is
 // neither a standalone admin session nor an ordinary embedded read grant.
@@ -186,6 +187,23 @@ func embeddedErrorGovernanceRouteAllowed(r *http.Request)bool{
   }
  }
  return false
+}
+// An overview grant may start bounded local statistics and drilldown queries,
+// but cannot manage shared jobs, alert rules, fingerprints, or cleanup.
+func(s *Server) embeddedErrorOverview(r *http.Request)bool{
+ if !s.embeddedAuthenticated(r){return false}
+ c,ok:=s.verifyEmbed("session",r.Header.Get(embedSessionHeader),time.Now())
+ return ok&&c.Page==embedErrorOverviewPage
+}
+func embeddedErrorOverviewRouteAllowed(r *http.Request)bool{
+ if embeddedErrorDrilldownRouteAllowed(r){return true}
+ p:=r.URL.Path
+ if r.Method==http.MethodGet{return p==apiPrefix+"/me"||p==apiPrefix+"/status"||p==apiPrefix+"/admin/error-governance/overview"}
+ return r.Method==http.MethodPost&&p==apiPrefix+"/admin/error-governance/overview"
+}
+func(s *Server) errorOverviewAuthenticated(r *http.Request)bool{
+ if embeddedRequested(r){return s.embeddedErrorOverview(r)||s.embeddedErrorGovernance(r)}
+ return s.authenticated(r)
 }
 // Delivery grants cannot access any browser, query, or cleanup endpoint.
 func(s *Server) embeddedErrorAlertDelivery(r *http.Request)bool{
