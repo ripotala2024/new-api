@@ -398,6 +398,18 @@ func SetApiRouter(router *gin.Engine) {
 			systemTaskRoute.GET("/current", controller.GetCurrentSystemTask)
 			systemTaskRoute.GET("/:task_id", controller.GetSystemTask)
 		}
+		// The signed download URL alone never authorizes access.
+		billRoute := apiRouter.Group("/bill", middleware.DisableCache(), middleware.AdminAuth())
+		billRoute.GET("/download/:ticket", controller.DownloadBillExport)
+		billExportRoute := billRoute.Group("/exports")
+		{
+			billExportRoute.GET("", controller.GetBillExports)
+			billExportRoute.POST("", middleware.CriticalRateLimit(), controller.CreateBillExport)
+			billExportRoute.GET("/:id", controller.GetBillExport)
+			billExportRoute.POST("/:id/:action", middleware.CriticalRateLimit(), controller.UpdateBillExport)
+			billExportRoute.POST("/:id/download-ticket", middleware.CriticalRateLimit(), controller.CreateBillDownloadTicket)
+		}
+
 		systemInfoRoute := apiRouter.Group("/system-info")
 		systemInfoRoute.Use(middleware.RootAuth())
 		{

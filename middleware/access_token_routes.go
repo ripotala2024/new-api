@@ -236,6 +236,13 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
 	"GET /api/log/":                             accessTokenScopeRule("log:read"),
+	// A read grant must not authorize expensive jobs or changes to exports.
+	"GET /api/bill/exports":                     accessTokenScopeRule("log:read"),
+	"GET /api/bill/exports/:id":                 accessTokenScopeRule("log:read"),
+	"POST /api/bill/exports":                    accessTokenSessionRule,
+	"POST /api/bill/exports/:id/:action":        accessTokenSessionRule,
+	"POST /api/bill/exports/:id/download-ticket": accessTokenScopeRule("log:read"),
+	"GET /api/bill/download/:ticket":            accessTokenScopeRule("log:read"),
 	"GET /api/log/usage_backfill/failed":         accessTokenScopeRule("log:read"),
 	"POST /api/log/usage_backfill/reconcile":     accessTokenScopeRule("billing:write"),
 	"POST /api/log/usage_adjustment":             accessTokenScopeRule("billing:write"),

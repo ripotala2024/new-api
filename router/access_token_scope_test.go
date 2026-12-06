@@ -201,3 +201,22 @@ func TestAccessTokenVerificationScopesAreAllListed(t *testing.T) {
 		assert.True(t, listed, "verification scope %s has no access token rule", scope)
 	}
 }
+
+func TestBillExportAccessTokenLeastPrivilege(t *testing.T) {
+	for _, key := range []string{
+		"GET /api/bill/exports",
+		"GET /api/bill/exports/:id",
+		"POST /api/bill/exports/:id/download-ticket",
+		"GET /api/bill/download/:ticket",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		assert.Equal(t, "scope", rule.Kind(), key)
+		assert.Equal(t, "log:read", rule.Scope(), key)
+	}
+	for _, key := range []string{"POST /api/bill/exports", "POST /api/bill/exports/:id/:action"} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		assert.Equal(t, "session", rule.Kind(), key)
+	}
+}
