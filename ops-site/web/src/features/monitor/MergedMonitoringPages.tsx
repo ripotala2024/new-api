@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { useApp } from '../../app/context'
 import type { Route } from '../../app/route'
-import { ERROR_OVERVIEW_PATH } from '../../app/miniapp-nav'
+import { ERROR_OVERVIEW_PATH, canReadErrorOverview } from '../../app/miniapp-nav'
 import { useNarrow } from '../../lib/useMediaQuery'
 import { PageHeader, Panel, Segmented } from '../../components/ui'
 import { BillingAlertPage } from '../billingalert/BillingAlertPage'
@@ -14,7 +14,7 @@ type ErrorTab = 'overview' | 'errors' | 'latency' | 'billing'
 type BalanceTab = 'channel' | 'user'
 
 const ERROR_TABS: ReadonlyArray<{ key: ErrorTab; label: string; permId: string; path: string }> = [
-  { key: 'overview', label: '错误概览', permId: 'analytics-error-governance', path: ERROR_OVERVIEW_PATH },
+  { key: 'overview', label: '错误概览', permId: 'errmon', path: ERROR_OVERVIEW_PATH },
   { key: 'errors', label: '报错监控', permId: 'errmon', path: '/f/errmon/' },
   { key: 'latency', label: '延迟预警', permId: 'latmon', path: '/f/latmon/' },
   { key: 'billing', label: '扣费异常', permId: 'billingalert', path: '/f/billingalert/' },
@@ -33,7 +33,7 @@ function useErrorMonitoringTabs(route: Route) {
   const compact = miniapp || narrow
   const visibleTabs = useMemo(
     () => ERROR_TABS.filter(item => item.key === 'overview'
-      ? (compact || requestedTab === 'overview') && me?.is_super_admin === true && levelOf(item.permId) === 'write'
+      ? (compact || requestedTab === 'overview') && canReadErrorOverview(levelOf('errmon'), me?.is_super_admin === true && levelOf('analytics-error-governance') === 'write')
       : Boolean(levelOf(item.permId))),
     [levelOf, compact, requestedTab, me?.is_super_admin],
   )

@@ -4,8 +4,9 @@ import { Btn, cx } from '../components/ui'
 import { miniappActiveTab, miniappMoreGroups, miniappTabs } from './miniapp-nav'
 import { linkedViewPath, type LinkedSite, type MeInfo, type NavGroup, type NavItem } from './nav'
 
-export function MiniappTabbar({ items, activeId, navRef, navigate }: {
+export function MiniappTabbar({ items, errmonLevel, activeId, navRef, navigate }: {
   items: NavItem[]
+  errmonLevel?: string
   activeId?: string
   navRef: RefObject<HTMLElement | null>
   navigate: (path: string) => void
@@ -13,7 +14,7 @@ export function MiniappTabbar({ items, activeId, navRef, navigate }: {
   const active = miniappActiveTab(activeId)
   return (
     <nav ref={navRef} aria-label="钉钉工作台导航" data-testid="ding-miniapp-tabbar" className="ding-miniapp-tabbar">
-      {miniappTabs(items).map(tab => (
+      {miniappTabs(items, errmonLevel).map(tab => (
         <button key={tab.id} type="button"
           disabled={!tab.path}
           title={tab.path ? tab.title : tab.unavailable}
