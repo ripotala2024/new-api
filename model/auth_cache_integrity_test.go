@@ -96,12 +96,12 @@ func TestPrivateAuthCacheMetadataRepairPreservesLiveQuota(t *testing.T) {
 
 	token := Token{Id: 610, UserId: 39, Key: "private-cache-fixture", Status: 1, RemainQuota: 100,
 		Group: "vip", Groups: `["vip","default"]`, SmartRouteEnabled: true, DeptId: 7,
-		Remark: "private-remark", RPMLimit: 25, ChannelRouteEnabled: true, ChannelRouteId: 12}
+		Remark: "private-remark", RPMLimit: 25, ChannelRouteEnabled: true, ChannelRouteId: 12, TraceDisabled: true}
 	_, err = cacheInitToken(token)
 	require.NoError(t, err)
 	cacheKey := getTokenCacheKey(token.Key)
 	// Recreate the missing metadata of the earlier sync branch cache layout.
-	require.NoError(t, common.RDB.HDel(t.Context(), cacheKey, "Groups", "SmartRouteEnabled", "DeptId", "Remark", "RPMLimit", "ChannelRouteEnabled", "ChannelRouteId").Err())
+	require.NoError(t, common.RDB.HDel(t.Context(), cacheKey, "Groups", "SmartRouteEnabled", "DeptId", "Remark", "RPMLimit", "ChannelRouteEnabled", "ChannelRouteId", "TraceDisabled").Err())
 	reserved, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, -70)
 	require.NoError(t, err)
 	require.Equal(t, cacheQuotaOK, reserved)
@@ -121,5 +121,6 @@ func TestPrivateAuthCacheMetadataRepairPreservesLiveQuota(t *testing.T) {
 	assert.Equal(t, token.RPMLimit, got.RPMLimit)
 	assert.Equal(t, token.ChannelRouteEnabled, got.ChannelRouteEnabled)
 	assert.Equal(t, token.ChannelRouteId, got.ChannelRouteId)
+	assert.True(t, got.TraceDisabled)
 	assert.False(t, common.RDB.HExists(t.Context(), cacheKey, "Key").Val())
 }

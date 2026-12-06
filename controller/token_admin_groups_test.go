@@ -98,6 +98,24 @@ func TestUpdateTokenAdminUpdatesCrossUserGroups(t *testing.T) {
 	assert.Equal(t, 2, stored.UserId, "不得改写令牌归属")
 }
 
+func TestUpdateTokenAdminPersistsTraceDisabled(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	seedUserForGroupTest(t, db, 2, "token-owner", "default", "")
+	token := seedToken(t, db, 2, "owned-by-other", "admin1234trace5678")
+	body := updateTokenGroupsBody(token.Id, []string{"default"})
+	body["trace_disabled"] = true
+
+	ctx, recorder := newAdminContext(t, http.MethodPut, "/api/token/all", body, 1)
+	UpdateTokenAdmin(ctx)
+
+	resp := decodeAPIResponse(t, recorder)
+	require.True(t, resp.Success, "管理员应能为令牌关闭会话轨迹，实际: %s", resp.Message)
+
+	var stored model.Token
+	require.NoError(t, db.First(&stored, token.Id).Error)
+	assert.True(t, stored.TraceDisabled)
+}
+
 // TestUpdateTokenAdminValidatesAgainstOwnerGroups 锁定校验口径：
 // 分组白名单取自令牌所有者，而非调用的管理员。这是前端下拉必须请求
 // /api/user/:id/groups 而不是 /api/user/self/groups 的原因。

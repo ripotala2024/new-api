@@ -437,6 +437,27 @@ describe('API key expiry across editing sessions', () => {
   )
 })
 
+describe('API keys mutate drawer trace privacy switch', () => {
+  test('defaults to recording and submits an explicit opt-out', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    fireEvent.click(findButton('Advanced Settings', true))
+    const traceSwitch = await screen.findByRole('switch', {
+      name: 'Disable session trace recording',
+    })
+    expect(traceSwitch).not.toBeChecked()
+    fireEvent.click(traceSwitch)
+    expect(traceSwitch).toBeChecked()
+
+    changeInput(getControlByLabel('Name'), 'no-session-trace')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.trace_disabled).toBe(true)
+  })
+})
+
 describe('API keys mutate drawer user quota query switch', () => {
   test('sends false for a new key after the switch, which starts on, is turned off', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []

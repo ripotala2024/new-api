@@ -5326,6 +5326,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "允许展示后，仍需有可用渠道，并满足用户分组访问条件。不影响 API 访问权限。",
     "Allow metadata sync": "允许资料同步",
     "Allow querying user quota": "允许查询用户额度",
+    "Disable session trace recording": "关闭会话轨迹记录",
+    "When enabled, new session traces are not recorded for this API key.": "开启后，不再为此令牌采集新的会话轨迹。",
     "Allow updates": "允许更新",
     "Allow users to export logs": "允许用户导出日志",
     "Allowed hosts": "允许访问的主机",

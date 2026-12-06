@@ -87,7 +87,7 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
       redis.call('HSETNX', KEYS[1], field, ARGV[i+1])
     end
     redis.call('HSETNX', KEYS[1], 'AllowUserQuotaQuery', ARGV[17])
-    local private = {'Groups','SmartRouteEnabled','DeptId','Remark','RPMLimit','ChannelRouteEnabled','ChannelRouteId'}
+    local private = {'Groups','SmartRouteEnabled','DeptId','Remark','RPMLimit','ChannelRouteEnabled','ChannelRouteId','TraceDisabled'}
     for i, field in ipairs(private) do
       redis.call('HSETNX', KEYS[1], field, ARGV[i+18])
     end
@@ -106,7 +106,7 @@ redis.call('HSET', KEYS[1],
   'AutoGroups', ARGV[14], 'RemainQuota', ARGV[15], 'UsedQuota', ARGV[16],
   'AllowUserQuotaQuery', ARGV[17], 'Groups', ARGV[19], 'SmartRouteEnabled', ARGV[20],
   'DeptId', ARGV[21], 'Remark', ARGV[22], 'RPMLimit', ARGV[23],
-  'ChannelRouteEnabled', ARGV[24], 'ChannelRouteId', ARGV[25])
+  'ChannelRouteEnabled', ARGV[24], 'ChannelRouteId', ARGV[25], 'TraceDisabled', ARGV[26])
 redis.call('EXPIRE', KEYS[1], ARGV[18])
 return 1`
 
@@ -121,6 +121,7 @@ return 1`
 		strconv.FormatBool(token.AllowUserQuotaQuery),
 		tokenCacheTTLSeconds(), token.Groups, strconv.FormatBool(token.SmartRouteEnabled), token.DeptId,
 		token.Remark, token.RPMLimit, strconv.FormatBool(token.ChannelRouteEnabled), token.ChannelRouteId,
+		strconv.FormatBool(token.TraceDisabled),
 	).Int()
 }
 

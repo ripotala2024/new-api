@@ -5303,6 +5303,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "Cho phép hiển thị khi có kênh khả dụng và quyền truy cập nhóm. Không thay đổi quyền truy cập API.",
     "Allow metadata sync": "Cho phép đồng bộ siêu dữ liệu",
     "Allow querying user quota": "Cho phép tra cứu hạn mức người dùng",
+    "Disable session trace recording": "Tắt ghi nhật ký truy vết phiên",
+    "When enabled, new session traces are not recorded for this API key.": "Khi bật, hệ thống không ghi các dấu vết phiên mới cho khóa API này.",
     "Allow updates": "Cho phép cập nhật",
     "Allow users to export logs": "Cho phép người dùng xuất nhật ký",
     "Allowed hosts": "Máy chủ được phép",

@@ -75,6 +75,7 @@ export const apiKeySchema = z.object({
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
+  trace_disabled: z.boolean().optional(),
   // ----- 令牌部门（号池）-----
   // 0 表示未归属任何部门。dept_name 由后端按 dept_id 回填（gorm:"-"），
   // 部门被删除时可能为空，此时回退显示"无部门"。
@@ -133,6 +134,7 @@ export interface ApiKeyFormData {
   model_limits: string
   allow_ips: string
   allow_user_quota_query: boolean
+  trace_disabled?: boolean
   group: string
   auto_groups: string[]
   cross_group_retry: boolean

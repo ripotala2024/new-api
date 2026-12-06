@@ -5303,6 +5303,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "Разрешает отображение при наличии доступного канала и доступа к его группе. Не меняет доступ к API.",
     "Allow metadata sync": "Разрешить синхронизацию метаданных",
     "Allow querying user quota": "Разрешить просмотр квоты пользователя",
+    "Disable session trace recording": "Отключить запись трассировки сеансов",
+    "When enabled, new session traces are not recorded for this API key.": "Если включено, новые трассировки сеансов для этого API-ключа не записываются.",
     "Allow updates": "Разрешить обновления",
     "Allow users to export logs": "Разрешить пользователям экспорт журналов",
     "Allowed hosts": "Разрешённые хосты",

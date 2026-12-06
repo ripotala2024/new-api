@@ -218,3 +218,20 @@ describe('API key user quota query form mapping', () => {
     }
   )
 })
+
+describe('session trace privacy form', () => {
+  test('new keys default to recording', () => {
+    const defaults = getApiKeyFormDefaultValues(false)
+    expect(defaults.trace_disabled).toBe(false)
+    expect(transformFormDataToPayload(defaults).trace_disabled).toBe(false)
+  })
+
+  test.each([true, false])('preserves stored trace_disabled=%s', (stored) => {
+    const defaults = transformApiKeyToFormDefaults({
+      ...baseApiKey,
+      trace_disabled: stored,
+    })
+    expect(defaults.trace_disabled).toBe(stored)
+    expect(transformFormDataToPayload(defaults).trace_disabled).toBe(stored)
+  })
+})

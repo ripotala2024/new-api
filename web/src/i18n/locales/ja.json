@@ -5303,6 +5303,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "表示を許可しても、利用可能なチャネルとグループへのアクセス権が必要です。API のアクセス権は変更されません。",
     "Allow metadata sync": "メタデータの同期を許可",
     "Allow querying user quota": "ユーザーのクォータ照会を許可",
+    "Disable session trace recording": "セッショントレースの記録を無効にする",
+    "When enabled, new session traces are not recorded for this API key.": "有効にすると、この API キーの新しいセッショントレースは記録されません。",
     "Allow updates": "更新を許可",
     "Allow users to export logs": "ユーザーにログのエクスポートを許可",
     "Allowed hosts": "許可されたホスト",

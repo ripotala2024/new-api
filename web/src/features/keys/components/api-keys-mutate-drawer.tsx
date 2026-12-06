@@ -1074,6 +1074,29 @@ export function ApiKeysMutateDrawer({
 
                     <FormField
                       control={form.control}
+                      name='trace_disabled'
+                      render={({ field }) => (
+                        <FormItem className={sideDrawerSwitchItemClassName()}>
+                          <div className='flex flex-col gap-0.5'>
+                            <FormLabel className='text-sm'>
+                              {t('Disable session trace recording')}
+                            </FormLabel>
+                            <FormDescription className='text-xs'>
+                              {t('When enabled, new session traces are not recorded for this API key.')}
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              checked={!!field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
                       name='allow_user_quota_query'
                       render={({ field }) => (
                         <FormItem className={sideDrawerSwitchItemClassName()}>

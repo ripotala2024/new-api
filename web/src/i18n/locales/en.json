@@ -5318,6 +5318,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "Allow listing when a channel is available and the user has group access. This does not change API access.",
     "Allow metadata sync": "Allow metadata sync",
     "Allow querying user quota": "Allow querying user quota",
+    "Disable session trace recording": "Disable session trace recording",
+    "When enabled, new session traces are not recorded for this API key.": "When enabled, new session traces are not recorded for this API key.",
     "Allow updates": "Allow updates",
     "Allow users to export logs": "Allow users to export logs",
     "Allowed hosts": "Allowed hosts",

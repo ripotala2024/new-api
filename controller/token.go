@@ -38,6 +38,8 @@ type tokenRequest struct {
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	// 未传时保留已有隐私设置，显式 false 才恢复轨迹采集。
+	TraceDisabled *bool `json:"trace_disabled"`
 	// 同上，指针区分“未传”和显式 0。内嵌 model.Token 上的 DeptId 是值类型，
 	// 缺字段会解成 0，直接赋值会把令牌静默踢出部门；显式 0 才是“移出部门”。
 	// 由 TestUpdateToken_PreservesDeptWhenFieldOmitted 锁定。
@@ -53,6 +55,9 @@ func (r tokenRequest) tokenOf() model.Token {
 	token := r.Token
 	if r.DeptId != nil {
 		token.DeptId = *r.DeptId
+	}
+	if r.TraceDisabled != nil {
+		token.TraceDisabled = *r.TraceDisabled
 	}
 	return token
 }
@@ -428,6 +433,7 @@ func AddToken(c *gin.Context) {
 		CrossGroupRetry:     token.CrossGroupRetry,
 		DeptId:              token.DeptId,
 		Remark:              token.Remark,
+		TraceDisabled:       token.TraceDisabled,
 		RPMLimit:            token.RPMLimit,
 		ChannelRouteEnabled: token.ChannelRouteEnabled,
 		ChannelRouteId:      token.ChannelRouteId,
@@ -562,6 +568,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		if request.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *request.TraceDisabled
+		}
 		cleanToken.NormalizeGroups()
 		// 上游：非 auto 分组时清掉 auto 快照与跨组重试；auto 且本次请求显式带了
 		// auto_groups 才重设（AutoGroups.Set 区分「未传」与「传空数组」）。
@@ -598,6 +607,7 @@ func UpdateToken(c *gin.Context) {
 			{"allow_ips", (previous.AllowIps == nil) != (cleanToken.AllowIps == nil) ||
 				(previous.AllowIps != nil && cleanToken.AllowIps != nil && *previous.AllowIps != *cleanToken.AllowIps)},
 			{"allow_user_quota_query", previous.AllowUserQuotaQuery != cleanToken.AllowUserQuotaQuery},
+			{"trace_disabled", previous.TraceDisabled != cleanToken.TraceDisabled},
 			{"group", previous.Group != cleanToken.Group},
 			{"cross_group_retry", previous.CrossGroupRetry != cleanToken.CrossGroupRetry},
 			{"auto_groups", previous.AutoGroups != cleanToken.AutoGroups},
@@ -946,6 +956,9 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		if request.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *request.TraceDisabled
+		}
 		cleanToken.NormalizeGroups()
 	}
 

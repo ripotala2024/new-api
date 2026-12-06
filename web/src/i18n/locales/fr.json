@@ -5303,6 +5303,8 @@
     "Allow listing when a channel is available and the user has group access. This does not change API access.": "Autorise l’affichage si un canal est disponible et son groupe accessible. Ne modifie pas l’accès API.",
     "Allow metadata sync": "Autoriser la synchronisation des métadonnées",
     "Allow querying user quota": "Autoriser la consultation du quota utilisateur",
+    "Disable session trace recording": "Désactiver l’enregistrement des traces de session",
+    "When enabled, new session traces are not recorded for this API key.": "Lorsque cette option est activée, les nouvelles traces de session ne sont pas enregistrées pour cette clé API.",
     "Allow updates": "Autoriser les mises à jour",
     "Allow users to export logs": "Autoriser les utilisateurs à exporter les journaux",
     "Allowed hosts": "Hôtes autorisés",
