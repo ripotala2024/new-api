@@ -6,7 +6,7 @@
 | --- | --- |
 | `.env.example` | 保留私有历史错误日志的开关、401/403 记录说明和诊断说明。上游增加的可信代理、登录与刷新 Cookie、SQL 慢查询、64 位校验、异步轮询超时和流式参数均并存。独立验收明确保留 64 位校验。 |
 | `.gitignore` | 保留 `/tmp/` 和 `/scripts/debug/.env`，继续屏蔽上游开发凭据 `/.env.local`。三个路径均以 `git check-ignore` 核验。 |
-| `go.mod` | 私有新增的 XLSX、OSS、协程池依赖保留直接声明，实际引用在 `service/bill_export_summary.go`、`cmd/trace-uploader/object_store.go` 和 `common/trace_writer.go`。集成分支按当前 Go、RelayKit、TokenKit 工作区和上游依赖图构建，维持本地模块替换。 |
+| `go.mod` | 私有新增的 XLSX、OSS、协程池依赖保留直接声明，实际引用在 `service/bill_export_summary.go`、`cmd/trace-uploader/object_store.go` 和 `common/trace_writer.go`。集成分支保留上游依赖图及当前 Go 版本，维持 RelayKit、TokenKit 的相对路径模块替换。 |
 | `go.sum` | 历史新增的六组 XLSX 及依赖模块校验和完整保留。其余差异由集成分支的依赖图演进产生，最终候选仍用只读模式运行构建与测试。 |
 | `.github/workflows/analytics-mirror.yml` | 保留原有 PG/Redis、镜像、浏览器用例和新主干加入的隔离清理验证。集成额外用真实 PG/Redis 验证 scoped PAT receipt。 |
 | `.github/workflows/ops-analytics-embed.yml` | 保留 shell server 用例，并覆盖 shell upstream、tokenaggr、channel 测试包。 |

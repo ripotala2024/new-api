@@ -46,7 +46,7 @@ for service in new-api ops-site analytics-site; do
 done
 ```
 
-在目标测试节点用 `sudo k3s ctr images import <单个镜像归档>` 导入已校验制品。检查 `sudo k3s ctr images ls` 中的真实引用，部署清单填写同一引用并设置 `imagePullPolicy: Never`。混合集群将工作负载固定到已导入且架构匹配的节点。从独立测试仓库拉取时使用固定摘要和同 namespace 的拉取凭据。保存 Pod 的 `image` 与运行时 `imageID`，按所用导入/拉取路径与制品记录比对。
+在目标测试节点用 `sudo k3s ctr -n k8s.io images import <单个镜像归档>` 导入已校验制品。检查 `sudo k3s ctr -n k8s.io images ls` 中的真实引用，部署清单填写同一引用并设置 `imagePullPolicy: Never`。混合集群将工作负载固定到已导入且架构匹配的节点。从独立测试仓库拉取时使用固定摘要和同 namespace 的拉取凭据。保存 Pod 的 `image` 与运行时 `imageID`，按所用导入/拉取路径与制品记录比对。[K3s 镜像导入文档](https://docs.k3s.io/add-ons/import-images)
 
 ## 隔离原则
 
@@ -133,7 +133,7 @@ CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不
 | 自动化 | 每项 CI 链接、运行 head SHA、检查结论、fixture 数据库/Redis 版本、产物名称 |
 | 镜像 | 三个归档校验和、各镜像 ID/架构/版本、可选测试仓库摘要、节点/Pod imageID |
 | 待验证 | 独立三站启动、旧库正常升级及真实 Pod 三轮重启、PAT 浏览器实测、计费对账、1 GiB 性能、备份恢复、人工签字 |
-| 已知风险 | #87 多 Pod 批量一致性，隔离 PG 窄授权，版本回退与数据迁移后的兼容范围 |
+| 已知风险 | #87 多 Pod 批量一致性，旧 Qiniu 渠道类型/任务归属，隔离 PG 窄授权，版本回退与数据迁移后的兼容范围 |
 
 在环境验收报告为 G1–G9 各留一行，并写明测试数据、复现命令和实际输出、PASS/FAIL/BLOCKED、证据链接和验收人。精确区分 fixture 和实际独立集群的结果。
 
@@ -148,6 +148,10 @@ CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不
 隔离测试环境中，先停止所有旧版本写入并备份数据库和相关卷；检查四列实际类型、nullable、default、索引/约束及行数/额度抽样。PostgreSQL 可用 `information_schema.columns` 按当前 schema 和 `table_name='users'` 查询；MySQL 同样按 `table_schema=DATABASE()` 查询。若为 32 位列，需先由 DBA 审核针对现有 schema 的 BIGINT 扩宽 DDL（保留原有 NULL/default/约束），在独立副本执行并比对四列数值与行数，确认后再启动候选。PostgreSQL ALTER TYPE 可能重写表并持有强锁；MySQL MODIFY COLUMN 可能重建表且需完整列定义。此处不提供未审阅生产 schema 的自动 DDL，不在真实生产库执行。回滚旧应用前验证其 AutoMigrate 不会将宽列改窄；不满足时仅恢复匹配的备份快照，不以旧版本直接连接已升级数据库。
 
 新增的 `TestMigrationSchemaStability/*/wallet_64bit_columns` 通过独立命名 fixture 表测试建表、超过 32 位的四列数值保留和重复 AutoMigrate；需在现有 SQLite、PostgreSQL、MySQL fixture 工作流实跑。不是生产升级已通过。
+
+### 旧 Qiniu 渠道与非终态任务
+
+私有旧版渠道类型 `59` 用于 Qiniu Veo，上游候选的同一类型编号用于 Sub2API。依照 [渠道类型 59 预检](2026-12-06-upstream-channel-type-59-preflight.md) 在确认来源的旧库只读快照上核查渠道与任务。存在未完成迁移或退役处置的旧渠道、非终态任务时，停止将候选启动在该副本上，G3 和 G5 标记为 BLOCKED。只有已完成的历史任务时，验证旧记录可查询、计费可对账、回滚恢复一致。单独记录受影响渠道和任务的数量，不凭编号自动重写。
 
 ## P9 PostgreSQL 日志统计保护（强制验收）
 
