@@ -12,6 +12,7 @@ import(
  "net/http"
  "sort"
  "strconv"
+ "strings"
  "time"
 
  "github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
@@ -20,7 +21,7 @@ import(
 const selfJobTimeout=25*time.Second
 type selfRankingService struct{
  cfg SelfRankingConfig
- authURL,identity string
+ authURL,scopedAuthURL,identity string
  client *http.Client
  gate chan struct{}
  coldGate chan struct{}
@@ -36,12 +37,12 @@ func newSelfRankingService(c SelfRankingConfig,mode string,source Source)(*selfR
  raw,_:=json.Marshal(struct{Source,Origin,Zone string;Floor int64;Sites []string}{sourceID,c.AuthOrigin,c.Location.String(),c.SourceFrom,c.TrustedSites})
  hash:=sha256.Sum256(raw)
  transport:=&http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:2*time.Second}).DialContext,TLSHandshakeTimeout:2*time.Second,ResponseHeaderTimeout:4*time.Second,IdleConnTimeout:45*time.Second,MaxIdleConnsPerHost:8,MaxConnsPerHost:8}
- return &selfRankingService{cfg:c,authURL:endpoint,identity:hex.EncodeToString(hash[:]),client:&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},gate:make(chan struct{},c.HTTPConcurrency),coldGate:make(chan struct{},c.ColdConcurrency)},nil
+ return &selfRankingService{cfg:c,authURL:endpoint,scopedAuthURL:strings.TrimSuffix(endpoint,"/api/user/self")+"/api/analytics/auth/self-ranking",identity:hex.EncodeToString(hash[:]),client:&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},gate:make(chan struct{},c.HTTPConcurrency),coldGate:make(chan struct{},c.ColdConcurrency)},nil
 }
 type selfAuthResult struct{
  Success bool `json:"success"`
- Message string `json:"message"`
- Data struct{ID int64 `json:"id"`;Role int `json:"role"`;Status int `json:"status"`} `json:"data"`
+ Code string `json:"code"`
+ Data struct{ID int64 `json:"id"`;Role int `json:"role"`;Status int `json:"status"`;Authorization string `json:"authorization"`} `json:"data"`
 }
 func selfFail(w http.ResponseWriter,status int,message string){
  if observed,ok:=w.(*customerAPIWriter);ok{observed.failed=true}
@@ -49,14 +50,23 @@ func selfFail(w http.ResponseWriter,status int,message string){
 }
 func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(int64,bool){return a.authenticateMinRole(w,r,1)}
 func(a *selfRankingService) authenticateMinRole(w http.ResponseWriter,r *http.Request,minRole int)(int64,bool){
- req,e:=http.NewRequestWithContext(r.Context(),http.MethodGet,a.authURL,nil)
- if e!=nil{selfFail(w,503,"ranking authentication unavailable");return 0,false}
- // No forwarding of arbitrary headers, request parameters, URL or Portal
- // admin session. Only the original New API credentials/language travel.
+ w.Header().Set("Cache-Control","no-store")
+ token:=logCompatAuthorization(r)
+ if strings.HasPrefix(token,"nap_")&&minRole!=1{selfFail(w,403,"trace authorization receipt required");return 0,false}
+ supplied:=strings.TrimSpace(r.Header.Get("New-Api-User"))
+ // PATs must never be authorized by a profile:read check. Missing UID is
+ // accepted only by the new authority endpoint, which returns live identity.
+ scoped:=minRole==1&&(strings.HasPrefix(token,"nap_")||(token!=""&&supplied==""))
+ endpoint:=a.authURL
+ if scoped{endpoint=a.scopedAuthURL}
+ req,e:=http.NewRequestWithContext(r.Context(),http.MethodGet,endpoint,nil)
+ if e!=nil||endpoint==""{selfFail(w,503,"ranking authentication unavailable");return 0,false}
  for _,k:=range []string{"Authorization","New-Api-User","Accept-Language","X-Language"}{
   if v:=r.Header.Get(k);v!=""{req.Header.Set(k,v)}
  }
- if cookie,e:=r.Cookie("session");e==nil{req.AddCookie(cookie)}
+ // Preserve the certified old source cookie flow for non-PAT callers.
+ // Never use it as a fallback if operation-specific authorization fails.
+ if !scoped{if cookie,e:=r.Cookie("session");e==nil{req.AddCookie(cookie)}}
  resp,e:=a.client.Do(req)
  if e!=nil{selfFail(w,503,"ranking authentication unavailable");return 0,false}
  defer resp.Body.Close()
@@ -64,16 +74,25 @@ func(a *selfRankingService) authenticateMinRole(w http.ResponseWriter,r *http.Re
  if e!=nil||len(raw)>256*1024{selfFail(w,503,"ranking authentication unavailable");return 0,false}
  var v selfAuthResult
  if e=json.Unmarshal(raw,&v);e!=nil{if resp.StatusCode==429{selfFail(w,429,"ranking query is busy, please try again later")}else{selfFail(w,503,"ranking authentication unavailable")};return 0,false}
- if version:=resp.Header.Get("Auth-Version");version!=""{w.Header().Set("Auth-Version",version)}
- // UserAuth often returns HTTP 200 with success=false. Fail closed.
  if !v.Success&&(resp.StatusCode==200||resp.StatusCode==401||resp.StatusCode==403||resp.StatusCode==429||resp.StatusCode==500){
-  selfFail(w,resp.StatusCode,v.Message);return 0,false
+  // Only known error codes cross the boundary, not arbitrary reflected
+  // source messages containing credentials, URLs or profile data.
+  code:=""
+  switch v.Code{
+  case "ACCESS_TOKEN_LEGACY_RETIRED","ACCESS_TOKEN_EXPIRED","ACCESS_TOKEN_SCOPE_DENIED","ACCESS_TOKEN_USER_MISMATCH","AUTH_UNAUTHORIZED","AUTH_USER_DISABLED","AUTH_INSUFFICIENT_PRIVILEGE","AUTH_SESSION_REVOKED","AUTH_TOKEN_EXPIRED":code=v.Code
+  }
+  if observed,ok:=w.(*customerAPIWriter);ok{observed.failed=true}
+  writeJSON(w,resp.StatusCode,map[string]any{"success":false,"code":code,"message":"source authorization denied or unavailable"});return 0,false
  }
- requested,e:=strconv.ParseInt(r.Header.Get("New-Api-User"),10,64)
- if resp.StatusCode!=200||!v.Success||v.Data.ID<=0||e!=nil||requested!=v.Data.ID||v.Data.Status!=1||(v.Data.Role!=1&&v.Data.Role!=10&&v.Data.Role!=100){
+ if resp.StatusCode!=200||!v.Success||v.Data.ID<=0||v.Data.Status!=1||(v.Data.Role!=1&&v.Data.Role!=10&&v.Data.Role!=100)||(scoped&&v.Data.Authorization!="self-ranking:v1"){
   selfFail(w,401,"invalid ranking user identity");return 0,false
  }
- if v.Data.Role<minRole{selfFail(w,200,"insufficient privilege");return 0,false}
+ if supplied!=""||!scoped{
+  requested,e:=strconv.ParseInt(supplied,10,64)
+  if e!=nil||requested!=v.Data.ID{selfFail(w,401,"invalid ranking user identity");return 0,false}
+ }
+ if v.Data.Role<minRole{selfFail(w,403,"insufficient privilege");return 0,false}
+ if version:=resp.Header.Get("Auth-Version");version!=""{w.Header().Set("Auth-Version",version)}
  return v.Data.ID,true
 }
 func(a *selfRankingService) cacheShapes(userID int64,p selfRequest)(full,page string){

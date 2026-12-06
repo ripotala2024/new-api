@@ -1,5 +1,7 @@
 # 原 /api/log/self/ranking 兼容迁移（隔离镜像试点）
 
+> **上游升级鉴权补充（隔离验收）**：个人排行的 scoped PAT（`nap_`）必须经固定源站 `GET /api/analytics/auth/self-ranking`（UserAuth + `usage:read`），而非 `profile:read` 的 `/api/user/self`；返回用途绑定的最小身份，不返回个人资料。无 UID 的现代 bearer 调用也走新接口，提供 UID 时必须匹配。旧非 PAT 且提供 UID 的调用保留旧认证路径；新接口缺失、拒绝或故障绝不回退。链路兼容日志的 PAT 走专用短时 trace-lookup receipt，不直接转发长期 PAT。按源站→分析站→运管站顺序升级独立环境，分别验证最小 scope、退役、禁用、撤销和缓存命中仍校验鉴权。切流与合并仍须人工批准。
+
 本版只修改 analytics-site，New API 路由、Controller、模型、认证及客户端不变。GET 原路径由 Nginx 精确匹配分流；禁止直接将整个 /api/ 转发到旁路。当前不允许生产切换，先完成同源、统计、权限和资源验收。默认关闭。
 
 ## 1. 旧契约及已实现内容

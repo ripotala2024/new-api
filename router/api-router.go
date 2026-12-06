@@ -30,6 +30,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
 		apiRouter.POST("/analytics/embed/grant", middleware.AdminAuth(), middleware.DisableCache(), controller.IssueAnalyticsEmbedGrant)
+		apiRouter.GET("/analytics/auth/self-ranking", middleware.DisableCache(), middleware.UserAuth(), controller.AuthorizeAnalyticsSelfRanking)
 		apiRouter.GET("/notice", controller.GetNotice)
 		apiRouter.GET("/user-agreement", controller.GetUserAgreement)
 		apiRouter.GET("/privacy-policy", controller.GetPrivacyPolicy)
