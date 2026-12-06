@@ -17,8 +17,8 @@ PR #47 保持 Draft。仅允许在 integration/upstream-2026-11-main-catchup 开
 test "$(git rev-parse HEAD)" = "$CANDIDATE"
 test -z "$(git status --porcelain)"
 docker build --label org.opencontainers.image.revision="$CANDIDATE" -t "integration-new-api:$CANDIDATE" -f Dockerfile .
-docker build --label org.opencontainers.image.revision="$CANDIDATE" -t "integration-ops:$CANDIDATE" -f ops-site/Dockerfile ops-site
-docker build --label org.opencontainers.image.revision="$CANDIDATE" -t "integration-analytics:$CANDIDATE" -f analytics-site/Dockerfile analytics-site
+docker build --build-arg VERSION="$CANDIDATE" --label org.opencontainers.image.revision="$CANDIDATE" -t "integration-ops:$CANDIDATE" -f ops-site/Dockerfile ops-site
+docker build --build-arg VERSION="$CANDIDATE" --label org.opencontainers.image.revision="$CANDIDATE" -t "integration-analytics:$CANDIDATE" -f analytics-site/Dockerfile analytics-site
 ```
 
 核对根工程 Go/Bun 和各子工程 Dockerfile 的工具链要求。禁止为临时过编译私自降级依赖或删除回归断言。构建后保存实际镜像 ID，必要时用独立测试镜像仓库/导入方式交付。
@@ -45,3 +45,7 @@ docker build --label org.opencontainers.image.revision="$CANDIDATE" -t "integrat
 | G9 人工签字 | 用户确认独立测试报告；单独记录针对明确候选 SHA 的合并授权。未授权保持 Draft |
 
 CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不能代替真实独立环境联调。每项验收填写 PASS/FAIL/BLOCKED、SHA、测试数据来源、复现步骤、日志位置、缺陷编号和确认人。任何 BLOCKED 或未复核缺陷不得算作通过。
+
+## P7 契约检查入口
+
+旧 `.superpowers/.../resolve_routes.py` 不在候选 Git 树内，缺失时原脚本会跳过路由检查。现使用 `go test -mod=readonly -count=1 ./router -run '^TestUpstreamPrivateRouteContract$'` 检查真实 Gin 注册表，不是鉴权或业务验收。`scripts/verify-upstream-sync-contract.sh` 的本地检查要求 Go 和已有前端 embed 产物；缺失依赖或构建失败即失败。可选 live 模式只面向隔离测试实例，要求 `BASE_URL`、有相应读取 scope 的管理员 `TOKEN`、`TOKEN_USER_ID`；检查 HTTP 200 和 JSON success，令牌列表须为 collection。禁止将生产凭据写入报告。没有执行 live 检查时不声称端到端通过。CI 三站镜像矩阵固定 PR head SHA，记录 revision 和 image ID，不发布。

@@ -70,6 +70,84 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Test private cross-service route registration
+        run: go test -mod=readonly -count=1 ./router -run '^TestUpstreamPrivateRouteContract
+
+  frontend:
+    name: Frontend typecheck and test
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun check -b
+
+      - name: Build production frontend
+        run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Test
+        run: bun run test
+
+  integration-images:
+    name: Integration image build (${{ matrix.component }})
+    if: github.head_ref == 'integration/upstream-2026-11-main-catchup' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: new-api
+            context: .
+            dockerfile: Dockerfile
+          - component: ops-site
+            context: ops-site
+            dockerfile: ops-site/Dockerfile
+          - component: analytics-site
+            context: analytics-site
+            dockerfile: analytics-site/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build image locally without publishing
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          args=(--label "org.opencontainers.image.revision=$CANDIDATE")
+          if [ "$COMPONENT" != new-api ]; then args+=(--build-arg "VERSION=$CANDIDATE"); fi
+          docker build "${args[@]}" --file "$DOCKERFILE" --tag "integration-$COMPONENT:$CANDIDATE" "$CONTEXT"
+          docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "integration-$COMPONENT:$CANDIDATE"
+
+
       - name: Test root, relaykit, and tokenkit modules
         run: make test
 
@@ -123,12 +201,26 @@ jobs:
           - component: ops-site
             context: ops-site
             dockerfile: ops-site/Dockerfile
+          - component: analytics-site
+            context: analytics-site
+            dockerfile: analytics-site/Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: ${{ github.event.pull_request.base.repo.full_name }}
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Build image locally without publishing
-        run: docker build --file "${{ matrix.dockerfile }}" --tag "integration-${{ matrix.component }}:ci" "${{ matrix.context }}"
+        env:
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          args=(--label "org.opencontainers.image.revision=$CANDIDATE")
+          if [ "$COMPONENT" != new-api ]; then args+=(--build-arg "VERSION=$CANDIDATE"); fi
+          docker build "${args[@]}" --file "$DOCKERFILE" --tag "integration-$COMPONENT:$CANDIDATE" "$CONTEXT"
+          docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "integration-$COMPONENT:$CANDIDATE"

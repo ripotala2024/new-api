@@ -11,16 +11,18 @@
 #
 # Usage:
 #   scripts/verify-upstream-sync-contract.sh              # static checks only
-#   BASE_URL=http://localhost:3000 TOKEN=sk-xxx \
+#   BASE_URL=http://localhost:3000 TOKEN=... TOKEN_USER_ID=1 \
 #     scripts/verify-upstream-sync-contract.sh            # + live HTTP checks
 #
-# Static checks need no server and are the merge gate. Live checks are opt-in
-# and additionally require an admin token.
+# Local route registration/build checks need Go and no running server. Live checks
+# are opt-in and require a scoped admin credential for the isolated instance.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
-REPO_ROOT=$(pwd)
-RESOLVER=".superpowers/sdd/2026-11-04-upstream-sync-classic-removal/resolve_routes.py"
+export GOWORK=off
+umask 077
+scratch=$(mktemp -d) || exit 2
+trap 'rm -rf -- "$scratch"' EXIT
 
 pass=0 fail=0 skip=0
 red=$'\033[31m'; grn=$'\033[32m'; ylw=$'\033[33m'; rst=$'\033[0m'
@@ -31,62 +33,15 @@ bad()  { fail=$((fail+1)); printf '  %sFAIL%s %s\n' "$red" "$rst" "$1"; }
 warn() { skip=$((skip+1)); printf '  %sSKIP%s %s\n' "$ylw" "$rst" "$1"; }
 
 # ---------------------------------------------------------------------------
-# 1. MUST-KEEP routes still registered in the router tree
+# 1. MUST-KEEP routes registered by the real Gin router
 # ---------------------------------------------------------------------------
-# Resolved statically: routes live across 9 files in router/ and use three
-# registration forms (direct, grouped, table-driven via .Handle). A plain grep
-# misses the latter two entirely.
-# Asserted as METHOD+path pairs, not bare paths: a path can survive while the
-# verb a subservice actually calls is dropped (e.g. /api/token/all keeps its
-# PUT but loses its GET), and a path-only assertion would not notice.
-MUST_KEEP_ROUTES=(
-  "POST /api/sql/exec"
-  "POST /api/sql/query"
-  "GET /api/sql/templates"
-  "POST /api/sql/templates"
-  "GET /api/sql/templates/:name"
-  "PUT /api/sql/templates/:name"
-  "DELETE /api/sql/templates/:name"
-  "PATCH /api/sql/templates/:name/toggle"
-  "POST /api/log/batch"
-  "GET /api/token/all"
-  "GET /api/token/all/search"
-  "GET /api/user/:id/groups"
-  # ops-site DeleteLogs consumes this; see FINDING-2 in the ledger.
-  "DELETE /api/log/"
-)
-
-echo "== MUST-KEEP routes (static route-tree resolution) =="
-if [ ! -f "$RESOLVER" ]; then
-  warn "resolver missing ($RESOLVER) -- cannot verify routes statically"
+echo "== MUST-KEEP routes (Gin route registry) =="
+if ! command -v go >/dev/null 2>&1; then
+  bad "Go is required for the route registration contract"
+elif go test -mod=readonly -count=1 ./router -run '^TestUpstreamPrivateRouteContract$'; then
+  ok "Gin route registration contract"
 else
-  resolved=$(python3 - "$REPO_ROOT" <<'PY' 2>/dev/null
-import importlib.util as iu, glob, sys, os
-root = sys.argv[1]
-spec = iu.spec_from_file_location("rr", os.path.join(
-    root, ".superpowers/sdd/2026-11-04-upstream-sync-classic-removal/resolve_routes.py"))
-m = iu.module_from_spec(spec); spec.loader.exec_module(m)
-routes = set()
-for f in sorted(glob.glob(os.path.join(root, "router", "*.go"))):
-    if f.endswith("_test.go"):
-        continue
-    with open(f, encoding="utf-8") as fh:
-        routes |= m.parse(fh.read(), seed={"apiRouter": "/api", "router": ""})
-for p, meth in sorted(routes):
-    print(f"{meth} {p}")
-PY
-)
-  if [ -z "$resolved" ]; then
-    bad "route resolution produced no output (resolver or router/ broken)"
-  else
-    for r in "${MUST_KEEP_ROUTES[@]}"; do
-      if grep -qxF "$r" <<<"$resolved"; then
-        ok "route $r"
-      else
-        bad "route $r MISSING from router tree"
-      fi
-    done
-  fi
+  bad "Gin route registration contract failed"
 fi
 
 # ---------------------------------------------------------------------------
@@ -129,67 +84,78 @@ done
 echo
 echo "== consumer builds =="
 if command -v go >/dev/null 2>&1; then
-  # -o /dev/null: a bare `go build ./cmd/...` drops binaries in the repo root.
-  # -mod=mod would rewrite go.mod/go.sum as a side effect, which can block a
-  # subsequent `git merge`; -mod=readonly keeps the build read-only.
-  if go build -mod=readonly -o /dev/null ./cmd/... 2>/tmp/vusc_go.err; then
-    ok "go build ./cmd/... (trace-uploader symbol contract holds)"
+  # A directory (not /dev/null) supports multiple main packages.
+  mkdir -p "$scratch/root" || exit 2
+  if go build -mod=readonly -o "$scratch/root/" ./cmd/...; then
+    ok "go build ./cmd/..."
   else
-    bad "go build ./cmd/... failed:"; sed 's/^/      /' /tmp/vusc_go.err | head -15
+    bad "go build ./cmd/... failed"
   fi
-  for svc in ops-site cctest-probe token-portal; do
-    [ -f "$svc/go.mod" ] || { warn "$svc has no go.mod"; continue; }
-    if (cd "$svc" && go build -mod=readonly -o /dev/null ./... 2>/tmp/vusc_$svc.err); then
+  for svc in ops-site analytics-site cctest-probe token-portal; do
+    [ -f "$svc/go.mod" ] || { bad "$svc has no go.mod"; continue; }
+    mkdir -p "$scratch/$svc" || exit 2
+    if (cd "$svc" && go build -mod=readonly -o "$scratch/$svc/" ./...); then
       ok "go build ./... in $svc"
     else
-      bad "go build failed in $svc:"; sed 's/^/      /' "/tmp/vusc_$svc.err" | head -10
+      bad "go build failed in $svc"
     fi
   done
 else
-  warn "go not on PATH -- skipping build checks"
+  bad "Go is required for consumer builds"
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Live HTTP assertions (opt-in)
+# 5. Live HTTP assertions (opt-in, isolated environment only)
 # ---------------------------------------------------------------------------
 echo
 echo "== live HTTP checks =="
 if [ -z "${BASE_URL:-}" ]; then
-  warn "BASE_URL unset -- skipping (static checks above are the merge gate)"
+  warn "BASE_URL unset -- live checks not executed"
+elif [ -z "${TOKEN:-}" ] || ! [[ "${TOKEN_USER_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+  bad "live checks require TOKEN and TOKEN_USER_ID for an isolated admin account"
+elif ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
+  bad "live checks require curl and python3"
 else
-  # 脚本跑在 set -u 下，空数组的 "${hdr[@]}" 会直接报 unbound variable，
-  # 于是鉴权头一个都发不出去、所有受保护端点都返回 401。先给个无害占位元素。
-  hdr=(-sS)
-  [ -n "${TOKEN:-}" ] && hdr+=(-H "Authorization: Bearer ${TOKEN}")
-  check_live() { # path, description
-    code=$(curl -s -o /tmp/vusc_body -w '%{http_code}' -m 10 \
-             "${hdr[@]}" "${BASE_URL}$1" 2>/dev/null)
-    case "$code" in
-      404) bad "GET $1 -> 404 (route gone)" ;;
-      000) bad "GET $1 -> unreachable" ;;
-      *)   ok  "GET $1 -> $code" ;;
-    esac
+  check_live() { # path, expected payload kind
+    local path="$1" kind="$2" code
+    # Do not follow redirects or print response bodies/credentials.
+    # Read credential headers from stdin rather than putting them in argv.
+    if ! code=$(printf 'Authorization: Bearer %s\nNew-Api-User: %s\n' "$TOKEN" "$TOKEN_USER_ID" |
+        curl --disable --silent --show-error --max-time 10 --header @- \
+          --output "$scratch/body" --write-out '%{http_code}' "${BASE_URL%/}$path"); then
+      bad "GET $path -> transport failure"
+      return
+    fi
+    if [ "$code" != 200 ]; then
+      bad "GET $path -> HTTP $code"
+      return
+    fi
+    if python3 - "$scratch/body" "$kind" <<'PY'
+import json
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        body = json.load(f)
+    if not isinstance(body, dict) or body.get("success") is not True:
+        raise ValueError("API did not report success")
+    if sys.argv[2] == "collection":
+        data = body.get("data")
+        if not (isinstance(data, list) or
+                (isinstance(data, dict) and isinstance(data.get("items"), list))):
+            raise ValueError("expected a collection")
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+    then
+      ok "GET $path -> successful JSON"
+    else
+      bad "GET $path -> invalid API response"
+    fi
   }
   for p in /api/sql/templates /api/log/stat /api/pricing /api/status; do
-    check_live "$p"
+    check_live "$p" envelope
   done
-  # FINDING-1 is a structural check, not a status-code check: /api/token/all
-  # returns 200 either way. Assert the payload is a list, not a single token.
-  #
-  # 该端点走 AdminAuth，没有 TOKEN 时必然 401 —— 此时拿不到 payload，判不了结构，
-  # 只能跳过。把 401 当成「被 /api/token/:id 遮蔽」是错的结论：真被遮蔽时
-  # 响应是单个令牌对象而非鉴权错误。静态段的字面量注册检查已独立覆盖 FINDING-1。
-  code=$(curl -s -o /tmp/vusc_tok -w '%{http_code}' -m 10 \
-           "${hdr[@]}" "${BASE_URL}/api/token/all?p=1&page_size=1" 2>/dev/null)
-  if [ "$code" = "404" ] || [ "$code" = "000" ]; then
-    bad "GET /api/token/all -> $code"
-  elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
-    warn "GET /api/token/all -> $code (admin auth required; set TOKEN to assert the payload shape)"
-  elif grep -qE '"data"[[:space:]]*:[[:space:]]*(\[|\{[[:space:]]*"items")' /tmp/vusc_tok 2>/dev/null; then
-    ok "GET /api/token/all -> $code, payload is a collection"
-  else
-    bad "GET /api/token/all -> $code but payload is not a collection (likely captured by /api/token/:id)"
-  fi
+  check_live "/api/token/all?p=1&page_size=1" collection
 fi
 
 # ---------------------------------------------------------------------------
@@ -200,5 +166,9 @@ if [ "$fail" -gt 0 ]; then
   printf '%sCONTRACT VIOLATED%s -- see ledger: docs/superpowers/verification/2026-11-04-upstream-sync-api-contract.md\n' "$red" "$rst"
   exit 1
 fi
-printf '%sCONTRACT HOLDS%s\n' "$grn" "$rst"
+if [ "$skip" -gt 0 ]; then
+  printf '%sLOCAL CONTRACT CHECKS PASSED; live checks not executed%s\n' "$grn" "$rst"
+else
+  printf '%sCONTRACT CHECKS PASSED%s\n' "$grn" "$rst"
+fi
 exit 0

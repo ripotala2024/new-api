@@ -1,6 +1,6 @@
 FROM library/golang:alpine AS builder
 
-ENV GO111MODULE=on CGO_ENABLED=0 \
+ENV GO111MODULE=on CGO_ENABLED=0 GOWORK=off \
     GOPROXY=https://goproxy.cn,direct
 
 ARG TARGETOS
@@ -11,6 +11,9 @@ WORKDIR /build
 
 # 复制整个项目（因为依赖 common/trace.go）
 ADD go.mod go.sum ./
+# Root go.mod references these local modules before dependency resolution.
+ADD relaykit/go.mod ./relaykit/go.mod
+ADD tokenkit/go.mod ./tokenkit/go.mod
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
