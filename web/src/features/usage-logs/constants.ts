@@ -67,6 +67,7 @@ export const LOG_TYPE_ENUM = {
  * Row rendering still displays records with type=0 as "Unknown".
  */
 export const LOG_TYPE_ALL_VALUE = '0' as const
+export const STREAM_ERROR_LOG_TYPE = 'stream_error' as const
 
 // ============================================================================
 // Time Range Presets
@@ -116,6 +117,7 @@ export const LOG_TYPE_FILTERS = [
         type.value === LOG_TYPE_ENUM.LOGIN,
     })
   ),
+  { label: 'Stream Error', value: STREAM_ERROR_LOG_TYPE, deprecated: false },
 ] as const
 
 // ============================================================================

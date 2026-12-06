@@ -53,6 +53,7 @@ export interface CommonLogFilters extends CommonFilters {
   token?: string
   group?: string
   username?: string
+  ip?: string
   requestId?: string
   upstreamRequestId?: string
 }
@@ -476,7 +477,9 @@ export interface GetLogsParams {
   p?: number
   page_size?: number
   type?: number
+  stream_status?: 'error'
   username?: string
+  ip?: string
   token_name?: string
   model_name?: string
   start_timestamp?: number
@@ -500,6 +503,7 @@ export interface GetLogsResponse {
 
 export interface GetLogStatsParams {
   type?: number
+  stream_status?: 'error'
   username?: string
   token_name?: string
   model_name?: string

@@ -35,6 +35,7 @@ import { parseSidebarModulesAdmin } from '@/features/system-settings/maintenance
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 type SidebarModuleConfig = {
@@ -48,6 +49,7 @@ type SectionDef = {
   key: string
   title: string
   description: string
+  requiredRole?: number
   modules: { key: string; title: string; description: string }[]
 }
 
@@ -112,6 +114,11 @@ export function SidebarModulesCard() {
           title: t('Task Logs'),
           description: t('System task records'),
         },
+        {
+          key: 'ranking',
+          title: t('Consumption Rankings'),
+          description: t('Spend leaderboards by key, group, model or user.'),
+        },
       ],
     },
     {
@@ -136,6 +143,19 @@ export function SidebarModulesCard() {
         },
       ],
     },
+    {
+      key: 'admin',
+      title: t('Admin area'),
+      description: t('Global configuration and administrative tools.'),
+      requiredRole: ROLE.ADMIN,
+      modules: [
+        {
+          key: 'bill',
+          title: t('Bills'),
+          description: t('Bill tasks, progress and downloads.'),
+        },
+      ],
+    },
   ]
 
   const adminConfig = parseSidebarModulesAdmin(
@@ -143,6 +163,7 @@ export function SidebarModulesCard() {
   )
   const visibleSectionDefs = status
     ? sectionDefs.flatMap((section) => {
+        if ((currentUser?.role ?? ROLE.GUEST) < (section.requiredRole ?? ROLE.GUEST)) return []
         const adminSection = adminConfig[section.key]
         if (!adminSection?.enabled) return []
 
@@ -260,6 +281,7 @@ export function SidebarModulesCard() {
                   </p>
                 </div>
                 <Switch
+                  aria-label={section.title}
                   checked={sectionEnabled}
                   onCheckedChange={(v) => toggleSection(section.key, v)}
                 />
@@ -281,6 +303,7 @@ export function SidebarModulesCard() {
                       </p>
                     </div>
                     <Switch
+                      aria-label={mod.title}
                       checked={config[section.key]?.[mod.key] !== false}
                       onCheckedChange={(v) =>
                         toggleModule(section.key, mod.key, v)

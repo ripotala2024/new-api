@@ -30,10 +30,18 @@ import {
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
+import {
+  LOG_DATE_PRESETS,
+  LOG_DATE_PRESET_VALUES,
+  resolveLogDatePreset,
+  type LogDatePreset,
+} from '../lib/filter'
+
 interface CompactDateTimeRangePickerProps {
   start?: Date
   end?: Date
-  onChange: (range: { start?: Date; end?: Date }) => void
+  rangePreset?: LogDatePreset
+  onChange: (range: { start?: Date; end?: Date; rangePreset?: LogDatePreset }) => void
   className?: string
 }
 
@@ -50,6 +58,7 @@ function fromInputValue(value: string): Date | undefined {
 export function CompactDateTimeRangePicker({
   start,
   end,
+  rangePreset,
   onChange,
   className,
 }: CompactDateTimeRangePickerProps) {
@@ -85,47 +94,16 @@ export function CompactDateTimeRangePicker({
     onChange({
       start: fromInputValue(draftStart),
       end: fromInputValue(draftEnd),
+      rangePreset:
+        draftStart === toInputValue(start) && draftEnd === toInputValue(end)
+          ? rangePreset
+          : undefined,
     })
     setOpen(false)
   }
 
-  const applyPreset = (kind: '5m' | '30m' | '1h' | '3h' | '12h' | '24h' | '2d' | 'today' | 'yesterday' | '7d' | 'week' | '30d' | 'month') => {
-    const now = dayjs()
-    const rolling = (minutes: number) => ({
-      start: now.subtract(minutes, 'minute').toDate(),
-      end: now.toDate(),
-    })
-    const presets = {
-      '5m': rolling(5),
-      '30m': rolling(30),
-      '1h': rolling(60),
-      '3h': rolling(180),
-      '12h': rolling(720),
-      '24h': rolling(1440),
-      '2d': rolling(2880),
-      today: {
-        start: now.startOf('day').toDate(),
-        end: now.toDate(),
-      },
-      yesterday: {
-        start: now.subtract(1, 'day').startOf('day').toDate(),
-        end: now.subtract(1, 'day').endOf('day').toDate(),
-      },
-      '7d': rolling(7 * 1440),
-      week: {
-        start: now.startOf('week').toDate(),
-        end: now.endOf('week').toDate(),
-      },
-      '30d': rolling(30 * 1440),
-      month: {
-        start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
-      },
-    }
-    const range = presets[kind]
-    setDraftStart(toInputValue(range.start))
-    setDraftEnd(toInputValue(range.end))
-    onChange(range)
+  const applyPreset = (preset: LogDatePreset) => {
+    onChange({ ...resolveLogDatePreset(preset), rangePreset: preset })
     setOpen(false)
   }
 
@@ -189,123 +167,19 @@ export function CompactDateTimeRangePicker({
           </div>
 
           <div className='flex flex-wrap gap-1.5'>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('5m')}
-            >
-              {t('5 minutes')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('30m')}
-            >
-              {t('30 minutes')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('1h')}
-            >
-              {t('1 hour')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('3h')}
-            >
-              {t('3 hours')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('12h')}
-            >
-              {t('12 hours')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('24h')}
-            >
-              {t('24 Hours')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('2d')}
-            >
-              {t('2 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('yesterday')}
-            >
-              {t('Yesterday')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('today')}
-            >
-              {t('Today')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('7d')}
-            >
-              {t('7 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('week')}
-            >
-              {t('This week')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('30d')}
-            >
-              {t('30 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('month')}
-            >
-              {t('Current month')}
-            </Button>
+            {LOG_DATE_PRESET_VALUES.map((preset) => (
+              <Button
+                key={preset}
+                type='button'
+                variant={preset === rangePreset ? 'outline' : 'secondary'}
+                aria-pressed={preset === rangePreset}
+                size='sm'
+                className='h-7 flex-1 px-2 text-xs'
+                onClick={() => applyPreset(preset)}
+              >
+                {t(LOG_DATE_PRESETS[preset].label)}
+              </Button>
+            ))}
           </div>
 
           <div className='flex justify-end'>

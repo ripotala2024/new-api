@@ -20,13 +20,15 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { UsageLogs } from '@/features/usage-logs'
+import { STREAM_ERROR_LOG_TYPE } from '@/features/usage-logs/constants'
+import { DEFAULT_LOG_DATE_PRESET, LOG_DATE_PRESET_VALUES } from '@/features/usage-logs/lib/filter'
 import { pinDefaultCommonLogRange } from '@/features/usage-logs/lib/utils'
 import {
   isUsageLogsSectionId,
   USAGE_LOGS_DEFAULT_SECTION,
 } from '@/features/usage-logs/section-registry'
 
-const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7'] as const
+const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7', STREAM_ERROR_LOG_TYPE] as const
 const logTypeSearchSchema = z
   .preprocess((value) => {
     if (value == null || value === '') return undefined
@@ -50,6 +52,7 @@ const usageLogsSearchSchema = z.object({
   ip: z.string().optional().catch(''),
   startTime: z.number().optional(),
   endTime: z.number().optional(),
+  rangePreset: z.enum(LOG_DATE_PRESET_VALUES).optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/_authenticated/usage-logs/$section')({
@@ -69,19 +72,23 @@ export const Route = createFileRoute('/_authenticated/usage-logs/$section')({
       throw redirect({
         to: '/usage-logs/$section',
         params: { section: params.section },
-        search: { ...search, ...pinned },
+        search: {
+          ...search,
+          ...pinned,
+          rangePreset: DEFAULT_LOG_DATE_PRESET,
+        },
         replace: true,
       })
     }
-    // type 仅 common 使用，非 common 时清掉 URL 里的 type
+    // Type and relative presets are only used by the common logs page.
     const hasTypeSearch = Array.isArray(search?.type)
       ? search.type.length > 0
       : search?.type != null && search.type !== ''
-    if (params.section !== 'common' && hasTypeSearch) {
+    if (params.section !== 'common' && (hasTypeSearch || search.rangePreset)) {
       throw redirect({
         to: '/usage-logs/$section',
         params: { section: params.section },
-        search: { ...search, type: undefined },
+        search: { ...search, type: undefined, rangePreset: undefined },
         replace: true,
       })
     }

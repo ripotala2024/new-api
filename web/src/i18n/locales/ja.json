@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Bill tasks, progress and downloads.": "請求書タスク、進捗、ダウンロード。",
+    "Stream Error": "ストリームエラー",
     "Bills": "請求書",
     "Create bill": "請求書を作成",
     "Bill history": "請求履歴",

@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Bill tasks, progress and downloads.": "Задачи выставления счетов, ход выполнения и загрузки.",
+    "Stream Error": "Ошибка потока",
     "Bills": "Счета",
     "Create bill": "Создать счет",
     "Bill history": "История счетов",

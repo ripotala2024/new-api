@@ -152,6 +152,10 @@ export function SidebarModulesSection({
         title: t('Channels'),
         description: t('Configure upstream providers and routing.'),
       },
+      bill: {
+        title: t('Bills'),
+        description: t('Bill tasks, progress and downloads.'),
+      },
       models: {
         title: t('Models'),
         description: t('Manage catalog visibility and pricing.'),

@@ -45,7 +45,12 @@ import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
-import { buildSearchParams } from '../lib/filter'
+import {
+  buildSearchParams,
+  DEFAULT_LOG_DATE_PRESET,
+  resolveLogDatePreset,
+  type LogDatePreset,
+} from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
 import { CommonLogsStats } from './common-logs-stats'
@@ -69,6 +74,7 @@ type CommonLogDraft = {
   sourceKey: string
   filters: CommonLogFilters
   logType: LogTypeValue
+  rangePreset?: LogDatePreset
 }
 
 function isLogTypeValue(value: string): value is LogTypeValue {
@@ -87,11 +93,13 @@ function getLogTypeValue(value: unknown): LogTypeValue {
 function buildSearchSourceKey(values: {
   startTime?: unknown
   endTime?: unknown
+  rangePreset?: unknown
   channel?: unknown
   model?: unknown
   token?: unknown
   group?: unknown
   username?: unknown
+  ip?: unknown
   requestId?: unknown
   upstreamRequestId?: unknown
   type?: unknown
@@ -99,11 +107,13 @@ function buildSearchSourceKey(values: {
   return [
     values.startTime,
     values.endTime,
+    values.rangePreset,
     values.channel,
     values.model,
     values.token,
     values.group,
     values.username,
+    values.ip,
     values.requestId,
     values.upstreamRequestId,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
@@ -156,11 +166,13 @@ export function CommonLogsFilterBar<TData>(
     const sourceValues = {
       startTime: searchParams.startTime,
       endTime: searchParams.endTime,
+      rangePreset: searchParams.rangePreset,
       channel: searchParams.channel,
       model: searchParams.model,
       token: searchParams.token,
       group: searchParams.group,
       username: searchParams.username,
+      ip: isAdmin ? searchParams.ip : undefined,
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
       type: searchParams.type,
@@ -175,6 +187,7 @@ export function CommonLogsFilterBar<TData>(
       token: searchParams.token || undefined,
       group: searchParams.group || undefined,
       username: searchParams.username || undefined,
+      ip: isAdmin ? searchParams.ip || undefined : undefined,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
     }
@@ -182,18 +195,22 @@ export function CommonLogsFilterBar<TData>(
       sourceKey: buildSearchSourceKey(sourceValues),
       filters,
       logType: getLogTypeValue(searchParams.type),
+      rangePreset: searchParams.rangePreset,
     }
   }, [
     searchParams.startTime,
     searchParams.endTime,
+    searchParams.rangePreset,
     searchParams.channel,
     searchParams.model,
     searchParams.token,
     searchParams.group,
     searchParams.username,
+    searchParams.ip,
     searchParams.requestId,
     searchParams.upstreamRequestId,
     searchParams.type,
+    isAdmin,
   ])
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
   const activeDraft =
@@ -207,9 +224,8 @@ export function CommonLogsFilterBar<TData>(
         const base =
           current.sourceKey === searchState.sourceKey ? current : searchState
         return {
-          sourceKey: searchState.sourceKey,
+          ...base,
           filters: { ...base.filters, [field]: value },
-          logType: base.logType,
         }
       })
     },
@@ -217,14 +233,21 @@ export function CommonLogsFilterBar<TData>(
   )
 
   const handleApply = useCallback(
-    (nextFilters: CommonLogFilters = filters) => {
+    (nextDraft = activeDraft) => {
+      const nextFilters = { ...nextDraft.filters }
+      if (nextDraft.rangePreset) {
+        const { start, end } = resolveLogDatePreset(nextDraft.rangePreset)
+        nextFilters.startTime = start
+        nextFilters.endTime = end
+      }
       const filterParams = buildSearchParams(nextFilters, 'common')
       navigate({
         to: '/usage-logs/$section',
         params: { section: 'common' },
         search: {
           ...filterParams,
-          type: [logType],
+          type: [nextDraft.logType],
+          rangePreset: nextDraft.rangePreset,
           page: 1,
         },
       })
@@ -233,7 +256,7 @@ export function CommonLogsFilterBar<TData>(
         queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
       }
     },
-    [filters, logType, navigate, queryClient, statsVisible]
+    [activeDraft, navigate, queryClient, statsVisible]
   )
 
   const handleReset = useCallback(() => {
@@ -241,6 +264,7 @@ export function CommonLogsFilterBar<TData>(
     const resetFilters: CommonLogFilters = { startTime: start, endTime: end }
     const resetSearch = {
       type: [LOG_TYPE_ALL_VALUE],
+      rangePreset: DEFAULT_LOG_DATE_PRESET,
       startTime: start.getTime(),
       endTime: end.getTime(),
     }
@@ -248,6 +272,7 @@ export function CommonLogsFilterBar<TData>(
       sourceKey: buildSearchSourceKey(resetSearch),
       filters: resetFilters,
       logType: LOG_TYPE_ALL_VALUE,
+      rangePreset: DEFAULT_LOG_DATE_PRESET,
     })
 
     navigate({
@@ -275,6 +300,7 @@ export function CommonLogsFilterBar<TData>(
     !!filters.token ||
     !!filters.username ||
     !!filters.channel ||
+    !!filters.ip ||
     !!filters.requestId ||
     !!filters.upstreamRequestId
 
@@ -286,6 +312,7 @@ export function CommonLogsFilterBar<TData>(
     filters.token,
     isAdmin ? filters.username : undefined,
     isAdmin ? filters.channel : undefined,
+    isAdmin ? filters.ip : undefined,
     filters.requestId,
     filters.upstreamRequestId,
   ].filter(Boolean).length
@@ -374,12 +401,15 @@ export function CommonLogsFilterBar<TData>(
       <CompactDateTimeRangePicker
         start={filters.startTime}
         end={filters.endTime}
-        onChange={({ start, end }) => {
-          handleChange('startTime', start)
-          handleChange('endTime', end)
-          if (isMobile) {
-            handleApply({ ...filters, startTime: start, endTime: end })
+        rangePreset={activeDraft.rangePreset}
+        onChange={({ start, end, rangePreset }) => {
+          const nextDraft = {
+            ...activeDraft,
+            filters: { ...filters, startTime: start, endTime: end },
+            rangePreset,
           }
+          setDraft(nextDraft)
+          if (isMobile) handleApply(nextDraft)
         }}
       />
     </LogsFilterField>
@@ -424,8 +454,7 @@ export function CommonLogsFilterBar<TData>(
                 ? current
                 : searchState
             return {
-              sourceKey: searchState.sourceKey,
-              filters: base.filters,
+              ...base,
               logType: nextLogType,
             }
           })
@@ -511,6 +540,17 @@ export function CommonLogsFilterBar<TData>(
             placeholder={t('Channel ID')}
             value={filters.channel || ''}
             onChange={(e) => handleChange('channel', e.target.value)}
+            onKeyDown={handleKeyDown}
+          />
+        </LogsFilterField>
+      )}
+      {isAdmin && (
+        <LogsFilterField>
+          <LogsFilterInput
+            placeholder={t('IP Address')}
+            className={sensitiveInputClass}
+            value={filters.ip || ''}
+            onChange={(e) => handleChange('ip', e.target.value)}
             onKeyDown={handleKeyDown}
           />
         </LogsFilterField>

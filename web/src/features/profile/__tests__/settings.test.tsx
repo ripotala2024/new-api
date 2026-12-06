@@ -16,13 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { updateUserSettings } from '../api'
+import { SidebarModulesCard } from '../components/sidebar-modules-card'
 import { NotificationTab } from '../components/tabs/notification-tab'
 import type { UserProfile } from '../types'
 
@@ -57,6 +60,48 @@ const settings = {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+describe('personal sidebar settings', () => {
+  afterEach(() => {
+    cleanup()
+    useAuthStore.getState().auth.reset()
+  })
+
+  function renderSettings(role: number) {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    })
+    queryClient.setQueryData(['status'], { SidebarModulesAdmin: '' })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { sidebar_modules: '{}' } },
+    })
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SidebarModulesCard />
+      </QueryClientProvider>
+    )
+  }
+
+  it('lets members personalize the rankings entry without showing Bills', () => {
+    renderSettings(ROLE.USER)
+    expect(screen.getByRole('switch', { name: 'Consumption Rankings' })).toBeChecked()
+    expect(screen.queryByRole('switch', { name: 'Bills' })).toBeNull()
+  })
+
+  it('saves an administrator’s choice to hide their Bills entry', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    renderSettings(ROLE.ADMIN)
+    const toggle = await screen.findByRole('switch', { name: 'Bills' })
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => {
+      expect(put).toHaveBeenCalledWith('/api/user/self', {
+        sidebar_modules: JSON.stringify({ admin: { bill: false } }),
+      })
+    })
+  })
+})
 
 /** The body a PUT sends over the wire: undefined fields are left out. */
 function sentBody(put: { mock: { calls: unknown[][] } }): unknown {

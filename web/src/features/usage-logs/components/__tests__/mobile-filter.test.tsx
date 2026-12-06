@@ -354,6 +354,7 @@ it.each([
     expect(onChange).toHaveBeenCalledWith({
       start: new Date(2026, 8, 1),
       end: new Date(2026, 8, 30, 23, 59, 59, 999),
+      rangePreset: 'month',
     })
   }
 )
@@ -392,16 +393,16 @@ it('shows the seconds of the selected range on the trigger', () => {
 })
 
 it.each([
-  { label: '5 minutes', minutes: 5 },
-  { label: '30 minutes', minutes: 30 },
-  { label: '1 hour', minutes: 60 },
-  { label: '3 hours', minutes: 180 },
-  { label: '12 hours', minutes: 720 },
-  { label: '24 Hours', minutes: 1440 },
-  { label: '2 Days', minutes: 2880 },
-  { label: '7 Days', minutes: 7 * 1440 },
-  { label: '30 Days', minutes: 30 * 1440 },
-])('selects a rolling $label log range', async ({ label, minutes }) => {
+  { label: '5 minutes', minutes: 5, rangePreset: '5m' },
+  { label: '30 minutes', minutes: 30, rangePreset: '30m' },
+  { label: '1 hour', minutes: 60, rangePreset: '1h' },
+  { label: '3 hours', minutes: 180, rangePreset: '3h' },
+  { label: '12 hours', minutes: 720, rangePreset: '12h' },
+  { label: '24 Hours', minutes: 1440, rangePreset: '24h' },
+  { label: '2 Days', minutes: 2880, rangePreset: '2d' },
+  { label: '7 Days', minutes: 7 * 1440, rangePreset: '7d' },
+  { label: '30 Days', minutes: 30 * 1440, rangePreset: '30d' },
+])('selects a rolling $label log range', async ({ label, minutes, rangePreset }) => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const now = new Date(2026, 8, 8, 12, 34, 56)
   vi.setSystemTime(now)
@@ -419,5 +420,6 @@ it.each([
   expect(onChange).toHaveBeenCalledWith({
     start: new Date(now.getTime() - minutes * 60_000),
     end: now,
+    rangePreset,
   })
 })

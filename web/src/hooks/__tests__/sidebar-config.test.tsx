@@ -247,6 +247,30 @@ describe('consumption rankings sidebar entry', () => {
   )
 })
 
+describe('bills sidebar entry', () => {
+  it('fills the missing Bills toggle in legacy configuration and preserves an explicit setting', () => {
+    const config = parseSidebarModulesAdmin('{"admin":{"enabled":true}}')
+    expect(config.admin.bill).toBe(true)
+    config.admin.bill = false
+    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    expect(saved.admin.bill).toBe(false)
+  })
+
+  it.each([
+    [undefined, undefined, true],
+    [{ admin: { enabled: true } }, { admin: { enabled: true } }, true],
+    [{ admin: { enabled: true, bill: false } }, { admin: { bill: true } }, false],
+    [undefined, { admin: { enabled: true, bill: false } }, false],
+  ])('applies global and personal Bills visibility (%j, %j)', (admin, user, visible) => {
+    const { result } = sidebarFor(admin, user)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Bills')
+    ).toBe(visible)
+  })
+})
+
 describe('settings form can toggle every runtime console module', () => {
   // 回归：设置页按 sectionConfig 的键动态渲染开关，所以表单默认值
   // (SIDEBAR_MODULES_DEFAULT) 缺的键就没有开关。入口照常显示 ——

@@ -26,6 +26,7 @@ import {
 } from '@tanstack/react-router'
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -36,7 +37,10 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { buildApiParams } from '../../lib/utils'
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
 import { UsageLogsProvider } from '../usage-logs-provider'
 
@@ -53,11 +57,12 @@ function FilterFixture() {
   )
 }
 
-async function renderFilter() {
+async function renderFilter(role: number = ROLE.USER) {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
-      data: url === '/api/user/self/groups' ? {} : { quota: 0, rpm: 0, tpm: 0 },
+      data: url === '/api/group/' ? [] : {},
     },
   }))
   const root = createRootRoute()
@@ -87,6 +92,8 @@ async function renderFilter() {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.useRealTimers()
+  useAuthStore.getState().auth.reset()
 })
 
 it('marks only retired log types as deprecated while keeping historical filters selectable', async () => {
@@ -127,4 +134,74 @@ it('marks only retired log types as deprecated while keeping historical filters 
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ type: ['7'], page: 1 })
   )
+})
+
+it('searches for failed streams within consume logs when selected', async () => {
+  const router = await renderFilter()
+  await userEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+  await userEvent.click(screen.getByRole('option', { name: 'Stream Error' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      type: ['stream_error'],
+      page: 1,
+    })
+  )
+  expect(
+    buildApiParams({
+      page: 1,
+      pageSize: 20,
+      searchParams: router.state.location.search,
+      isAdmin: false,
+    })
+  ).toMatchObject({ type: 2, stream_status: 'error' })
+})
+
+it.each([true, false])('only sends an IP filter from the all-users view (admin=%s)', (isAdmin) => {
+  const params = buildApiParams({
+    page: 1,
+    pageSize: 20,
+    searchParams: { ip: '192.0.2.10' },
+    isAdmin,
+  })
+  expect(params.ip).toBe(isAdmin ? '192.0.2.10' : undefined)
+})
+
+it('preserves an administrator’s advanced IP filter in the log query', async () => {
+  const router = await renderFilter(ROLE.ADMIN)
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  await user.type(screen.getByPlaceholderText('IP Address'), '192.0.2.10')
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ ip: '192.0.2.10' })
+  )
+})
+
+it('refreshes relative dates only when explicitly searching, with a fixed range during pagination', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const initialTime = Date.parse('2026-12-06T15:30:00Z')
+  vi.setSystemTime(initialTime)
+  const router = await renderFilter()
+  await userEvent.click(screen.getByRole('button', { name: /~/ }))
+  await userEvent.click(screen.getByRole('button', { name: '30 minutes' }))
+
+  const searchTime = initialTime + 2 * 60_000
+  vi.setSystemTime(searchTime)
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      rangePreset: '30m',
+      startTime: searchTime - 30 * 60_000,
+      endTime: searchTime,
+    })
+  )
+
+  vi.setSystemTime(searchTime + 60_000)
+  await act(() => router.navigate({
+    to: '/usage-logs/$section',
+    params: { section: 'common' },
+    search: (previous) => ({ ...previous, page: 2 }),
+  }))
+  expect(router.state.location.search).toMatchObject({ endTime: searchTime, page: 2 })
 })

@@ -36,6 +36,8 @@ describe('legacy frontend route migration', () => {
       '/console/user': '/users',
       '/console/personal': '/profile',
       '/console/log': '/usage-logs',
+      '/console/bill': '/bills',
+      '/console/ranking': '/consumption-rankings',
       '/console/midjourney': '/usage-logs/drawing',
       '/console/task': '/usage-logs/task',
       '/console/chat/42': '/chat/42',
@@ -52,6 +54,9 @@ describe('legacy frontend route migration', () => {
     )
     expect(resolveLegacyRoute('/console/topup?source=email#orders')).toBe(
       '/wallet?source=email#orders'
+    )
+    expect(resolveLegacyRoute('/console/bill/?from=bookmark#history')).toBe(
+      '/bills?from=bookmark#history'
     )
   })
 

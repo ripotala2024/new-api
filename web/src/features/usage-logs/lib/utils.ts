@@ -31,6 +31,8 @@ import {
 } from '../api'
 import {
   LOG_TYPES,
+  LOG_TYPE_ENUM,
+  STREAM_ERROR_LOG_TYPE,
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
 } from '../constants'
@@ -161,9 +163,18 @@ export function buildBaseParams(config: {
   }
 }
 
-/**
- * Build API params from search params and column filters (for common logs)
- */
+function resolveLogType(value: unknown): Pick<GetLogsParams, 'type' | 'stream_status'> {
+  const raw = Array.isArray(value) && value.length === 1 ? value[0] : value
+  if (raw === STREAM_ERROR_LOG_TYPE) {
+    return { type: LOG_TYPE_ENUM.CONSUME, stream_status: 'error' }
+  }
+  const type = typeof raw === 'number' || (typeof raw === 'string' && raw !== '')
+    ? Number(raw)
+    : undefined
+  return { type: Number.isFinite(type) ? type : undefined, stream_status: undefined }
+}
+
+/** Build API params from search params and column filters (for common logs). */
 export function buildApiParams(config: {
   page: number
   pageSize: number
@@ -173,27 +184,11 @@ export function buildApiParams(config: {
 }): GetLogsParams {
   const { page, pageSize, searchParams, columnFilters = [], isAdmin } = config
 
-  // Helper to process type parameter (single value from array)
-  const processType = (value: unknown): number | undefined => {
-    const parseType = (raw: unknown): number | undefined => {
-      const type = Number(raw)
-      return Number.isFinite(type) ? type : undefined
-    }
-
-    if (Array.isArray(value) && value.length === 1) {
-      return parseType(value[0])
-    }
-    if (typeof value === 'string' && value !== '') {
-      return parseType(value)
-    }
-    return undefined
-  }
-
   // Build base params from search params
   const params: GetLogsParams = {
     p: page,
     page_size: pageSize,
-    ...(searchParams.type ? { type: processType(searchParams.type) } : {}),
+    ...(searchParams.type ? resolveLogType(searchParams.type) : {}),
     ...(searchParams.model ? { model_name: String(searchParams.model) } : {}),
     ...(searchParams.token ? { token_name: String(searchParams.token) } : {}),
     ...(searchParams.group ? { group: String(searchParams.group) } : {}),
@@ -203,6 +198,7 @@ export function buildApiParams(config: {
     ...(isAdmin && searchParams.username
       ? { username: String(searchParams.username) }
       : {}),
+    ...(isAdmin && searchParams.ip ? { ip: String(searchParams.ip) } : {}),
     ...(searchParams.requestId
       ? { request_id: String(searchParams.requestId) }
       : {}),
@@ -219,7 +215,7 @@ export function buildApiParams(config: {
 
       switch (id) {
         case 'type':
-          params.type = processType(value)
+          Object.assign(params, resolveLogType(value))
           break
         case 'model_name':
           params.model_name = String(value)
