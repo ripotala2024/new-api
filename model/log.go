@@ -695,41 +695,14 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 }
 
 func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string, streamStatus string, ip string) (logs []*Log, err error) {
-	var tx *gorm.DB
-	if logType == LogTypeUnknown {
-		// 登录日志已独立存储于 login_logs 表，导出不再包含 type=7。
-		tx = LOG_DB.Where("logs.type <> ?", LogTypeLogin)
-	} else {
-		tx = LOG_DB.Where("logs.type = ?", logType)
-	}
-	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
-
-	if modelName != "" {
-		tx = tx.Where("logs.model_name like ?", modelName)
-	}
-	if username != "" {
-		tx = tx.Where("logs.username = ?", username)
-	}
-	if tokenName != "" {
-		tx = tx.Where("logs.token_name = ?", tokenName)
-	}
-	if requestId != "" {
-		tx = tx.Where("logs.request_id = ?", requestId)
-	}
-	if ip != "" {
-		tx = tx.Where("logs.ip = ?", ip)
-	}
-	if startTimestamp != 0 {
-		tx = tx.Where("logs.created_at >= ?", startTimestamp)
-	}
-	if endTimestamp != 0 {
-		tx = tx.Where("logs.created_at <= ?", endTimestamp)
-	}
-	if channel != 0 {
-		tx = tx.Where("logs.channel_id = ?", channel)
-	}
-	if group != "" {
-		tx = tx.Where("logs."+logGroupCol+" = ?", group)
+	// Match the list and NDJSON filters: '_' is literal unless the explicit
+	// wildcard syntax is used, and username supports the same '%' searches.
+	filter := LogFilter{Type: logType, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp,
+		ModelName: modelName, Username: username, TokenName: tokenName, Channel: channel,
+		Group: group, RequestId: requestId, StreamStatus: streamStatus, Ip: ip}
+	tx, err := filter.apply(LOG_DB)
+	if err != nil {
+		return nil, err
 	}
 	err = tx.Order("logs.id desc").Find(&logs).Error
 	if err != nil {

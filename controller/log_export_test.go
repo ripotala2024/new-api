@@ -487,3 +487,45 @@ func TestAcquireLogExportLock(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildLogExportRow_ComplexBillingDoesNotInventBreakdown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		extra string
+		cacheWrite string
+	}{
+		{"tiered expression", `"billing_mode":"tiered_expr"`, "0"},
+		{"split cache prices", `"cache_creation_tokens_5m":100,"cache_creation_tokens_12h":20`, "120"},
+		{"tool surcharge", `"tool_surcharges":[{"type":"web_search"}]`, "0"},
+		{"separate audio", `"audio_input_seperate_price":true`, "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &model.Log{Type: model.LogTypeConsume, Quota: 500, PromptTokens: 1000, CompletionTokens: 10,
+				Other: `{"model_price":-1,"model_ratio":1,"completion_ratio":2,"group_ratio":1,` + tc.extra + "}" }
+			row := buildLogExportRow(log, "$", 1, "USD")
+			require.Len(t, row, len(logExportHeader))
+			assert.Equal(t, tc.cacheWrite, row[indexOfExportHeader(t, "缓存创建tokens")])
+			assert.Equal(t, formatAmountForExport(float64(log.Quota)/common.QuotaPerUnit, "$", 1, "USD"), row[indexOfExportHeader(t, "总花费")])
+			for _, column := range []string{"输入花费", "输出花费", "缓存读取花费", "缓存创建花费", "原价金额"} {
+				assert.Empty(t, row[indexOfExportHeader(t, column)], column)
+			}
+		})
+	}
+}
+
+func TestCSVExportUsesExplicitLogFilters(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	require.NoError(t, db.Create(&[]model.Log{
+		{Type: model.LogTypeConsume, ModelName: "my_model", Username: "ops-team", RequestId: "team"},
+		{Type: model.LogTypeConsume, ModelName: "my_model", Username: "ops-finance", RequestId: "finance"},
+		{Type: model.LogTypeConsume, ModelName: "myXmodel", Username: "ops-team", RequestId: "wrong-model"},
+		{Type: model.LogTypeConsume, ModelName: "my_model", Username: "guest", RequestId: "wrong-user"},
+	}).Error)
+	logs, err := model.GetAllLogsForExport(model.LogTypeConsume, 0, 0, "my_model", "ops%", "", 0, "", "", "", "")
+	require.NoError(t, err)
+	ids := make([]string, 0, len(logs))
+	for _, log := range logs { ids = append(ids, log.RequestId) }
+	assert.ElementsMatch(t, []string{"team", "finance"}, ids)
+}
