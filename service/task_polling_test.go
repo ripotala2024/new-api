@@ -861,6 +861,64 @@ func (a *scriptedPollingAdaptor) AdjustBillingOnComplete(*model.Task, *relaycomm
 	return 0
 }
 
+type checkedTaskPollingAdaptor struct {
+	scriptedPollingAdaptor
+	clamp *common.QuotaClamp
+}
+
+func (a *checkedTaskPollingAdaptor) AdjustBillingOnCompleteChecked(*model.Task, *relaycommon.TaskInfo) (int, *common.QuotaClamp) {
+	return a.clamp.Clamped, a.clamp
+}
+
+func TestUpdateVideoSingleTaskAuditsCheckedSettlementOnce(t *testing.T) {
+	truncate(t)
+
+	const userID, tokenID, channelID = 405, 405, 405
+	const initialQuota, reservedQuota = 10_000, common.MaxQuota - 1
+	seedUser(t, userID, initialQuota)
+	seedToken(t, tokenID, userID, "sk-task-clamp", initialQuota)
+	seedChannel(t, channelID)
+	seedChargedAccounting(t, userID, channelID, tokenID, reservedQuota, 1)
+
+	task := makeTask(userID, channelID, reservedQuota, tokenID, BillingSourceWallet, 0)
+	task.TaskID = "task_checked_settlement"
+	staleTask := *task
+	require.NoError(t, model.DB.Create(task).Error)
+	staleTask.ID = task.ID
+	channel := &model.Channel{Id: channelID}
+	adaptor := &checkedTaskPollingAdaptor{
+		scriptedPollingAdaptor: scriptedPollingAdaptor{parse: &relaycommon.TaskInfo{
+			Status: model.TaskStatusSuccess,
+			Url:    "https://example.com/result.mp4",
+		}},
+		clamp: &common.QuotaClamp{
+			Op:       "QuotaFromFloat",
+			Kind:     common.QuotaClampOverflow,
+			Original: 2 * float64(reservedQuota),
+			Clamped:  common.MaxQuota,
+		},
+	}
+	for _, poll := range []*model.Task{task, &staleTask} {
+		err := updateVideoSingleTask(context.Background(), adaptor, channel, poll.TaskID, map[string]*model.Task{poll.TaskID: poll})
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, common.MaxQuota, getTaskQuota(t, task.ID))
+	assert.Equal(t, initialQuota-1, getUserQuota(t, userID))
+	assert.Equal(t, initialQuota-1, getTokenRemainQuota(t, tokenID))
+	assert.Equal(t, int64(1), countLogs(t))
+	log := getLastLog(t)
+	assert.Equal(t, 1, log.Quota)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	admin, ok := other["admin_info"].(map[string]any)
+	require.True(t, ok)
+	saturation, ok := admin["quota_saturation"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, string(common.QuotaClampOverflow), saturation["kind"])
+	assert.Equal(t, float64(common.MaxQuota), saturation["clamped"])
+}
+
 type scriptedBatchPollingAdaptor struct {
 	scriptedPollingAdaptor
 	results map[string]*BatchTaskResult

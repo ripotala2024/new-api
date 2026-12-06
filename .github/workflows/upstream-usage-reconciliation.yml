@@ -75,7 +75,7 @@ jobs:
             tokenkit/go.sum
       - name: SQLite receipt, rollback, idempotency and upgrade fixtures
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
-      - name: Legacy channel inventory on SQLite, PostgreSQL and MySQL
+      - name: Qiniu channel and task inventory on SQLite, PostgreSQL and MySQL
         env:
           PREFLIGHT_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           PREFLIGHT_MYSQL_CONTAINER: ${{ job.services.mysql.id }}

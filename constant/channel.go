@@ -65,6 +65,10 @@ const (
 
 )
 
+// Private channel types use 650–699. Keep their persisted values independent
+// of the upstream channel enumeration. See the channel type migration ledger.
+const ChannelTypeQiniuVideo = 659
+
 // ChannelBaseURLs 保存各渠道类型的内置默认 Base URL。
 // 非空值会通过 /api/channel/default_base_urls 下发到前端，作为渠道表单的 API 地址占位提示。
 var ChannelBaseURLs = []string{
@@ -135,6 +139,9 @@ var ChannelBaseURLs = []string{
 }
 
 func GetChannelBaseURL(channelType int) string {
+	if channelType == ChannelTypeQiniuVideo {
+		return "https://api.qnaigc.com"
+	}
 	if channelType < 0 || channelType >= len(ChannelBaseURLs) {
 		return ""
 	}
@@ -202,6 +209,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
+	ChannelTypeQiniuVideo:     "Qiniu Video",
 }
 
 func GetChannelTypeName(channelType int) string {

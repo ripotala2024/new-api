@@ -141,6 +141,25 @@ func TestPresentTaskSubmissionFallbackUsesPersistedPublicID(t *testing.T) {
 	}`, recorder.Body.String())
 }
 
+func TestPresentTaskSubmissionPreservesQiniuReceipt(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", nil)
+	outcome := &taskSubmissionOutcome{
+		Result: &relay.TaskSubmitResult{
+			UpstreamTaskID: "qvideo-provider-private",
+			ClientResponse: gin.H{"request_id": "task_persisted", "task_id": "task_persisted"},
+		},
+		Task:      &model.Task{TaskID: "task_persisted", Platform: "659"},
+		RelayInfo: &relaycommon.RelayInfo{},
+	}
+
+	presentTaskSubmission(c, outcome)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.JSONEq(t, `{"request_id":"task_persisted","task_id":"task_persisted"}`, recorder.Body.String())
+}
+
 func TestPresentTaskSubmissionUsesHostOpenAIVideoCreateReceipt(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)

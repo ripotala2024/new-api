@@ -30,6 +30,7 @@ var channelTypeNames = map[int]string{
 	25: "Moonshot", 27: "Perplexity", 33: "AWS", 34: "Cohere", 35: "MiniMax",
 	40: "SiliconFlow", 41: "VertexAI", 42: "Mistral", 43: "DeepSeek",
 	45: "VolcEngine", 48: "Xai", 57: "Codex",
+	659: "Qiniu Video",
 }
 
 // typeName 返回 channel type 的可读名，未知返回 "Unknown"。

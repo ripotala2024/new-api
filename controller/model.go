@@ -133,6 +133,8 @@ func init() {
 		}
 		channelId2Models[i] = lo.Uniq(append(channelId2Models[i], taskAdaptor.GetModelList()...))
 	}
+	qiniu := relay.GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeQiniuVideo)))
+	channelId2Models[constant.ChannelTypeQiniuVideo] = qiniu.GetModelList()
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id
 	})
@@ -346,7 +348,16 @@ func DashboardListModels(c *gin.Context) {
 		modelsByChannel[channelType] = append([]string(nil), models...)
 	}
 	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
-		if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(channelType); ok {
+		plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(channelType)
+		if channelType == constant.ChannelTypeJimeng {
+			// Jimeng keeps its synchronous image adaptor alongside its video plugin.
+			imageModels := relay.GetAdaptor(constant.APITypeJimeng).GetModelList()
+			models := append([]string(nil), imageModels...)
+			if ok {
+				models = append(models, plugin.Meta.Models...)
+			}
+			modelsByChannel[channelType] = lo.Uniq(models)
+		} else if ok {
 			modelsByChannel[channelType] = append([]string(nil), plugin.Meta.Models...)
 		}
 	}

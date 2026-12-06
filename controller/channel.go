@@ -180,8 +180,8 @@ func GetChannelOps(c *gin.Context) {
 
 func GetChannelDefaultBaseURLs(c *gin.Context) {
 	baseURLs := make(map[int]string)
-	for channelType, baseURL := range constant.ChannelBaseURLs {
-		if baseURL != "" {
+	for channelType := range constant.ChannelTypeNames {
+		if baseURL := constant.GetChannelBaseURL(channelType); baseURL != "" {
 			baseURLs[channelType] = baseURL
 		}
 	}

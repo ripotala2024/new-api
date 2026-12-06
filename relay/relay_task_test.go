@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -669,6 +670,53 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 			assert.JSONEq(t, `{"status":`+strconv.Itoa(tc.status)+`}`, string(result.TaskData))
 		})
 	}
+}
+
+func TestQiniuVideoUsesPrivatePlatformForSubmission(t *testing.T) {
+	service.InitHttpClient()
+	saveBillingConfig(t)
+	savedPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"veo3.1-fast":0.08}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{}`,
+		"billing_setting.billing_expr": `{}`,
+	}))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/queue/fal-ai/veo3.1/fast", r.URL.Path)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"prompt":"ocean","duration":"4s","resolution":"1080p","generate_audio":false}`, string(body))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"request_id":"qvideo-fixture","status":"IN_QUEUE"}`))
+	}))
+	t.Cleanup(server.Close)
+	c, info := newTaskSubmitContext(t, "veo3.1-fast", "")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(`{"model":"veo3.1-fast","prompt":"ocean","seconds":"4","metadata":{"resolution":"1080p","generate_audio":false}}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeQiniuVideo)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "qiniu-fixture-key")
+	c.Set("group", "default")
+	info.UserGroup, info.UsingGroup = "default", "default"
+	info.OriginModelName = "veo3.1-fast"
+	info.PublicTaskID = "task_public_qiniu"
+	info.Billing = &imageReservation{limit: 1 << 30}
+
+	result, taskErr := RelayTaskSubmit(c, info)
+	require.Nil(t, taskErr, "submission error: %+v", taskErr)
+	require.NotNil(t, result)
+	assert.Equal(t, constant.TaskPlatform("659"), result.Platform)
+	assert.Equal(t, "qvideo-fixture", result.UpstreamTaskID)
+	assert.Equal(t, 200000, result.Quota)
+	client, err := common.Marshal(result.ClientResponse)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"request_id":"task_public_qiniu","task_id":"task_public_qiniu"}`, string(client))
+	assert.Nil(t, GetTaskAdaptor(constant.TaskPlatform("59")))
+	chatAPI, _ := common.ChannelType2APIType(constant.ChannelTypeQiniuVideo)
+	assert.Nil(t, GetAdaptor(chatAPI))
 }
 
 // A retry prices the plugin it lands on from scratch and holds that price

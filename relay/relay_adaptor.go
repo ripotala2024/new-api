@@ -37,6 +37,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/sub2api"
 	"github.com/QuantumNous/new-api/relay/channel/submodel"
 	jspluginadaptor "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/task/qiniuvideo"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	"github.com/QuantumNous/new-api/relay/channel/volcengine"
@@ -190,12 +191,17 @@ func TaskPlatformUnavailableError(platform constant.TaskPlatform) (string, strin
 }
 
 func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
+	if platform == qiniuVideoPlatform {
+		return &qiniuvideo.TaskAdaptor{}
+	}
 	plugin, ok := ResolveTaskPluginForPlatform(pluginruntime.DefaultRegistry.Generation(), platform)
 	if !ok {
 		return nil
 	}
 	return jspluginadaptor.New(plugin)
 }
+
+var qiniuVideoPlatform = constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeQiniuVideo))
 
 // getTaskAdaptorForRequest preserves the exact plugin object pinned by the
 // declarative or shared-endpoint router. Legacy task routes are pinned here
@@ -223,6 +229,9 @@ func getTaskAdaptorForRequest(c *gin.Context, platform constant.TaskPlatform) (c
 			}
 			return platform, nil
 		}
+	}
+	if platform == qiniuVideoPlatform {
+		return platform, GetTaskAdaptor(platform)
 	}
 	generation := pluginruntime.DefaultRegistry.Generation()
 	plugin, ok := ResolveTaskPluginForPlatform(generation, platform)

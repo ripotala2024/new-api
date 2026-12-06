@@ -70,6 +70,32 @@ const extensionPlugin: TaskPluginOption = {
   models: ['sora-2'],
 }
 
+test('the provider picker selects Qiniu Video and Sub2API with their separate type IDs', async () => {
+  const user = userEvent.setup()
+  const select = vi.fn()
+  render(
+    <ChannelProviderPicker
+      isCreating
+      plugins={[]}
+      canBindPlugin
+      loading={false}
+      failed={false}
+      disabled={false}
+      onRetry={vi.fn()}
+      onSelect={select}
+    />
+  )
+  const search = screen.getByRole('combobox')
+  await user.type(search, 'qiniu')
+  await user.click(screen.getByRole('option', { name: /Qiniu Video.*#659/ }))
+  expect(select).toHaveBeenLastCalledWith({ kind: 'builtin', type: 659 })
+
+  await user.clear(search)
+  await user.type(search, 'sub2api')
+  await user.click(screen.getByRole('option', { name: /Sub2API.*#59/ }))
+  expect(select).toHaveBeenLastCalledWith({ kind: 'builtin', type: 59 })
+})
+
 test('creation hides legacy Zhipu from categories and numeric search while GLM remains selectable', async () => {
   const user = userEvent.setup()
   const select = vi.fn()

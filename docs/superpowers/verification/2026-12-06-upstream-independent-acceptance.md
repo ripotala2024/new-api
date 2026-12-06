@@ -149,9 +149,9 @@ CI 中的数据库 fixture、单元测试与历史预览只是证据来源；不
 
 新增的 `TestMigrationSchemaStability/*/wallet_64bit_columns` 通过独立命名 fixture 表测试建表、超过 32 位的四列数值保留和重复 AutoMigrate；需在现有 SQLite、PostgreSQL、MySQL fixture 工作流实跑。不是生产升级已通过。
 
-### 旧 Qiniu 渠道与非终态任务
+### 七牛视频类型 659 与旧任务迁移
 
-私有旧版渠道类型 `59` 用于 Qiniu Veo，上游候选的同一类型编号用于 Sub2API。依照 [渠道类型 59 预检](2026-12-06-upstream-channel-type-59-preflight.md) 在确认来源的旧库只读快照上核查渠道与任务。存在未完成迁移或退役处置的旧渠道、非终态任务时，停止将候选启动在该副本上，G3 和 G5 标记为 BLOCKED。只有已完成的历史任务时，验证旧记录可查询、计费可对账、回滚恢复一致。单独记录受影响渠道和任务的数量，不凭编号自动重写。
+私有七牛视频的新类型为 `659`，上游 Sub2API 继续使用 `59`。在确认来源的旧库快照上先做只读预检，再演练对已确认的七牛渠道与任务同步迁移 `channels.type` 和 `tasks.platform`。候选启动前核对旧编号的处置，随后验证管理端、历史查询、在途任务轮询和结算。仍存在未迁移的七牛渠道、归属不明记录或无法处理的未结任务时，G3/G5 保持 BLOCKED。[类型登记、预检与回滚](2026-12-06-upstream-channel-type-59-preflight.md)
 
 ## P9 PostgreSQL 日志统计保护（强制验收）
 

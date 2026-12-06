@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // fakeUpstream 实现 upstream.Upstream，记录调用并返回预置数据。
@@ -87,6 +89,22 @@ func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus
 }
 func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
+
+func TestListDisplaysQiniuVideoType(t *testing.T) {
+	fu := &fakeUpstream{
+		channels: []upstream.ChannelRow{{ID: 7, Name: "veo", Type: 659, Status: 1}},
+	}
+	h := New(func(string) upstream.Upstream { return fu })
+	rec := httptest.NewRecorder()
+	h.List(rec, httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=cn", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var views []ChannelView
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &views))
+	require.Len(t, views, 1)
+	assert.Equal(t, 659, views[0].Type)
+	assert.Equal(t, "Qiniu Video", views[0].TypeName)
+}
 
 // TestListAggregatesCountsViaSQL 验证成功数/错误数/错误率走 SQL 聚合模板
 // dashboard.rank_by_channel（出参 dim_id/dim_name/calls/quota/tokens/errors）：

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -722,13 +723,17 @@ func executeTaskSubmissionWith(
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
 	task.PrivateData.TokenId = relayInfo.TokenId
 	task.PrivateData.NodeName = common.NodeName
+	// Qiniu's configured ModelPrice is a per-second base. Its adaptors settle
+	// the actual duration unless the model was explicitly pinned to per-call.
+	perCallBilling := common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) ||
+		(relayInfo.PriceData.UsePrice && relayInfo.ChannelType != constant.ChannelTypeQiniuVideo)
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		ModelPrice:      relayInfo.PriceData.ModelPrice,
 		GroupRatio:      relayInfo.PriceData.GroupRatioInfo.GroupRatio,
 		ModelRatio:      relayInfo.PriceData.ModelRatio,
 		OtherRatios:     relayInfo.PriceData.OtherRatios(),
 		OriginModelName: relayInfo.OriginModelName,
-		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
+		PerCallBilling:  perCallBilling,
 		TieredSnapshot:  relayInfo.TieredBillingSnapshot,
 	}
 	task.Quota = result.Quota
@@ -864,6 +869,11 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 			c.JSON(http.StatusOK, outcome.Task.ToOpenAIVideo())
 			return
 		}
+	}
+	if outcome.Task.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeQiniuVideo)) && outcome.Result.ClientResponse != nil {
+		diagnostics.present(outcome.Task, "qiniu_video_receipt")
+		c.JSON(http.StatusOK, outcome.Result.ClientResponse)
+		return
 	}
 	createdAt := outcome.Task.CreatedAt
 	if createdAt == 0 {

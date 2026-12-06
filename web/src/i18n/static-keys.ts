@@ -145,6 +145,8 @@ export const STATIC_I18N_KEYS = [
   'Connect to Submodel model services',
   'Connect to Doubao Seedance video and Seedream image generation through Volcengine Ark',
   'Connect to OpenAI Sora video generation services',
+  'Qiniu Video',
+  'Connect to Qiniu Veo video generation services',
   'Access hosted model predictions through Replicate',
   'Access Codex using ChatGPT subscription credentials',
   'Configure endpoint routing, authentication and protocol conversion for different upstream services',

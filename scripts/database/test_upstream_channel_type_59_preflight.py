@@ -32,7 +32,7 @@ def sql_value(value):
 
 def fixture_sql(channels, tasks):
     statements = [
-        "CREATE TEMPORARY TABLE channels (id INTEGER, type INTEGER, status INTEGER);",
+        "CREATE TEMPORARY TABLE channels (id INTEGER PRIMARY KEY, type INTEGER, status INTEGER);",
         "CREATE TEMPORARY TABLE tasks (platform VARCHAR(30), channel_id INTEGER, status VARCHAR(20));",
     ]
     for table, rows in (("channels", channels), ("tasks", tasks)):
@@ -79,7 +79,7 @@ class UpstreamChannelType59PreflightTest(unittest.TestCase):
     def test_disabled_legacy_channel_blocks_upgrade(self):
         self.assert_preflight(
             [(1, 59, 2), (2, 48, 1)], [],
-            [[("BLOCKED_LEGACY_TYPE_59",)], [(1, 2)], []],
+            [[("BLOCKED_LEGACY_TYPE_59",)], [(59, 1, 2)], []],
         )
 
     def test_unfinished_legacy_task_blocks_after_channel_removal(self):
@@ -87,13 +87,29 @@ class UpstreamChannelType59PreflightTest(unittest.TestCase):
             with self.subTest(status=status):
                 self.assert_preflight(
                     [], [("59", 1, status)],
-                    [[("BLOCKED_LEGACY_TYPE_59",)], [], [(1, status, 1)]],
+                    [[("BLOCKED_LEGACY_TYPE_59",)], [], [("59", 1, None, status, 1)]],
                 )
 
     def test_terminal_legacy_tasks_require_archive_validation(self):
         self.assert_preflight(
             [], [("59", 1, "SUCCESS"), ("59", 1, "FAILURE"), ("59", 1, "SUCCESS")],
-            [[("VERIFY_LEGACY_TASK_ARCHIVE",)], [], [(1, "FAILURE", 1), (1, "SUCCESS", 2)]],
+            [[("VERIFY_LEGACY_TASK_ARCHIVE",)], [], [("59", 1, None, "FAILURE", 1), ("59", 1, None, "SUCCESS", 2)]],
+        )
+
+    def test_partially_remapped_channels_and_tasks_block_upgrade(self):
+        self.assert_preflight(
+            [(1, 659, 1), (2, 48, 1)],
+            [("59", 1, "IN_PROGRESS"), ("659", 2, "QUEUED")],
+            [[("BLOCKED_MIXED_QINIU_TYPES",)], [(659, 1, 1)],
+             [("59", 1, 659, "IN_PROGRESS", 1), ("659", 2, 48, "QUEUED", 1)]],
+        )
+
+    def test_remapped_state_requires_validation(self):
+        self.assert_preflight(
+            [(1, 659, 1), (2, 48, 1)],
+            [("659", 1, "IN_PROGRESS"), ("659", 3, "SUCCESS"), ("48", 2, "SUCCESS")],
+            [[("VERIFY_MIGRATED_TYPE_659",)], [(659, 1, 1)],
+             [("659", 1, 659, "IN_PROGRESS", 1), ("659", 3, None, "SUCCESS", 1)]],
         )
 
 

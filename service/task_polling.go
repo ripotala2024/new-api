@@ -34,6 +34,10 @@ type TaskPollingAdaptor interface {
 	AdjustBillingOnComplete(task *model.Task, taskResult *relaycommon.TaskInfo) int
 }
 
+type taskCheckedBillingAdaptor interface {
+	AdjustBillingOnCompleteChecked(task *model.Task, taskResult *relaycommon.TaskInfo) (int, *common.QuotaClamp)
+}
+
 type BatchTaskPollingAdaptor interface {
 	TaskPollingAdaptor
 	FetchMode() string
@@ -719,8 +723,18 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		return false
 	}
 	// 优先让 adaptor 决定最终额度。
-	if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("Adjusted by the channel adaptor"), taskResult)
+	var actualQuota int
+	var clamp *common.QuotaClamp
+	if checked, ok := adaptor.(taskCheckedBillingAdaptor); ok {
+		actualQuota, clamp = checked.AdjustBillingOnCompleteChecked(task, taskResult)
+	} else {
+		actualQuota = adaptor.AdjustBillingOnComplete(task, taskResult)
+	}
+	if actualQuota > 0 {
+		if clamp != nil {
+			logger.LogWarn(ctx, common.LogText("task %s adaptor settlement quota was clamped: %+v", task.TaskID, clamp))
+		}
+		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("Adjusted by the channel adaptor"), taskResult, clamp)
 		return true
 	}
 	// 回退到 token 重算。
