@@ -37,6 +37,10 @@ type Options struct {
  EnvironmentName string
  ResourceStrategy resourceStrategy
 	Source                                                      Source
+	CCHMirrorEnabled                                           bool
+	CCHSource                                                   CCHSource
+	CCHMirrorBatch                                              int
+	CCHMirrorInterval                                           time.Duration
 	InsecureHTTP                                                bool
 	InitialDays, HistoryDays                                    int
 	Currency                                                    Currency
@@ -70,7 +74,9 @@ func envIntFrom(get func(string)string,name string, fallback, min, max int) (int
 }
 func ReadOptions()(Options,error){return readOptionsFrom(os.Getenv)}
 func readOptionsFrom(get func(string)string) (Options, error) {
-	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
+	cchSite := get("ANALYTICS_CCH_LOCAL_SITE"); if cchSite == "" { cchSite = get("ANALYTICS_LOCAL_SITE") }
+	cchSource := CCHSource{DSN: get("ANALYTICS_CCH_MIRROR_PG_DSN"), LocalSite: cchSite}
+	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}, CCHMirrorEnabled: get("ANALYTICS_CCH_MIRROR_ENABLED") == "1", CCHSource: cchSource}
  var strategyErr error
  o.ResourceStrategy,strategyErr=parseResourceStrategy(get(resourceStrategyKey));if strategyErr!=nil{return o,strategyErr}
  o.EnvironmentName=strings.TrimSpace(get("ANALYTICS_ENVIRONMENT_NAME"))
@@ -90,6 +96,19 @@ func readOptionsFrom(get func(string)string) (Options, error) {
 		}
 		if e := o.Source.Validate(); e != nil {
 			return o, e
+		}
+		if o.CCHMirrorEnabled {
+			if e := o.CCHSource.Validate(); e != nil { return o, e }
+			var cchErr error
+			o.CCHMirrorBatch, cchErr = envIntFrom(get, "ANALYTICS_CCH_MIRROR_BATCH_SIZE", 500, 1, MaxBatchRows)
+			if cchErr != nil { return o, cchErr }
+			var seconds int
+			seconds, cchErr = envIntFrom(get, "ANALYTICS_CCH_MIRROR_INTERVAL_SECONDS", 60, 10, 3600)
+			if cchErr != nil { return o, cchErr }
+			o.CCHMirrorInterval = time.Duration(seconds) * time.Second
+		} else {
+			o.CCHMirrorBatch = 500
+			o.CCHMirrorInterval = 60 * time.Second
 		}
 	}
 	if len(o.AdminPassword) < 16 || o.RedisURL == "" || o.RedisNamespace == "" {
@@ -147,6 +166,7 @@ type Server struct {
 	rate         float64
 	store        *Store
 	syncer       *Syncer
+	cchMirror    *CCHMirror
 	cache        *ResultCache
 	secret       [32]byte
  embedLastAccepted atomic.Int64
@@ -395,6 +415,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/admin/sync/status", s.auth(func(w http.ResponseWriter,r *http.Request){
 		writeJSON(w,http.StatusOK,s.syncer.Status())
 	}))
+ m.HandleFunc("GET "+apiPrefix+"/admin/cch-mirror/status",s.auth(s.cchMirrorStatus))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/log-exports",s.auth(s.startLogExport))
  m.HandleFunc("GET "+apiPrefix+"/log-exports",s.auth(s.listLogExports))
@@ -541,6 +562,11 @@ func (s *Server) billPreflight(w http.ResponseWriter, r *http.Request) {
  writeJSON(w,200,result)
 }
 
+func (s *Server) cchMirrorStatus(w http.ResponseWriter, r *http.Request) {
+	if s.cchMirror == nil { writeJSON(w, http.StatusOK, CCHMirrorStatus{Enabled:false, ObservedAt:time.Now().Unix()}); return }
+	writeJSON(w, http.StatusOK, s.cchMirror.Status())
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	m := s.store.Current()
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -552,7 +578,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "go_memory":goResourceSample(), "memory_recovery":s.store.memoryRecoveryStatus(), "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	cchStatus := CCHMirrorStatus{Enabled:false, ObservedAt:time.Now().Unix()}
+	if s.cchMirror != nil { cchStatus = s.cchMirror.Status() }
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "cch_mirror": cchStatus, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "warm_guard": s.warmGuard.view(), "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "go_memory":goResourceSample(), "memory_recovery":s.store.memoryRecoveryStatus(), "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords(), "target_id":backupDeleteTargetID(s.opt.Backup)})
@@ -1203,6 +1231,12 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	s, e := NewServer(o, store, syncer, cache, assets)
 	if e != nil {
 		return e
+	}
+	if o.CCHMirrorEnabled {
+		cchMirror, e := NewCCHMirror(root, o.CCHSource, o.CCHMirrorBatch, o.CCHMirrorInterval)
+		if e != nil { return e }
+		s.cchMirror = cchMirror
+		go cchMirror.Run(ctx)
 	}
 	s.jobContext = ctx
  s.warmGuard=newWarmResourceGuard(root,time.Now())
