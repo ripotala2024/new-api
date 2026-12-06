@@ -125,24 +125,75 @@ func TestClient_ErrorLogList_TypeAndPagination(t *testing.T) {
 	}
 }
 
-func TestClient_DisableChannel_PutsStatus2(t *testing.T) {
-	var gotMethod, gotPath string
-	var gotBody struct {
-		ID     int `json:"id"`
-		Status int `json:"status"`
+func TestClient_ChannelStatusUsesDedicatedOperation(t *testing.T) {
+	for _, tc := range []struct{status int; change func(*Client) error}{
+		{2, func(c *Client)error{return c.DisableChannel(context.Background(),42)}},
+		{1, func(c *Client)error{return c.EnableChannel(context.Background(),42)}},
+	} {
+		calls:=0
+		srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+			calls++
+			if r.Method!=http.MethodPost||r.URL.Path!="/api/channel/42/status" {
+				t.Errorf("wrong route: %s %s",r.Method,r.URL.Path)
+			}
+			var body map[string]int
+			if json.NewDecoder(r.Body).Decode(&body)!=nil||len(body)!=1||body["status"]!=tc.status {
+				t.Errorf("unexpected status body: %+v",body)
+			}
+			_,_=w.Write([]byte(`{"success":true,"data":true}`))
+		}))
+		c:=NewClient("cn",srv.URL,"fixture",1,srv.Client())
+		err:=tc.change(c)
+		srv.Close()
+		if err!=nil||calls!=1 {t.Fatalf("status=%d err=%v calls=%d",tc.status,err,calls)}
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
-		_ = json.NewDecoder(r.Body).Decode(&gotBody)
-		_, _ = w.Write([]byte(`{"success":true}`))
-	}))
-	defer srv.Close()
-	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
-	if err := c.DisableChannel(context.Background(), 42); err != nil {
-		t.Fatalf("DisableChannel: %v", err)
+}
+
+func TestClient_ChannelStatusNoopRequiresActualState(t *testing.T) {
+	for _,tc:=range []struct{name,readBody string; ok bool}{
+		{"already disabled",`{"success":true,"data":{"id":42,"status":2}}`,true},
+		{"still enabled",`{"success":true,"data":{"id":42,"status":1}}`,false},
+		{"wrong channel",`{"success":true,"data":{"id":41,"status":2}}`,false},
+		{"missing channel",`{"success":false,"message":"not found"}`,false},
+	} {
+		t.Run(tc.name,func(t *testing.T){
+			writes,reads:=0,0
+			srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+				switch {
+				case r.Method==http.MethodPost&&r.URL.Path=="/api/channel/42/status":
+					writes++
+					_,_=w.Write([]byte(`{"success":true,"data":false}`))
+				case r.Method==http.MethodGet&&r.URL.Path=="/api/channel/42":
+					reads++
+					_,_=w.Write([]byte(tc.readBody))
+				default:
+					t.Error("unexpected fallback or write")
+					w.WriteHeader(500)
+				}
+			}))
+			defer srv.Close()
+			c:=NewClient("cn",srv.URL,"fixture",1,srv.Client())
+			err:=c.DisableChannel(context.Background(),42)
+			if (err==nil)!=tc.ok||writes!=1||reads!=1{t.Fatalf("err=%v writes=%d reads=%d",err,writes,reads)}
+		})
 	}
-	if gotMethod != http.MethodPut || gotPath != "/api/channel/" || gotBody.ID != 42 || gotBody.Status != 2 {
-		t.Fatalf("method=%s path=%s body=%+v", gotMethod, gotPath, gotBody)
+}
+
+func TestClient_ChannelStatusNeverFallsBackToSettings(t *testing.T) {
+	for _,status:=range []int{200,403,404,307,500}{
+		t.Run(strconv.Itoa(status),func(t *testing.T){
+			calls:=0
+			srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+				calls++
+				if r.Method!=http.MethodPost||r.URL.Path!="/api/channel/42/status"{t.Error("unexpected fallback")}
+				w.Header().Set("Location","/api/channel/")
+				w.WriteHeader(status)
+				_,_=w.Write([]byte(`{"success":true}`))
+			}))
+			defer srv.Close()
+			c:=NewClient("cn",srv.URL,"fixture",1,srv.Client())
+			if err:=c.DisableChannel(context.Background(),42);err==nil||calls!=1{t.Fatalf("err=%v calls=%d",err,calls)}
+		})
 	}
 }
 

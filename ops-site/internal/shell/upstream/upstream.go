@@ -18,9 +18,9 @@ type Upstream interface {
 
 	// ChannelList 走 GET /api/channel/ 取全量渠道列表（分页自动抹平，上限 pageSize 条）。
 	ChannelList(ctx context.Context) ([]ChannelRow, error)
-	// DisableChannel 把渠道置为手动禁用（status=2），走 PUT /api/channel/。
+	// DisableChannel 把渠道置为手动禁用（status=2），走 POST /api/channel/:id/status。
 	DisableChannel(ctx context.Context, channelID int) error
-	// EnableChannel 把渠道恢复为启用（status=1），走 PUT /api/channel/。
+	// EnableChannel 把渠道恢复为启用（status=1），走 POST /api/channel/:id/status。
 	EnableChannel(ctx context.Context, channelID int) error
 	// DeleteLogs 删除 targetSec 之前的历史日志，走 DELETE /api/log/?target_timestamp=。
 	// 返回实际删除行数。

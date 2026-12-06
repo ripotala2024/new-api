@@ -141,23 +141,53 @@ func (c *Client) SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResu
 	return res, nil
 }
 
-type channelUpdateBody struct {
-	ID     int `json:"id"`
-	Status int `json:"status"`
+// setChannelStatus uses the dedicated channel:operate route on both the
+// current private main and the November candidate. Never broaden permissions
+// or fall back to editing channel configuration to perform an operational action.
+func (c *Client) setChannelStatus(ctx context.Context, channelID, status int) error {
+	if channelID <= 0 {
+		return &UpstreamError{Station: c.station, Code: "invalid_channel_id", Msg: "invalid channel ID"}
+	}
+	path := fmt.Sprintf("/api/channel/%d", channelID)
+	safe := *c
+	httpClient := *c.http
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	safe.http = &httpClient
+	data, err := safe.do(ctx, http.MethodPost, path+"/status", map[string]int{"status": status})
+	if err != nil {
+		return err
+	}
+	var changed *bool
+	if json.Unmarshal(data, &changed) != nil || changed == nil {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source did not confirm channel status"}
+	}
+	if *changed {
+		return nil
+	}
+	// The source returns false for both an already-matching status and a
+	// failed/no-op update. Read the exact channel once, never retry the write.
+	data, err = safe.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source did not confirm channel status"}
+	}
+	var row struct {
+		ID int `json:"id"`
+		Status int `json:"status"`
+	}
+	if json.Unmarshal(data, &row) != nil || row.ID != channelID || row.Status != status {
+		return &UpstreamError{Station: c.station, Code: "channel_status_unconfirmed", Msg: "source channel status does not match the requested state"}
+	}
+	return nil
 }
 
-// DisableChannel 把渠道置为手动禁用（status=2），走 PUT /api/channel/。
+// DisableChannel uses POST /api/channel/:id/status (manual disable).
 func (c *Client) DisableChannel(ctx context.Context, channelID int) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/channel/",
-		channelUpdateBody{ID: channelID, Status: 2})
-	return err
+	return c.setChannelStatus(ctx, channelID, 2)
 }
 
-// EnableChannel 把渠道恢复为启用（status=1），走 PUT /api/channel/。
+// EnableChannel uses POST /api/channel/:id/status (enable).
 func (c *Client) EnableChannel(ctx context.Context, channelID int) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/channel/",
-		channelUpdateBody{ID: channelID, Status: 1})
-	return err
+	return c.setChannelStatus(ctx, channelID, 1)
 }
 
 // channelListPageSize 是官方 GET /api/channel/ 的单页上限（主站 GetPageQuery 硬性 cap 100）。

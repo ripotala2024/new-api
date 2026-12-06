@@ -17,6 +17,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// A server-to-server trace receipt is a distinct purpose, not an iframe
+// session or an origin allowed to embed Analytics.
+const analyticsTraceGrantParent = "https://trace-lookup.invalid"
+
 type analyticsEmbedGrantRequest struct {
 	Page        string `json:"page"`
 	Parent      string `json:"parent_origin"`
@@ -46,7 +50,7 @@ func analyticsGrantPageScope(page string, billWrite bool) (scope string, root, v
 		return "", false, false
 	}
 	switch page {
-	case "overview", "logs", "rank":
+	case "overview", "logs", "rank", "trace-lookup":
 		return "", false, true
 	case "bills":
 		if billWrite {
@@ -87,7 +91,8 @@ func IssueAnalyticsEmbedGrant(c *gin.Context) {
 		return
 	}
 	scope, root, valid := analyticsGrantPageScope(req.Page, req.BillWrite)
-	if !valid || !validAnalyticsGrantParent(req.Parent) {
+	if !valid || !validAnalyticsGrantParent(req.Parent) ||
+		(req.Page == "trace-lookup" && req.Parent != analyticsTraceGrantParent) {
 		writeAccessTokenError(c, http.StatusBadRequest, "INVALID_ANALYTICS_EMBED_GRANT", "Invalid request body.")
 		return
 	}

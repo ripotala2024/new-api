@@ -39,7 +39,11 @@ func TestAnalyticsEmbedGrantPATCutover(t *testing.T) {
 	r.POST("/api/analytics/embed/grant", middleware.AdminAuth(), IssueAnalyticsEmbedGrant)
 	call := func(raw, uid, page string, write bool) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(analyticsEmbedGrantRequest{Page: page, Parent: "https://ops.example.test", BillWrite: write})
+		parent := "https://ops.example.test"
+		if page == "trace-lookup" {
+			parent = analyticsTraceGrantParent
+		}
+		body, err := json.Marshal(analyticsEmbedGrantRequest{Page: page, Parent: parent, BillWrite: write})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/analytics/embed/grant", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
@@ -57,6 +61,9 @@ func TestAnalyticsEmbedGrantPATCutover(t *testing.T) {
 	}{
 		{"reader overview", reader, uid, "overview", false, 200},
 		{"reader logs", reader, uid, "logs", false, 200},
+		{"reader trace lookup", reader, uid, "trace-lookup", false, 200},
+		{"trace is never writable", writer, uid, "trace-lookup", true, 400},
+		{"profile token cannot trace", unscoped, uid, "trace-lookup", false, 403},
 		{"reader rank", reader, uid, "rank", false, 200},
 		{"reader bills", reader, uid, "bills", false, 200},
 		{"root read PAT cannot write", reader, uid, "bills", true, 403},
@@ -102,12 +109,26 @@ func TestAnalyticsEmbedGrantPATCutover(t *testing.T) {
 			assert.Equal(t, model.AccessTokenFingerprint(tc.raw), grant.TokenRef)
 			assert.Equal(t, tc.page, grant.Page)
 			assert.Equal(t, tc.write, grant.BillWrite)
-			assert.Equal(t, "https://ops.example.test", grant.Parent)
+			parent := "https://ops.example.test"
+			if tc.page == "trace-lookup" {
+				parent = analyticsTraceGrantParent
+			}
+			assert.Equal(t, parent, grant.Parent)
 			assert.True(t, grant.ExpiresAt > time.Now().Unix() && grant.ExpiresAt <= time.Now().Unix()+60)
 			assert.NotEqual(t, result.Data.Grant, grant.Hash)
 			assert.NotContains(t, rec.Body.String(), tc.raw)
 		})
 	}
+	// The trace purpose is not a generic iframe parent.
+	req := httptest.NewRequest(http.MethodPost, "/api/analytics/embed/grant", strings.NewReader(
+		`{"page":"trace-lookup","parent_origin":"https://ops.example.test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+reader)
+	req.Header.Set("New-Api-User", uid)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, 400, rec.Code)
+
 	// Scope revocation and live role changes take effect on the next request.
 	_, err = model.UpdateUserAccessToken(user.Id, readerToken.Id, "revoked scope", []string{"profile:read"})
 	require.NoError(t, err)
