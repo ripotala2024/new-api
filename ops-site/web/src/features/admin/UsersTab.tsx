@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react'
 import { DataTable, type Column } from '../../components/DataTable'
 import { useFeedback } from '../../components/Feedback'
 import { Modal } from '../../components/Overlay'
-import { Badge, Btn, ErrorBanner, Input, Metric, Select, type SelectOption } from '../../components/ui'
+import { Badge, Btn, ErrorBanner, Input, Metric, Segmented, Select, type SelectOption } from '../../components/ui'
 import { describeError, getJSON, sendJSON } from '../../lib/api'
 import { formatDateTime } from '../../lib/format'
 import { useRemote, useSubmitting } from '../../lib/useRemote'
+import { partitionAdminUsers, type UserStatusFilter } from './user-status'
 import { ADMIN_API, type AdminRole, type AdminUser, type RolesResponse, type UsersResponse } from './types'
 
 type UserForm = {
@@ -23,6 +24,7 @@ function formatUserLabel(user: Pick<AdminUser, 'Username' | 'RealName'>): string
 export function UsersTab() {
   const { toast, confirm } = useFeedback()
   const [busyUserId, setBusyUserId] = useState<number | null>(null)
+  const [statusFilter, setStatusFilter] = useState<UserStatusFilter>('enabled')
 
   // 新建 / 编辑用户弹窗状态
   const [userModalOpen, setUserModalOpen] = useState(false)
@@ -51,8 +53,9 @@ export function UsersTab() {
   const users = remote.data?.users ?? []
   const roles: AdminRole[] = remote.data?.roles ?? []
 
-  const enabledCount = useMemo(() => users.filter((u) => u.Status === 1).length, [users])
-  const disabledCount = users.length - enabledCount
+  const usersByStatus = useMemo(() => partitionAdminUsers(users), [users])
+  const enabledCount = usersByStatus.enabled.length
+  const disabledCount = usersByStatus.disabled.length
 
   const roleOptions = useMemo<SelectOption[]>(() => {
     if (roles.length === 0) return [['', '暂无角色，请先在「角色管理」中新建']]
@@ -186,6 +189,11 @@ export function UsersTab() {
     setBusyUserId(user.ID)
     try {
       await sendJSON('POST', `${ADMIN_API}/users/status`, { id: user.ID, status: nextStatus })
+      // 写入已成功：即使随后刷新失败，也不要让账号留在原状态列表中。
+      remote.setData((current) => current && ({
+        ...current,
+        users: current.users.map((row) => row.ID === user.ID ? { ...row, Status: nextStatus } : row),
+      }))
       toast(`${label}成功`, { type: 'ok' })
       await remote.reload()
     } catch (error) {
@@ -269,13 +277,22 @@ export function UsersTab() {
 
       <DataTable
         title="用户列表"
-        rows={users}
+        rows={usersByStatus[statusFilter]}
         columns={columns}
         rowKey={(row) => String(row.ID)}
         loading={remote.loading}
-        empty="暂无用户"
+        empty={statusFilter === 'enabled' ? '暂无启用用户' : '暂无禁用用户'}
         extra={
           <div className="flex flex-wrap items-center gap-2">
+            <Segmented<UserStatusFilter>
+              ariaLabel="用户状态筛选"
+              value={statusFilter}
+              options={[
+                ['enabled', `已启用 (${enabledCount})`],
+                ['disabled', `已禁用 (${disabledCount})`],
+              ]}
+              onChange={setStatusFilter}
+            />
             <Btn size="sm" icon="refresh" onClick={() => void remote.reload()} disabled={remote.refreshing}>
               刷新
             </Btn>
