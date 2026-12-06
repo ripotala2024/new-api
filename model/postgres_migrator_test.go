@@ -84,7 +84,10 @@ func (c *stubPGConnector) QueryContext(_ context.Context, query string, args []d
 			},
 			rows: rows,
 		}, nil
-	case strings.Contains(upper, "SELECT * FROM") && strings.Contains(upper, "LIMIT 1"):
+	// GORM binds the limit as a PostgreSQL parameter (LIMIT $1/$2),
+	// rather than always emitting a literal LIMIT 1. Supply column metadata
+	// for both forms so migrator.ColumnType.SQLColumnType is populated.
+	case strings.Contains(upper, "SELECT * FROM") && strings.Contains(upper, "LIMIT "):
 		colNames := make([]string, 0, len(c.cols))
 		scanTypes := make([]reflect.Type, 0, len(c.cols))
 		dbTypes := make([]string, 0, len(c.cols))

@@ -1,0 +1,9 @@
+# P10: first CI round and targeted follow-up
+
+Candidate 249579310eeb91605d2b7a3690b32dce57a854bc was a same-tree trigger of P9 (3248a9e) after user approved Actions usage. Run 47654779544 completed and produced artifact 15989383079: real current main f95abcb3 is not an ancestor; 1232 unmerged paths/1358 conflict records, 905 paths under web; original pinned real ancestor 1314 paths, equivalent-content baseline 55 paths. These are not semantic omissions or an approved merge.
+
+CI 47654779591: ops and analytics image jobs succeeded; frontend typecheck and backend vet/build reached test stages; new-api image failed opening /default.pgo because module cache from download layer was not mounted during the build, so resolve/download module with same cache and explicitly require the profile. No PGO removal or dependency downgrade.
+
+Database fixture 47654779557: SQLite, PG, MySQL receipt stages and Redis stage succeeded; wallet BIGINT tests across three dialects succeeded. Old stub TestPostgresDialector_LogAutoMigrateNoSpuriousAlter panicked inside database/sql.ColumnType.Length during raw dialector AutoMigrate; stub only matched literal LIMIT 1, whereas driver uses a bound limit. Broaden SELECT * LIMIT metadata matcher and separate real PG fixture from mock regression so a mock failure does not prevent evidence from actual PG. No assertion removed. Actual P9 pg_stats/index preservation test had not yet been reached.
+
+Browser 47654779522 failed because activeDocument used the closed desktop page locator during mobile checks; 7921ab9 changes only the test helper/callers, not business behavior. Ops embed 47654779558, analytics k3s 47654779476 and all DingTalk jobs 47654779538 succeeded. More first-round jobs still running when recorded. All follow-up fixes use skip ci until first-round results are collected; do not interpret these old run results as verifying the changed candidate. No main merge, registry publish, or deployment.

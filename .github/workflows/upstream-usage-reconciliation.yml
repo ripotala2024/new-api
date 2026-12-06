@@ -86,4 +86,6 @@ jobs:
         env:
           TEST_POSTGRES_DSN: postgres://fixture:fixture-db-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/fixture?sslmode=disable
           TEST_MYSQL_DSN: root:fixture-db-ci-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/fixture?parseTime=true&clientFoundRows=true
-        run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability|PostgresDialector)'
+        run: go test -count=1 -v ./model -run 'Test(MigrationSchemaStability|MigrateTokenKeyUniqueness|MigratePrefillGroupUniqueness|PrivateLogPostgresMigrationStability)'
+      - name: PostgreSQL migration mock regression
+        run: go test -count=1 -v ./model -run '^TestPostgresDialector_'

@@ -35,8 +35,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 COPY . .
 # 单前端：classic 已下线，只有 web/dist 一份产物。
 COPY --from=builder /build/web/dist ./web/dist
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    go build -pgo="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go mod download github.com/Calcium-Ion/moejs \
+    && profile_dir="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)" \
+    && test -n "$profile_dir" && test -f "$profile_dir/default.pgo" \
+    && go build -pgo="$profile_dir/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 
 FROM library/debian:bookworm-slim
 
