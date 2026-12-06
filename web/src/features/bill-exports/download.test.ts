@@ -73,7 +73,12 @@ describe('authenticated bill file downloads', () => {
     const f = fixture()
     await downloadBillFile(f.options)
     expect(f.calls).toEqual(['picker', 'ticket', 'get'])
-    expect(f.write).toHaveBeenCalledWith(Uint8Array.from([1, 2, 3, 4]))
+    // Fetch's stream may return a typed array from a different JS realm.
+    // Assert the actual ordered bytes rather than its prototype identity.
+    expect(f.write).toHaveBeenCalledOnce()
+    const written = f.write.mock.calls[0]?.[0]
+    expect(ArrayBuffer.isView(written)).toBe(true)
+    expect(Array.from(written ?? [])).toEqual([1, 2, 3, 4])
     expect(f.close).toHaveBeenCalledOnce()
     expect(f.abort).not.toHaveBeenCalled()
   })
