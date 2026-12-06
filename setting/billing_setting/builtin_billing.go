@@ -9,9 +9,12 @@ const deepSeekPeak = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") 
 
 const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 + c * 1.2) : tier("off_peak", p * 0.15 + cr * 0.003 + c * 0.6)`
 
-// Built-in token prices use actual USD per million tokens. Keep new model
-// defaults here instead of splitting them across the legacy ratio tables.
+// Built-in token prices use actual USD per million tokens, and task
+// expressions return USD per request.
 var builtinBillingExpr = map[string]string{
+	// The private Yunwu quote in docs/channel/yunwu-grok-lite.md applies
+	// only to this billing name, even when it maps to the official wire model.
+	"grok-imagine-video1.5-lite": `tier("yunwu", (u("seconds") ?? 0) * (u("resolution") == "1080p" ? 0.0618 : u("resolution") == "720p" ? 0.0132 : 0.00882) + (u("input_images") ?? 0) * 0.00441)`,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,

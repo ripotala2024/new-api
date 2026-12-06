@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -609,4 +610,129 @@ func TestXAIEditSettlesOnOutputResolution(t *testing.T) {
 	}
 	moov := len(ftyp) + len(mdat)
 	assert.Equal(t, []string{"bytes=0-65535", fmt.Sprintf("bytes=%d-%d", moov, moov+65535)}, ranges, "the file is read in pieces, never whole")
+}
+
+func TestYunwuLiteKeepsItsOwnPricingAcrossSubmitAndPoll(t *testing.T) {
+	plugin := newXAIPlugin(t)
+	const yunwu = "grok-imagine-video1.5-lite"
+	const official = "grok-imagine-video-1.5-lite"
+	expression, ok := billing_setting.ResolveTaskBillingExpr("xai", yunwu, official)
+	require.True(t, ok)
+	assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(yunwu))
+	assert.Equal(t, billing_setting.BillingModeRatio, billing_setting.GetBillingMode(official))
+	_, ok = billing_setting.ResolveTaskBillingExpr("xai", official, official)
+	assert.False(t, ok)
+	schema, _ := plugin.Meta.UsageForModel(yunwu)
+	require.NoError(t, billing_setting.SmokeTestTaskExpr(expression, schema))
+
+	for _, tc := range []struct {
+		resolution, upstream, image string
+		seconds                     int
+		reserved, actual            int
+	}{
+		{"480p", yunwu, "https://cdn.example/image.png", 1, 6615, 15435},
+		{"720p", yunwu, "", 5, 33000, 19800},
+		{"1080p", official, "", 1, 30900, 92700},
+		{"480p", yunwu, "", 0, 26460, 13230},
+	} {
+		t.Run(fmt.Sprintf("%s/%ds", tc.resolution, tc.seconds), func(t *testing.T) {
+			info := &relaycommon.RelayInfo{
+				ChannelMeta:     &relaycommon.ChannelMeta{ChannelBaseUrl: "https://fixtures.example", ApiKey: "fixture", UpstreamModelName: tc.upstream},
+				OriginModelName: yunwu,
+				TaskRelayInfo:   &relaycommon.TaskRelayInfo{PublicTaskID: "task_public"},
+			}
+			adaptor := taskplugin.New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			request := map[string]any{"model": yunwu, "prompt": "a panda", "resolution": tc.resolution}
+			if tc.image != "" {
+				request["image"] = tc.image
+			}
+			if tc.seconds != 0 {
+				request["duration"] = tc.seconds
+			}
+			c.Set("task_request", request)
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			body, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(body)
+			require.NoError(t, err)
+			var forwarded map[string]any
+			require.NoError(t, common.Unmarshal(raw, &forwarded))
+			assert.Equal(t, official, forwarded["model"])
+			assert.Equal(t, tc.resolution, forwarded["resolution"])
+			assert.Equal(t, "16:9", forwarded["aspect_ratio"])
+			if tc.seconds == 0 {
+				assert.Equal(t, float64(6), forwarded["duration"])
+			}
+			facts, err := adaptor.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			assert.Equal(t, forwarded["duration"], facts["seconds"])
+
+			snapshot := &billingexpr.BillingSnapshot{
+				ExprString: expression, ExprHash: billingexpr.ExprHashString(expression),
+				GroupRatio: 1, QuotaPerUnit: 500000, ExprVersion: billingexpr.ExprVersion(expression),
+				TaskUsageBilling: true, UsageFacts: facts,
+			}
+			presubmission, _, err := service.EvaluateTaskCompletionUsage(snapshot, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.reserved, presubmission.ActualQuotaAfterGroup)
+			task := &model.Task{TaskID: "task_public", Action: info.Action,
+				Properties: model.Properties{OriginModelName: yunwu, UpstreamModelName: tc.upstream}}
+			for _, poll := range []struct {
+				raw    string
+				status string
+				quota  int
+			}{
+				{`{"status":"done","video":{"duration":3},"usage":{"cost_in_usd_ticks":999999999999}}`, "SUCCESS", tc.actual},
+				{`{"status":"done","video":{"duration":"unknown"},"usage":{"cost_in_usd_ticks":999999999999}}`, "SUCCESS", tc.reserved},
+				{`{"status":"failed","usage":{"cost_in_usd_ticks":999999999999}}`, "FAILURE", 0},
+			} {
+				body := []byte(poll.raw)
+				result, err := adaptor.ParseTaskResult(task, &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}, body)
+				require.NoError(t, err)
+				assert.Equal(t, poll.status, result.Status)
+				if result.Status == "SUCCESS" {
+					settled, _, err := service.EvaluateTaskCompletionUsage(snapshot, result.UsageFacts)
+					require.NoError(t, err)
+					assert.Equal(t, "yunwu", settled.MatchedTier)
+					assert.Equal(t, poll.quota, settled.ActualQuotaAfterGroup)
+				}
+			}
+		})
+	}
+}
+
+func TestYunwuLiteUsesTransmittedMediaForReservation(t *testing.T) {
+	plugin := newXAIPlugin(t)
+	const yunwu = "grok-imagine-video1.5-lite"
+	references := make([]any, 9)
+	for i := range references {
+		references[i] = map[string]any{"url": fmt.Sprintf("https://cdn.example/ref-%d.png", i)}
+	}
+	keyframes := make([]any, 7)
+	for i := range keyframes {
+		keyframes[i] = map[string]any{"timestamp_s": i, "image": "https://cdn.example/image.png"}
+	}
+	ctx := map[string]any{
+		"model": yunwu, "upstreamModel": yunwu, "baseUrl": "https://fixtures.example", "apiKey": "fixture",
+		"upstream": map[string]any{"kind": "new_api"},
+		"requestBody": map[string]any{"prompt": "panda", "resolution": "1080p", "duration": 18,
+			"reference_images": references, "keyframes": keyframes},
+	}
+	descriptor, err := callXAI(t, plugin, []string{"buildSubmitRequest"}, ctx)
+	require.NoError(t, err)
+	body := alibabaObject(t, descriptor["body"])
+	assert.Equal(t, "https://fixtures.example/xai/v1/videos/generations", descriptor["url"])
+	assert.Equal(t, yunwu, body["model"])
+	assert.Equal(t, "720p", body["resolution"])
+	assert.EqualValues(t, 15, body["duration"])
+	assert.Len(t, body["reference_images"], 7)
+	assert.Len(t, body["keyframes"], 4)
+	facts, err := callXAI(t, plugin, []string{"extractUsage"}, ctx)
+	require.NoError(t, err)
+	assert.Equal(t, body["resolution"], facts["resolution"])
+	assert.EqualValues(t, 11, facts["input_images"])
+	assert.EqualValues(t, 15, facts["seconds"])
 }

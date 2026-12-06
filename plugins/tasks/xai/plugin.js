@@ -1,16 +1,23 @@
 // xAI bills each output second by model and resolution, each input image, and
 // on grok-imagine-video each input video second of an edit or extension
 // (docs.x.ai/developers/models/<model>). xAI checks which inputs a model takes.
+const YUNWU_GROK_LITE = "grok-imagine-video1.5-lite";
+const XAI_GROK_LITE = "grok-imagine-video-1.5-lite";
 const VIDEO_MODELS = {
   // The only model that takes video input, so edits and extensions use it.
   "grok-imagine-video": { resolutions: ["480p", "720p"], videoInput: true },
   "grok-imagine-video-1.5": { resolutions: ["480p", "720p", "1080p"] },
-  "grok-imagine-video-1.5-lite": { resolutions: ["480p", "720p", "1080p"] },
+  [XAI_GROK_LITE]: { resolutions: ["480p", "720p", "1080p"] },
+  [YUNWU_GROK_LITE]: { resolutions: ["480p", "720p", "1080p"] },
 };
 
 const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"];
 const DEFAULT_RESOLUTION = "480p";
 const DEFAULT_DURATION = 8;
+const YUNWU_DEFAULT_DURATION = 6;
+const YUNWU_MAX_REFERENCE_IMAGES = 7;
+const YUNWU_MAX_KEYFRAMES = 4;
+const YUNWU_MAX_REFERENCE_AUDIOS = 3;
 const MAX_DURATION = 15;
 const DEFAULT_EXTENSION_SECONDS = 6;
 const MIN_EXTENSION_SECONDS = 2;
@@ -74,7 +81,7 @@ export const meta = {
     en: "xAI Grok Imagine video generation (text-to-video, image-to-video, reference-to-video, video editing, and video extension)",
     zh: "xAI Grok Imagine 视频生成（文生视频、图生视频、参考生视频、视频编辑、视频延长）",
   },
-  version: "1.2.0",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [48], // xAI-type channels serve the video API with the same key
   baseUrl: "https://api.x.ai",
@@ -107,7 +114,7 @@ export const meta = {
       ],
     },
     {
-      models: ["grok-imagine-video-1.5", "grok-imagine-video-1.5-lite"],
+      models: ["grok-imagine-video-1.5", XAI_GROK_LITE, YUNWU_GROK_LITE],
       schema: GROK_IMAGINE_VIDEO_1_5_USAGE_SCHEMA,
       examples: [
         { label: "480p 8s", facts: { seconds: 8, resolution: "480p", input_images: 0, moderated: false } },
@@ -141,6 +148,10 @@ function plainObject(value) {
 // every gateway release serves.
 function apiRoot(ctx) {
   return ctx.baseUrl + (ctx.upstream && ctx.upstream.kind === "new_api" ? "/xai" : "");
+}
+
+function usesYunwuLite(identity) {
+  return Boolean(identity && [identity.upstreamModel, identity.model].some(name => trimmed(name) === YUNWU_GROK_LITE));
 }
 
 function videoModel(identity) {
@@ -200,21 +211,37 @@ function commonFields(source, body) {
 // passes no identity: it sees the client's model name, so the resolutions of
 // the model the channel sends are checked when the request is built.
 function generationRequest(source, identity) {
+  const yunwuLite = usesYunwuLite(identity || source);
+  const durationLimit = yunwuLite ? Number.MAX_SAFE_INTEGER : MAX_DURATION;
+  const defaultDuration = yunwuLite ? YUNWU_DEFAULT_DURATION : DEFAULT_DURATION;
+  const duration = source.duration === undefined || source.duration === null
+    ? defaultDuration
+    : Math.min(integerField(source.duration, "duration", 1, durationLimit), MAX_DURATION);
+
   const image = source.image === undefined || source.image === null ? null : mediaInput(source.image, "image");
   if (source.reference_images !== undefined && source.reference_images !== null && !Array.isArray(source.reference_images))
     throw new Error("reference_images must be an array");
-  const referenceImages = (source.reference_images || []).map(function (item, index) {
+  const references = source.reference_images || [];
+  const referenceImages = (yunwuLite ? references.slice(0, YUNWU_MAX_REFERENCE_IMAGES) : references).map(function (item, index) {
     return mediaInput(item, "reference_images[" + index + "]");
   });
   const lastFrame = source.last_frame === undefined || source.last_frame === null ? null : mediaInput(source.last_frame, "last_frame");
   if (source.keyframes !== undefined && source.keyframes !== null && !Array.isArray(source.keyframes)) throw new Error("keyframes must be an array");
-  const keyframes = (source.keyframes || []).map(function (keyframe, index) {
+  const requestedKeyframes = source.keyframes || [];
+  const framed = yunwuLite
+    ? requestedKeyframes.filter(keyframe => {
+        const timestamp = keyframe && keyframe.timestamp_s;
+        return typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 && timestamp < duration;
+      }).slice(0, YUNWU_MAX_KEYFRAMES)
+    : requestedKeyframes;
+  const keyframes = framed.map(function (keyframe, index) {
     const object = plainObject(keyframe) || {};
     return { image: mediaInput(object.image, "keyframes[" + index + "].image"), timestamp_s: object.timestamp_s };
   });
   if (source.reference_audios !== undefined && source.reference_audios !== null && !Array.isArray(source.reference_audios))
     throw new Error("reference_audios must be an array");
-  const referenceAudios = (source.reference_audios || []).map(function (audio, index) {
+  const audioReferences = source.reference_audios || [];
+  const referenceAudios = (yunwuLite ? audioReferences.slice(0, YUNWU_MAX_REFERENCE_AUDIOS) : audioReferences).map(function (audio, index) {
     const object = plainObject(audio) || {};
     if (typeof object.voice_id === "string" && object.voice_id.trim()) return { voice_id: object.voice_id.trim() };
     if (typeof object.url === "string" && object.url.trim()) return { url: object.url.trim() };
@@ -226,20 +253,24 @@ function generationRequest(source, identity) {
   else if (image || lastFrame || keyframes.length) action = "image_to_video";
   const prompt = promptField(source, action !== "image_to_video");
 
-  const resolution = source.resolution === undefined || source.resolution === null ? DEFAULT_RESOLUTION : trimmed(source.resolution).toLowerCase();
-  if (identity) {
-    const model = videoModel(identity);
+  let resolution = source.resolution === undefined || source.resolution === null ? DEFAULT_RESOLUTION : trimmed(source.resolution).toLowerCase();
+  if (identity || yunwuLite) {
+    const model = yunwuLite ? YUNWU_GROK_LITE : videoModel(identity);
     const resolutions = VIDEO_MODELS[model].resolutions;
     if (!resolutions.includes(resolution)) throw new Error(model + " resolution must be one of " + resolutions.join(", "));
   }
-  if (action === "reference_to_video" && resolution === "1080p") throw new Error("reference-to-video supports resolution 480p or 720p");
-  const duration = source.duration === undefined || source.duration === null ? DEFAULT_DURATION : integerField(source.duration, "duration", 1, MAX_DURATION);
+  if (resolution === "1080p" && action === "reference_to_video") {
+    if (!yunwuLite) throw new Error("reference-to-video supports resolution 480p or 720p");
+    if (referenceImages.length) resolution = "720p";
+  }
 
   const body = { duration: duration, resolution: resolution };
   if (prompt) body.prompt = prompt;
   if (source.aspect_ratio !== undefined && source.aspect_ratio !== null) {
     if (!ASPECT_RATIOS.includes(source.aspect_ratio)) throw new Error("aspect_ratio must be one of " + ASPECT_RATIOS.join(", "));
     body.aspect_ratio = source.aspect_ratio;
+  } else if (yunwuLite) {
+    body.aspect_ratio = "16:9";
   }
   if (image) body.image = image;
   if (referenceImages.length) body.reference_images = referenceImages;
@@ -451,12 +482,15 @@ export const native = {
 
 export function buildSubmitRequest(ctx) {
   const request = videoRequest(ctx.action, ctx.requestBody || {}, ctx);
+  const model = ctx.upstreamModel || ctx.model;
+  const newAPI = ctx.upstream && ctx.upstream.kind === "new_api";
+  const upstreamModel = model === YUNWU_GROK_LITE && !newAPI ? XAI_GROK_LITE : model;
   const paths = { video_edit: "/v1/videos/edits", video_extension: "/v1/videos/extensions" };
   return {
     url: apiRoot(ctx) + (paths[request.action] || "/v1/videos/generations"),
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: "Bearer " + ctx.apiKey },
-    body: Object.assign({}, request.body, { model: ctx.upstreamModel || ctx.model }),
+    body: Object.assign({}, request.body, { model: upstreamModel }),
     action: request.action,
   };
 }
@@ -525,7 +559,10 @@ export function parseTaskResult(ctx, body, response) {
     }
     return result;
   }
-  if (status === "failed") return chargedFailure(data) ? { status: "SUCCESS" } : { status: "FAILURE", reason: failureReason(data) };
+  if (status === "failed") {
+    if (!usesYunwuLite(ctx) && chargedFailure(data)) return { status: "SUCCESS" };
+    return { status: "FAILURE", reason: failureReason(data) };
+  }
   if (status === "expired") return { status: "FAILURE", reason: "the video expired before it was retrieved" };
   return { status: "UNKNOWN", reason: "unrecognized status: " + String(status || "") };
 }
@@ -540,8 +577,9 @@ export function extractUsageOnComplete(task, result, body) {
   // theirs on the task.
   const state = plainObject(result && result.plugin_state) || plainObject(task && task.state) || {};
   if (VIDEO_MODELS["grok-imagine-video"].resolutions.includes(state.output_resolution)) facts.resolution = state.output_resolution;
-  const duration = Number(data.status === "done" && plainObject(data.video) ? data.video.duration : NaN);
-  if (!(duration > 0)) return facts;
+  const reportedDuration = data.status === "done" && plainObject(data.video) ? data.video.duration : undefined;
+  const duration = usesYunwuLite(task) && typeof reportedDuration !== "number" ? NaN : Number(reportedDuration);
+  if (!Number.isFinite(duration) || duration <= 0) return facts;
   const action = task && task.action;
   if (action === "video_edit") {
     facts.seconds = Math.min(duration, MAX_EDIT_SECONDS);
