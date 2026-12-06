@@ -77,3 +77,29 @@ func TestAnalyticsEmbed_PATReceiptUsesSameStationAndNoCredentialFallback(t *test
 		require.Equal(t, 2, calls)
 	}
 }
+
+func TestAnalyticsEmbed_LegacyResponseCannotReflectCredential(t *testing.T) {
+	sk := "legacy-fixture-secret-never-reflect"
+	st := station.Station{ID: "old", BaseURL: "https://api.example.test", AnalyticsURL: "https://analytics.example.test", SK: sk, UID: 42}
+	for _, tc := range []struct {
+		status int
+		body string
+		code string
+	}{
+		{403, `{"error":"`+sk+`"}`, "EMBED_TICKET_REJECTED"},
+		{403, `{"error":"EMBED_SECURE_MIRROR_REQUIRED"}`, "EMBED_SECURE_MIRROR_REQUIRED"},
+		{200, `{"frame":"`+sk+`.signature","ticket":"ticketbody0123456.ticketsig890"}`, "INVALID_TICKET_RESPONSE"},
+		{200, `{"frame":"framebody01234567.framesig890","ticket":"`+sk+`.signature"}`, "INVALID_TICKET_RESPONSE"},
+	} {
+		client := newMockAnalyticsClient(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, "Bearer "+sk, req.Header.Get("Authorization"))
+			return jsonResponse(tc.status, tc.body), nil
+		})
+		result, err := requestAnalyticsTicket(context.Background(), client, st.AnalyticsURL, "https://ops.example.test", "bills", st, false)
+		require.Error(t, err)
+		require.Equal(t, tc.code, err.Error())
+		require.NotContains(t, err.Error(), sk)
+		require.Empty(t, result.Frame)
+		require.Empty(t, result.Ticket)
+	}
+}
