@@ -187,8 +187,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	if !containStreamUsage {
-		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		if !info.IsEstimateTokenBillingDisabled() && !service.IsChannelEstimateTokenBillingDisabled(c) {
+		if info.IsEstimateTokenBillingDisabled() || service.IsChannelEstimateTokenBillingDisabled(c) {
+			// Honor the selected attempt's channel policy even if a caller has
+			// not populated the legacy Gin context flag.
+			info.UsageEstimateSuppressed = true
+			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		} else {
+			usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+			info.UsageEstimateUsed = true
 			usage.CompletionTokens += toolCount * 7
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		}

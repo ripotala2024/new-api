@@ -340,3 +340,15 @@ func TestResponsesUsageAccumulatorMissingUsageEstimation(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesReportedUsageDoesNotBecomeLocalEstimate(t *testing.T) {
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}, StreamStatus: relaycommon.NewStreamStatus()}
+	info.SetEstimatePromptTokens(100)
+	acc := NewResponsesUsageAccumulator(info)
+	acc.Observe(&dto.ResponsesStreamResponse{Type: "response.completed", Response: &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`), Usage: &dto.Usage{InputTokens: 23, OutputTokens: 7, TotalTokens: 30}}}, nil)
+	usage := acc.Finish()
+	assert.Equal(t, 23, usage.PromptTokens)
+	assert.Equal(t, 7, usage.CompletionTokens)
+	assert.False(t, info.UsageEstimateUsed)
+	assert.False(t, info.UsageEstimateSuppressed)
+}

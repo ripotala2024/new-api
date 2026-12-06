@@ -262,3 +262,45 @@ func TestRecoveredBillingUsageRejectsLossyLegacySnapshot(t *testing.T) {
 	assert.Equal(t, 100, original.PromptTokens)
 	assert.Equal(t, before, original.BillingUsage)
 }
+
+// The shared Responses accumulator does not have a Gin context (it is used
+// by HTTP and WebSocket transports). Its attempt-local estimation flag must
+// therefore survive into the host's usage lookup even without a BillingUsage
+// sidecar or the legacy ContextKeyLocalCountTokens.
+func TestResponsesEstimatedUsageTriggersBackfill(t *testing.T) {
+	previousClient, previousWaits := httpClient, upstreamUsageBackfillWaits
+	httpClient = &http.Client{Timeout: time.Second}
+	upstreamUsageBackfillWaits = []time.Duration{0}
+	t.Cleanup(func() { httpClient, upstreamUsageBackfillWaits = previousClient, previousWaits })
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("estimate_disabled_%t", disabled), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				assert.Equal(t, upstreamUsagePath, r.URL.Path)
+				_, _ = io.WriteString(w, `{"success":true,"data":{"prompt_tokens":23,"completion_tokens":7,"usage_semantic":"openai","local_count_tokens":false}}`)
+			}))
+			defer server.Close()
+			enabled := !disabled
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, ApiKey: "fixture-key", UpstreamModelName: "gpt-4o", EstimateTokenBilling: &enabled},
+				StreamStatus: relaycommon.NewStreamStatus(),
+			}
+			info.SetEstimatePromptTokens(100)
+			acc := NewResponsesUsageAccumulator(info)
+			acc.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "partial output"}, nil)
+			usage := acc.Finish()
+			assert.Equal(t, !disabled, info.UsageEstimateUsed)
+			assert.Equal(t, disabled, info.UsageEstimateSuppressed)
+			if disabled { assert.Zero(t, usage.TotalTokens) } else { assert.Equal(t, 100, usage.PromptTokens) }
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set(common.UpstreamRequestIdKey, "responses-lookup-fixture")
+			backfillUpstreamUsageIfEstimated(c, info, usage)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, 23, usage.PromptTokens)
+			assert.Equal(t, 7, usage.CompletionTokens)
+			assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyUsageBackfilledFromUpstream))
+		})
+	}
+}

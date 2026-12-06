@@ -75,7 +75,7 @@ func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.R
 	if ctx == nil || usage == nil || relayInfo == nil {
 		return
 	}
-	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) || (usage.BillingUsage != nil && usage.BillingUsage.Estimated)
+	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) || relayInfo.UsageEstimateUsed || relayInfo.UsageEstimateSuppressed || (usage.BillingUsage != nil && usage.BillingUsage.Estimated)
 	billing := effectiveBillingUsage(usage)
 	hasInputUsage := billing.PromptTokens > 0 || billing.PromptTokensDetails.CachedTokens > 0 || billing.GetCacheCreationTokens() > 0 || billing.ClaudeCacheCreation5mTokens > 0 || billing.ClaudeCacheCreation1hTokens > 0
 	if !isLocalCount && hasInputUsage {

@@ -102,6 +102,7 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 			a.info.UsageEstimateSuppressed = true
 		} else if output != "" {
 			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
+			a.info.UsageEstimateUsed = true
 		}
 	}
 	// Upstream bills the prompt as soon as it starts generating, so a stream
@@ -113,6 +114,7 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 			a.info.UsageEstimateSuppressed = true
 		} else {
 			a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
+			a.info.UsageEstimateUsed = true
 		}
 	}
 	a.usage.TotalTokens = a.usage.PromptTokens + a.usage.CompletionTokens
