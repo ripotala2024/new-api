@@ -1069,7 +1069,7 @@ func TestRecalculate_PositiveDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
 
-	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"))
+	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"), nil)
 
 	// User quota should decrease by the delta (1000 additional charge)
 	assert.Equal(t, initQuota-(actualQuota-preConsumed), getUserQuota(t, userID))
@@ -1108,7 +1108,7 @@ func TestRecalculate_NegativeDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
 
-	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"))
+	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"), nil)
 
 	// User quota should increase by abs(delta) = 2000 (refund overpayment)
 	assert.Equal(t, initQuota+(preConsumed-actualQuota), getUserQuota(t, userID))
@@ -1142,7 +1142,7 @@ func TestRecalculate_ZeroDelta(t *testing.T) {
 
 	task := makeTask(userID, 0, preConsumed, 0, BillingSourceWallet, 0)
 
-	RecalculateTaskQuota(ctx, task, preConsumed, common.NewMessage("exact match"))
+	RecalculateTaskQuota(ctx, task, preConsumed, common.NewMessage("exact match"), nil)
 
 	// No change to user quota
 	assert.Equal(t, initQuota, getUserQuota(t, userID))
@@ -1163,7 +1163,7 @@ func TestRecalculate_ActualQuotaZero(t *testing.T) {
 	task := makeTask(userID, 0, preConsumed, 0, BillingSourceWallet, 0)
 	require.NoError(t, model.DB.Create(task).Error)
 
-	RecalculateTaskQuota(ctx, task, 0, common.NewMessage("zero actual"))
+	RecalculateTaskQuota(ctx, task, 0, common.NewMessage("zero actual"), nil)
 
 	assert.Equal(t, initQuota+preConsumed, getUserQuota(t, userID))
 	assert.Zero(t, task.Quota)
@@ -1182,7 +1182,7 @@ func TestRecalculate_RejectsNegativeActualQuota(t *testing.T) {
 	seedUser(t, userID, initQuota)
 	task := makeTask(userID, 0, preConsumed, 0, BillingSourceWallet, 0)
 
-	RecalculateTaskQuota(ctx, task, -1, common.NewMessage("invalid negative actual"))
+	RecalculateTaskQuota(ctx, task, -1, common.NewMessage("invalid negative actual"), nil)
 
 	assert.Equal(t, initQuota, getUserQuota(t, userID))
 	assert.Equal(t, preConsumed, task.Quota)
@@ -1207,7 +1207,7 @@ func TestRecalculate_Subscription_NegativeDelta(t *testing.T) {
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceSubscription, subID)
 
-	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("subscription over-charge"))
+	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("subscription over-charge"), nil)
 
 	// Subscription used should decrease by delta (refund 3000)
 	assert.Equal(t, subUsed-int64(preConsumed-actualQuota), getSubscriptionUsed(t, subID))
@@ -1274,7 +1274,7 @@ func simulatePollBilling(ctx context.Context, task *model.Task, newStatus model.
 	}
 
 	if shouldSettle && actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("test settle"))
+		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("test settle"), nil)
 	}
 	if shouldRefund {
 		RefundTaskQuota(ctx, task, task.FailReason)
@@ -1519,7 +1519,7 @@ func TestSettle_NonPerCallBilling_AppliesAdaptorAdjustment(t *testing.T) {
 	// PerCallBilling defaults to false
 
 	adaptor := &mockAdaptor{adjustReturn: adaptorQuota}
-	taskResult := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess}
+	taskResult := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, TotalTokens: 100, CompletionTokens: 40}
 
 	settled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 
@@ -1532,6 +1532,8 @@ func TestSettle_NonPerCallBilling_AppliesAdaptorAdjustment(t *testing.T) {
 	log := getLastLog(t)
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
+	assert.Equal(t, 60, log.PromptTokens)
+	assert.Equal(t, 40, log.CompletionTokens)
 }
 
 func TestSettle_TieredEvaluationFailureKeepsPreConsumedCharge(t *testing.T) {
@@ -1783,6 +1785,7 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 		name             string
 		totalTokens      int
 		completionTokens int
+		wantPromptTokens int
 		wantSettled      bool
 		wantQuota        int
 	}{
@@ -1790,6 +1793,7 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 			name:             "total tokens still win when both are present",
 			totalTokens:      80,
 			completionTokens: 20,
+			wantPromptTokens: 60,
 			wantSettled:      true,
 			wantQuota:        80,
 		},
@@ -1830,6 +1834,14 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 
 			assert.Equal(t, testCase.wantSettled, settled)
 			assert.Equal(t, testCase.wantQuota, task.Quota)
+			if testCase.wantSettled {
+				log := getLastLog(t)
+				require.NotNil(t, log)
+				assert.Equal(t, testCase.wantPromptTokens, log.PromptTokens)
+				assert.Equal(t, testCase.completionTokens, log.CompletionTokens)
+			} else {
+				assert.Zero(t, countLogs(t))
+			}
 		})
 	}
 }

@@ -207,10 +207,12 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
 	model.DB, model.LOG_DB = mainDB, logDB
 	common.SetDatabaseTypes(mainType, logType)
+	model.InitCol()
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMain, previousLog)
+		model.InitCol()
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
 	})
 }
@@ -218,8 +220,10 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 func TestLogExportDatabaseMatrix(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousMaster := common.IsMasterNode
+	previousSite := common.SiteName
 	common.IsMasterNode = true
-	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	common.SiteName = "local-fixture"
+	t.Cleanup(func() { common.IsMasterNode, common.SiteName = previousMaster, previousSite })
 	for _, tc := range []struct {
 		kind, env string
 		typ       common.DatabaseType
@@ -257,6 +261,8 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			t.Logf("log database: %s %s", tc.kind, version)
 			now := time.Now().Unix()
 			seedExportLogs(t, mainDB, model.LOG_DB, now)
+			require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: 1, Username: "alice", Site: "LOCAL-FIXTURE",
+				Type: model.LogTypeConsume, ModelName: "remote-model", RequestId: "remote-archive", CreatedAt: now - 120}).Error)
 			query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-2*24*3600, now+3600)
 
 			listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query)[0]
@@ -264,7 +270,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
-			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+			assert.EqualValues(t, 3, listed["data"].(map[string]any)["total"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
 			require.Len(t, own, 3)
@@ -274,12 +280,31 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Empty(t, own[1]["channel_name"])
 			assert.NotContains(t, own[1]["other"], "admin_info")
 
+			if mainDB == model.LOG_DB {
+				pool, err := mainDB.DB()
+				require.NoError(t, err)
+				pool.SetMaxOpenConns(1)
+				// Give an accidental query while the cursor holds the only
+				// connection a deadline so the test fails instead of hanging.
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				model.DB = mainDB.WithContext(ctx)
+			}
 			all := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+"&model_name=gpt-%25")
 			require.Len(t, all, 4)
 			assert.Equal(t, []any{"a-2", "b-1", "a-1"}, exportedRequestIds(all))
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			if tc.kind != "clickhouse" {
+				ownedRank, total, err := model.GetRanking("token", now-7200, now+1, 1, "", 20, 0, true)
+				require.NoError(t, err)
+				require.Len(t, ownedRank, 1)
+				assert.Equal(t, 1, total)
+				assert.EqualValues(t, 2, ownedRank[0].RequestCount)
+				assert.EqualValues(t, 10, ownedRank[0].Quota)
+			}
 		})
 	}
 }
@@ -457,6 +482,55 @@ func TestLogExportRules(t *testing.T) {
 	})
 }
 
+func TestPrivateLogViewsExcludeArchiveIdentityCollisions(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Channel{}))
+	previousSite := common.SiteName
+	common.SiteName = "local-site"
+	t.Cleanup(func() { common.SiteName = previousSite })
+
+	now := time.Now().Unix()
+	logs := []model.Log{
+		{UserId: 1, TokenId: 11, Site: "local-site", Type: model.LogTypeConsume, Quota: 7, RequestId: "owned", CreatedAt: now},
+		{UserId: 1, TokenId: 11, Type: model.LogTypeError, Ip: "192.0.2.1", Other: `{"status_code":500}`, RequestId: "legacy-local", CreatedAt: now},
+		{UserId: 1, TokenId: 11, Site: "remote-site", SourceId: 77, Type: model.LogTypeConsume, Quota: 100, RequestId: "remote", CreatedAt: now},
+		{UserId: 1, TokenId: 11, Site: "remote-site", Type: model.LogTypeError, Ip: "192.0.2.1", Other: `{"status_code":500}`, RequestId: "remote-display-only", CreatedAt: now},
+		{UserId: 1, TokenId: 11, Site: "local-site", SourceId: 88, Type: model.LogTypeConsume, Quota: 200, RequestId: "local-archive", CreatedAt: now},
+		{UserId: 2, TokenId: 11, Site: "local-site", Type: model.LogTypeConsume, Quota: 300, RequestId: "other-owner", CreatedAt: now},
+	}
+	require.NoError(t, db.Create(&logs).Error)
+	require.NoError(t, db.Model(&model.Log{}).Where("request_id = ?", "legacy-local").
+		Updates(map[string]any{"site": nil, "source_id": nil}).Error)
+
+	rows := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, "")[0]["data"].(map[string]any)
+	assert.EqualValues(t, 2, rows["total"])
+	adminRows := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, "")[0]["data"].(map[string]any)
+	assert.EqualValues(t, len(logs), adminRows["total"])
+	adminExport := callLogHandler(t, ExportAllLogs, 1, common.RoleAdminUser, "")
+	assert.Len(t, exportedRequestIds(adminExport), len(logs))
+	selfExport := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, "")
+	assert.ElementsMatch(t, []any{"owned", "legacy-local"}, exportedRequestIds(selfExport))
+
+	byToken := callLogHandler(t, func(c *gin.Context) {
+		c.Set("token_id", 11)
+		GetLogByKey(c)
+	}, 1, common.RoleCommonUser, "")[0]["data"].([]any)
+	require.Len(t, byToken, 2)
+	assert.Equal(t, "legacy-local", byToken[0].(map[string]any)["request_id"])
+	assert.Equal(t, "owned", byToken[1].(map[string]any)["request_id"])
+
+	stats := callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, "")[0]["data"].(map[string]any)
+	assert.EqualValues(t, 7, stats["quota"])
+	assert.EqualValues(t, 1, stats["failed_count"])
+	detail := callLogHandler(t, GetLogsSelfErrorDetail, 1, common.RoleCommonUser, "code=500")[0]["data"].([]any)
+	require.Len(t, detail, 1)
+	assert.EqualValues(t, 1, detail[0].(map[string]any)["error_count"])
+	drilldown := callLogHandler(t, GetLogsSelfErrorDetailLogs, 1, common.RoleCommonUser, "code=500&ip=192.0.2.1")[0]["data"].([]any)
+	require.Len(t, drilldown, 1)
+	assert.Equal(t, "legacy-local", drilldown[0].(map[string]any)["request_id"])
+}
+
 func TestAcquireLogExportLock(t *testing.T) {
 	for _, useRedis := range []bool{false, true} {
 		t.Run(fmt.Sprintf("redis=%v", useRedis), func(t *testing.T) {
@@ -490,8 +564,8 @@ func TestAcquireLogExportLock(t *testing.T) {
 
 func TestBuildLogExportRow_ComplexBillingDoesNotInventBreakdown(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		extra string
+		name       string
+		extra      string
 		cacheWrite string
 	}{
 		{"tiered expression", `"billing_mode":"tiered_expr"`, "0"},
@@ -501,7 +575,7 @@ func TestBuildLogExportRow_ComplexBillingDoesNotInventBreakdown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := &model.Log{Type: model.LogTypeConsume, Quota: 500, PromptTokens: 1000, CompletionTokens: 10,
-				Other: `{"model_price":-1,"model_ratio":1,"completion_ratio":2,"group_ratio":1,` + tc.extra + "}" }
+				Other: `{"model_price":-1,"model_ratio":1,"completion_ratio":2,"group_ratio":1,` + tc.extra + "}"}
 			row := buildLogExportRow(log, "$", 1, "USD")
 			require.Len(t, row, len(logExportHeader))
 			assert.Equal(t, tc.cacheWrite, row[indexOfExportHeader(t, "缓存创建tokens")])
@@ -511,6 +585,16 @@ func TestBuildLogExportRow_ComplexBillingDoesNotInventBreakdown(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildLogExportRowUsesNormalizedCacheWrites(t *testing.T) {
+	log := &model.Log{Type: model.LogTypeConsume, Quota: 125, PromptTokens: 100,
+		Other: `{"model_price":-1,"model_ratio":1,"group_ratio":1,"cache_write_tokens":50,"cache_creation_ratio":1.5}`}
+	row := buildLogExportRow(log, "$", 1, "USD")
+	assert.Equal(t, "50", row[indexOfExportHeader(t, "缓存创建tokens")])
+	assert.Equal(t, "$0.000100", row[indexOfExportHeader(t, "输入花费")])
+	assert.Equal(t, "$0.000150", row[indexOfExportHeader(t, "缓存创建花费")])
+	assert.Equal(t, "$0.000250", row[indexOfExportHeader(t, "原价金额")])
 }
 
 func TestCSVExportUsesExplicitLogFilters(t *testing.T) {
@@ -526,6 +610,8 @@ func TestCSVExportUsesExplicitLogFilters(t *testing.T) {
 	logs, err := model.GetAllLogsForExport(model.LogTypeConsume, 0, 0, "my_model", "ops%", "", 0, "", "", "", "")
 	require.NoError(t, err)
 	ids := make([]string, 0, len(logs))
-	for _, log := range logs { ids = append(ids, log.RequestId) }
+	for _, log := range logs {
+		ids = append(ids, log.RequestId)
+	}
 	assert.ElementsMatch(t, []string{"team", "finance"}, ids)
 }

@@ -2,7 +2,11 @@ package model
 
 import (
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,10 +62,10 @@ func TestGetRanking_OriginalQuota(t *testing.T) {
 	}
 
 	assert.InDelta(t, float64(1000), got["t1"], 1.0, "user_group_ratio 优先")
-	assert.InDelta(t, float64(500),  got["t2"], 1.0, "回退 group_ratio")
-	assert.InDelta(t, float64(700),  got["t3"], 1.0, "other 空串降级为 quota 原值")
-	assert.InDelta(t, float64(100),  got["t4"], 1.0, "无倍率字段降级为 quota 原值")
-	assert.InDelta(t, float64(400),  got["t5"], 1.0, "倍率为 0 降级为 quota 原值，不除零")
+	assert.InDelta(t, float64(500), got["t2"], 1.0, "回退 group_ratio")
+	assert.InDelta(t, float64(700), got["t3"], 1.0, "other 空串降级为 quota 原值")
+	assert.InDelta(t, float64(100), got["t4"], 1.0, "无倍率字段降级为 quota 原值")
+	assert.InDelta(t, float64(400), got["t5"], 1.0, "倍率为 0 降级为 quota 原值，不除零")
 }
 
 // TestGetRanking_OriginalQuotaExcludesErrorLogs 确认原价只统计 type=2。
@@ -84,7 +88,7 @@ func TestGetRanking_OriginalQuotaExcludesErrorLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 
-	assert.InDelta(t, float64(600),  items[0].OriginalQuota, 1.0, "300 / 0.5，错误行不参与")
+	assert.InDelta(t, float64(600), items[0].OriginalQuota, 1.0, "300 / 0.5，错误行不参与")
 	assert.Equal(t, int64(300), items[0].Quota)
 }
 
@@ -107,6 +111,47 @@ func TestGetRanking_UsernameFilter(t *testing.T) {
 	all, _, err := GetRanking("token", 1754000000, 1756000000, 0, "", 50, 0, false)
 	require.NoError(t, err)
 	assert.Len(t, all, 5, "空用户名表示不筛选")
+}
+
+func TestSelfRankingScopesRowsModelDetailsAndSuccessLookupToLocalSite(t *testing.T) {
+	setupLogTestDB(t)
+	site, redisEnabled, redisClient := common.SiteName, common.RedisEnabled, common.RDB
+	fixture := miniredis.RunT(t)
+	common.SiteName = "local-site"
+	common.RedisEnabled = true
+	common.RDB = redis.NewClient(&redis.Options{Addr: fixture.Addr()})
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.SiteName, common.RedisEnabled, common.RDB = site, redisEnabled, redisClient
+	})
+	const now = int64(1755000000)
+	require.NoError(t, LOG_DB.Create(&[]Log{
+		{UserId: 1, Username: "alice", TokenId: 11, TokenName: "key", Group: "g1", Type: LogTypeConsume, ModelName: "owned", Quota: 7, RequestId: "own", CreatedAt: now},
+		{UserId: 1, Username: "alice", TokenId: 11, TokenName: "key", Group: "g1", Type: LogTypeError, ModelName: "owned", Site: "local-site", RequestId: "conflict", CreatedAt: now},
+		{UserId: 1, Username: "alice", TokenId: 11, TokenName: "key", Group: "g1", Type: LogTypeConsume, ModelName: "archive", Site: "local-site", SourceId: 88, Quota: 100, RequestId: "archive", CreatedAt: now},
+		{UserId: 1, Username: "alice", TokenId: 11, TokenName: "key", Group: "g1", Type: LogTypeConsume, ModelName: "remote", Site: "remote-site", Quota: 200, RequestId: "conflict", CreatedAt: now},
+	}).Error)
+
+	legacyKey := buildRankingCacheKey("token", "today", "", "", 1, "", 50, 0, true)
+	require.NoError(t, common.RedisSet(legacyKey, `{"items":[{"quota":307}],"total":1}`, time.Minute))
+	for range 2 {
+		owned, total, err := GetRankingWithCache("token", "today", "", "", now-60, now+60, 1, "", 50, 0, true, true)
+		require.NoError(t, err)
+		require.Len(t, owned, 1)
+		assert.Equal(t, 1, total)
+		assert.EqualValues(t, 7, owned[0].Quota)
+		assert.EqualValues(t, 2, owned[0].RequestCount)
+		assert.EqualValues(t, 1, owned[0].ErrorCount)
+		assert.Zero(t, owned[0].RetrySuccessCount)
+		require.Len(t, owned[0].ModelDetails, 1)
+		assert.Equal(t, "owned", owned[0].ModelDetails[0].ModelName)
+		assert.EqualValues(t, 1, owned[0].ModelDetails[0].ErrorCount)
+	}
+	adminRows, _, err := GetRanking("token", now-60, now+60, 0, "", 50, 0, false)
+	require.NoError(t, err)
+	require.Len(t, adminRows, 1)
+	assert.EqualValues(t, 307, adminRows[0].Quota)
+	assert.EqualValues(t, 1, adminRows[0].RetrySuccessCount)
 }
 
 // TestGetRanking_UsernameFilterGroupScope 分组维度筛用户后，
@@ -175,8 +220,8 @@ func TestGetRanking_OriginalQuotaGroupScope(t *testing.T) {
 	}
 
 	assert.InDelta(t, float64(1500), got["g1"], 1.0, "g1 = 1000 + 500")
-	assert.InDelta(t, float64(800),  got["g2"], 1.0, "g2 = 700 + 100，均为无倍率降级行")
-	assert.InDelta(t, float64(400),  got["g3"], 1.0)
+	assert.InDelta(t, float64(800), got["g2"], 1.0, "g2 = 700 + 100，均为无倍率降级行")
+	assert.InDelta(t, float64(400), got["g3"], 1.0)
 }
 
 // TestGetTokenModelDetails_DeletedTokenCrossUser 锁定 token_id=0（令牌已删除）时

@@ -11,29 +11,29 @@ import (
 
 // LogExportOther 用于解析 other JSON 中导出需要的字段
 type LogExportOther struct {
-	ModelRatio          float64 `json:"model_ratio"`
-	CompletionRatio     float64 `json:"completion_ratio"`
-	GroupRatio          float64 `json:"group_ratio"`
-	UserGroupRatio      float64 `json:"user_group_ratio"`
-	CacheTokens         int     `json:"cache_tokens"`
-	CacheRatio          float64 `json:"cache_ratio"`
-	CacheCreationTokens int     `json:"cache_creation_tokens"`
-	CacheCreationRatio  float64 `json:"cache_creation_ratio"`
-	ModelPrice          float64 `json:"model_price"`
-	UpstreamModelName   string  `json:"upstream_model_name"`
-	Frt                 float64 `json:"frt"`
-	Claude              bool    `json:"claude"`
-	UsageSemantic       string  `json:"usage_semantic"`
-	BillingSource       string  `json:"billing_source,omitempty"`
-	TaskID              string  `json:"task_id,omitempty"`
-	BillingMode         string  `json:"billing_mode,omitempty"`
-	CacheWriteTokens    int     `json:"cache_write_tokens,omitempty"`
-	CacheCreation5m     int     `json:"cache_creation_tokens_5m,omitempty"`
-	CacheCreation1h     int     `json:"cache_creation_tokens_1h,omitempty"`
-	CacheCreation12h    int     `json:"cache_creation_tokens_12h,omitempty"`
-	Image               bool    `json:"image,omitempty"`
-	Audio               bool    `json:"audio,omitempty"`
-	AudioSeparatePrice  bool    `json:"audio_input_seperate_price,omitempty"`
+	ModelRatio          float64           `json:"model_ratio"`
+	CompletionRatio     float64           `json:"completion_ratio"`
+	GroupRatio          float64           `json:"group_ratio"`
+	UserGroupRatio      float64           `json:"user_group_ratio"`
+	CacheTokens         int               `json:"cache_tokens"`
+	CacheRatio          float64           `json:"cache_ratio"`
+	CacheCreationTokens int               `json:"cache_creation_tokens"`
+	CacheCreationRatio  float64           `json:"cache_creation_ratio"`
+	ModelPrice          float64           `json:"model_price"`
+	UpstreamModelName   string            `json:"upstream_model_name"`
+	Frt                 float64           `json:"frt"`
+	Claude              bool              `json:"claude"`
+	UsageSemantic       string            `json:"usage_semantic"`
+	BillingSource       string            `json:"billing_source,omitempty"`
+	TaskID              string            `json:"task_id,omitempty"`
+	BillingMode         string            `json:"billing_mode,omitempty"`
+	CacheWriteTokens    int               `json:"cache_write_tokens,omitempty"`
+	CacheCreation5m     int               `json:"cache_creation_tokens_5m,omitempty"`
+	CacheCreation1h     int               `json:"cache_creation_tokens_1h,omitempty"`
+	CacheCreation12h    int               `json:"cache_creation_tokens_12h,omitempty"`
+	Image               bool              `json:"image,omitempty"`
+	Audio               bool              `json:"audio,omitempty"`
+	AudioSeparatePrice  bool              `json:"audio_input_seperate_price,omitempty"`
 	ToolSurcharges      []json.RawMessage `json:"tool_surcharges,omitempty"`
 }
 
@@ -109,7 +109,8 @@ func LogExportRow(log *model.Log, other LogExportOther, timeStr, totalCost strin
 
 	// 缓存 tokens
 	cacheTokensStr := strconv.Itoa(other.CacheTokens)
-	cacheCreationTokensStr := strconv.Itoa(max(other.CacheCreationTokens, other.CacheWriteTokens, other.CacheCreation5m+other.CacheCreation1h+other.CacheCreation12h))
+	cacheCreationTokens := max(other.CacheCreationTokens, other.CacheWriteTokens, other.CacheCreation5m+other.CacheCreation1h+other.CacheCreation12h)
+	cacheCreationTokensStr := strconv.Itoa(cacheCreationTokens)
 
 	// 四列花费明细
 	inputCost := ""
@@ -140,7 +141,7 @@ func LogExportRow(log *model.Log, other LogExportOther, timeStr, totalCost strin
 		isClaudeSemantic := other.Claude || other.UsageSemantic == "anthropic"
 		if !isClaudeSemantic {
 			inputTokens -= other.CacheTokens
-			inputTokens -= other.CacheCreationTokens
+			inputTokens -= cacheCreationTokens
 		}
 		if inputTokens < 0 {
 			inputTokens = 0
@@ -159,8 +160,8 @@ func LogExportRow(log *model.Log, other LogExportOther, timeStr, totalCost strin
 		}
 
 		// 缓存创建花费
-		if other.CacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
-			cacheCreateUSD := float64(other.CacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio * groupRatio
+		if cacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
+			cacheCreateUSD := float64(cacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio * groupRatio
 			cacheCreateCost = displayUSD(cacheCreateUSD)
 		}
 
@@ -173,8 +174,8 @@ func LogExportRow(log *model.Log, other LogExportOther, timeStr, totalCost strin
 		if other.CacheTokens > 0 && other.CacheRatio > 0 {
 			originalUSD += float64(other.CacheTokens) / 1_000_000 * basePrice * other.CacheRatio
 		}
-		if other.CacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
-			originalUSD += float64(other.CacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio
+		if cacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
+			originalUSD += float64(cacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio
 		}
 		originalCost = displayUSD(originalUSD)
 	}

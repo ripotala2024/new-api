@@ -235,7 +235,7 @@ func GetLogByKey(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenInvalid)
 		return
 	}
-	logs, err := model.GetLogByTokenId(tokenId)
+	logs, err := model.GetLogByTokenId(tokenId, c.GetInt("id"))
 	if err != nil {
 		c.JSON(200, gin.H{
 			"success": false,
@@ -299,7 +299,6 @@ func GetLogsStat(c *gin.Context) {
 }
 
 func GetLogsSelfStat(c *gin.Context) {
-	username := c.GetString("username")
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
@@ -315,7 +314,7 @@ func GetLogsSelfStat(c *gin.Context) {
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	group := c.Query("group")
 	streamStatus := c.Query("stream_status")
-	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus)
+	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, "", tokenName, channel, group, streamStatus, c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -538,13 +537,12 @@ func GetLogsSelfErrorDetail(c *gin.Context) {
 		common.ApiErrorMsg(c, "缺少错误码参数")
 		return
 	}
-	username := c.GetString("username")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
 	modelName := c.Query("model_name")
 	group := c.Query("group")
-	rows, err := model.SumErrorDetailByIP(code, startTimestamp, endTimestamp, modelName, username, tokenName, 0, group)
+	rows, err := model.SumErrorDetailByIP(code, startTimestamp, endTimestamp, modelName, "", tokenName, 0, group, c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -584,13 +582,12 @@ func GetLogsSelfErrorDetailLogs(c *gin.Context) {
 		common.ApiErrorMsg(c, "缺少参数")
 		return
 	}
-	username := c.GetString("username")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
 	modelName := c.Query("model_name")
 	group := c.Query("group")
-	rows, err := model.ListErrorDetailLogs(code, ip, startTimestamp, endTimestamp, modelName, username, tokenName, 0, group)
+	rows, err := model.ListErrorDetailLogs(code, ip, startTimestamp, endTimestamp, modelName, "", tokenName, 0, group, c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return

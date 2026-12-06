@@ -219,12 +219,29 @@ func FormatRootLogs(logs []*Log) {
 	}
 }
 
-func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
+// localLogRows scopes private log views to the site's own identities. Historical
+// rows predate site/source_id and have an empty or NULL marker.
+func localLogRows(db *gorm.DB) *gorm.DB {
+	return db.Where(localLogIdentityPredicate("logs."), common.SiteName)
+}
+
+func localLogIdentityPredicate(prefix string) string {
+	site := prefix + "site"
+	if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+		// Site identifiers are case-sensitive even in a case-insensitive schema.
+		site = "CAST(" + site + " AS BINARY)"
+	}
+	return "(" + prefix + "source_id = 0 OR " + prefix + "source_id IS NULL) AND (" +
+		site + " = '' OR " + prefix + "site IS NULL OR " + site + " = ?)"
+}
+
+func GetLogByTokenId(tokenId, userId int) (logs []*Log, err error) {
 	order := "id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("")
 	}
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
+	err = localLogRows(LOG_DB.Model(&Log{})).Where("logs.token_id = ? AND logs.user_id = ?", tokenId, userId).
+		Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -506,16 +523,18 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 }
 
 type RecordTaskBillingLogParams struct {
-	UserId    int
-	LogType   int
-	Content   []*common.Message
-	ChannelId int
-	ModelName string
-	Quota     int
-	TokenId   int
-	Group     string
-	Other     *LogOther
-	NodeName  string // 任务发起节点；为空时回退当前节点
+	UserId           int
+	LogType          int
+	Content          []*common.Message
+	ChannelId        int
+	ModelName        string
+	Quota            int
+	PromptTokens     int
+	CompletionTokens int
+	TokenId          int
+	Group            string
+	Other            *LogOther
+	NodeName         string // 任务发起节点；为空时回退当前节点
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
@@ -532,18 +551,20 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	createdAt := common.GetTimestamp()
 	other := params.Other
 	log := &Log{
-		UserId:    params.UserId,
-		Username:  username,
-		CreatedAt: createdAt,
-		Type:      params.LogType,
-		Content:   other.setContent(params.Content),
-		TokenName: tokenName,
-		ModelName: params.ModelName,
-		Quota:     params.Quota,
-		ChannelId: params.ChannelId,
-		TokenId:   params.TokenId,
-		Group:     params.Group,
-		Other:     other.JSONString(),
+		UserId:           params.UserId,
+		Username:         username,
+		CreatedAt:        createdAt,
+		Type:             params.LogType,
+		Content:          other.setContent(params.Content),
+		TokenName:        tokenName,
+		ModelName:        params.ModelName,
+		Quota:            params.Quota,
+		PromptTokens:     params.PromptTokens,
+		CompletionTokens: params.CompletionTokens,
+		ChannelId:        params.ChannelId,
+		TokenId:          params.TokenId,
+		Group:            params.Group,
+		Other:            other.JSONString(),
 	}
 	err := createLog(log)
 	if err != nil {
@@ -753,7 +774,7 @@ func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, 
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(localLogRows(LOG_DB).Where("logs.user_id = ?", userId))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -789,10 +810,24 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 		visibility = logOtherVisibilityRoot
 	}
 	channelNames := make(map[int]string)
+	// Uncached lookups must finish before the log cursor occupies a connection.
+	// The primary and log databases can share a pool with only one connection.
+	readFromCache := common.MemoryCacheEnabled
+	if !readFromCache {
+		var channels []struct {
+			ID   int
+			Name string
+		}
+		if err := DB.WithContext(ctx).Model(&Channel{}).Select("id", "name").Find(&channels).Error; err == nil {
+			for _, channel := range channels {
+				channelNames[channel.ID] = channel.Name
+			}
+		}
+	}
 	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
-			if !ok {
+			if !ok && readFromCache {
 				if channel, err := CacheGetChannel(log.ChannelId); err == nil {
 					name = channel.Name
 				}
@@ -808,7 +843,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(localLogRows(LOG_DB.WithContext(ctx)).Where("logs.user_id = ?", userId))
 	if err != nil {
 		return err
 	}
@@ -816,6 +851,7 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 	return streamLogs(tx, "logs.id desc", func(log *Log) error {
 		count++
 		log.Id = count
+		log.IdIsDisplayOnly = true
 		log.ChannelName = ""
 		log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser)
 		return fn(log)
@@ -926,6 +962,16 @@ func buildStatusCodeExtractExpr() string {
 	return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, extract)
 }
 
+// logStatisticsQuery uses the authenticated user's numeric identity and
+// local rows for self-service requests. Administrators can query archives.
+func logStatisticsQuery(owner []int) *gorm.DB {
+	query := LOG_DB.Table("logs")
+	if len(owner) == 0 {
+		return query
+	}
+	return localLogRows(query).Where("logs.user_id = ? AND logs.user_id > 0", owner[0])
+}
+
 // applyStatScopeFilters 应用访问计数/错误码/百分位共用的筛选：
 // 保留 time/user/model/channel/group，但【脱钩】type 与 streamStatus。
 func applyStatScopeFilters(tx *gorm.DB, startTimestamp, endTimestamp int64,
@@ -968,7 +1014,7 @@ func distinctRequestCountExpr(cond string) string {
 
 // sumVisitCounts 全量合算访问计数（脱钩 type）：成功=type2 / 失败=type5 / 未知=其余。
 func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string) error {
+	modelName, username, tokenName string, channel int, group string, owner ...int) error {
 	// total/failed 按 request_id 去重：一次客户端请求可能因重试产生多条 type=5
 	// 日志（甚至重试后成功，同 request_id 兼有 type=2/5），按行计数会放大真实请求数。
 	// request_id 为空的历史/早期失败日志无法去重，逐条计数以免被折叠成 1 条。
@@ -984,7 +1030,7 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	failedDistinct := distinctRequestCountExpr(fmt.Sprintf("type = %d", LogTypeError))
 	requestTypes := []int{LogTypeConsume, LogTypeError}
 
-	mainQuery := LOG_DB.Table("logs").
+	mainQuery := logStatisticsQuery(owner).
 		Select(fmt.Sprintf(
 			"%s total, "+
 				"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) success_count, "+
@@ -1004,7 +1050,7 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 		return err
 	}
 
-	streamErrorQuery := applyStreamErrorCond(LOG_DB.Table("logs").
+	streamErrorQuery := applyStreamErrorCond(logStatisticsQuery(owner).
 		Where("type = ?", LogTypeConsume).
 		Where("is_stream = ?", true))
 	streamErrorQuery, err = applyStatScopeFilters(streamErrorQuery, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
@@ -1016,7 +1062,7 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 		return err
 	}
 
-	unknownQuery := LOG_DB.Table("logs").Where("type NOT IN ?", requestTypes)
+	unknownQuery := logStatisticsQuery(owner).Where("type NOT IN ?", requestTypes)
 	unknownQuery, err = applyStatScopeFilters(unknownQuery, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		return err
@@ -1036,13 +1082,13 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 
 // sumErrorCodes 错误码分布：仅 type=5，按 Other.status_code 分组降序取前 N。
 func sumErrorCodes(startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string) ([]ErrorCodeStat, error) {
+	modelName, username, tokenName string, channel int, group string, owner ...int) ([]ErrorCodeStat, error) {
 	codeExpr := buildStatusCodeExtractExpr()
 	// 已按 type=5 过滤，分组内按 request_id 去重：折叠同一请求的多次重试失败日志，
 	// 空 request_id 逐条计数（与 distinctRequestCountExpr 同口径，cond 恒真即当前分组）。
 	countExpr := "COUNT(DISTINCT CASE WHEN request_id <> '' THEN request_id END) " +
 		"+ COALESCE(SUM(CASE WHEN request_id = '' OR request_id IS NULL THEN 1 ELSE 0 END), 0)"
-	q := LOG_DB.Table("logs").
+	q := logStatisticsQuery(owner).
 		Select(fmt.Sprintf("%s AS code, %s AS count", codeExpr, countExpr)).
 		Where("type = ?", LogTypeError)
 	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
@@ -1092,7 +1138,7 @@ func buildErrorDetailCond(code string) (string, error) {
 // SumErrorDetailByIP 按 IP 分组统计某错误码（或流异常）的错误数与该 IP 全部 type=2 成功数，
 // 按错误数降序取前 N。code 为十进制错误码字符串，或特殊值 "stream_error"。
 func SumErrorDetailByIP(code string, startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string) ([]ErrorDetailRow, error) {
+	modelName, username, tokenName string, channel int, group string, owner ...int) ([]ErrorDetailRow, error) {
 	errCond, err := buildErrorDetailCond(code)
 	if err != nil {
 		return nil, err
@@ -1100,7 +1146,7 @@ func SumErrorDetailByIP(code string, startTimestamp, endTimestamp int64,
 	errExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0)", errCond)
 	successExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0)", LogTypeConsume)
 
-	q := LOG_DB.Table("logs").
+	q := logStatisticsQuery(owner).
 		Select(fmt.Sprintf("ip, %s AS error_count, %s AS success_count", errExpr, successExpr))
 	q, err = applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
@@ -1135,7 +1181,7 @@ const errorDetailLogsLimit = 500
 // ListErrorDetailLogs 拉取某 IP 在某错误码（或流异常）下的逐条错误日志，按时间升序。
 // errCond 与 SumErrorDetailByIP 共用 buildErrorDetailCond，保证聚合数与下钻数口径一致。
 func ListErrorDetailLogs(code, ip string, startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string) ([]ErrorDetailLogRow, error) {
+	modelName, username, tokenName string, channel int, group string, owner ...int) ([]ErrorDetailLogRow, error) {
 	if ip == "" {
 		return nil, errors.New("missing ip")
 	}
@@ -1145,7 +1191,7 @@ func ListErrorDetailLogs(code, ip string, startTimestamp, endTimestamp int64,
 	}
 	// status_code 提取表达式在流异常场景会返回 NULL，用 COALESCE 归零。
 	statusExpr := buildStatusCodeExtractExpr()
-	q := LOG_DB.Table("logs").
+	q := logStatisticsQuery(owner).
 		Select(fmt.Sprintf(
 			"id, created_at, model_name, COALESCE(%s, 0) AS status_code, request_id, channel_id, token_name, content",
 			statusExpr)).
@@ -1164,7 +1210,7 @@ func ListErrorDetailLogs(code, ip string, startTimestamp, endTimestamp int64,
 
 // sumPercentiles PG 原生百分位；非 PG 直接跳过（字段保持 0，前端显示占位符）。
 func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string, streamStatus string) error {
+	modelName, username, tokenName string, channel int, group string, streamStatus string, owner ...int) error {
 	if !common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
 		return nil // 非 PG 降级：不计算百分位。
 	}
@@ -1173,7 +1219,7 @@ func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
 		effType = LogTypeConsume
 	}
 	// 用时百分位（秒）：与 Tag 行 use_time 同口径（受 type 过滤）。
-	utQ := LOG_DB.Table("logs").Select(
+	utQ := logStatisticsQuery(owner).Select(
 		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY use_time), 0) use_time_p50, "+
 			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY use_time), 0) use_time_p95, "+
 			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY use_time), 0) use_time_p99").
@@ -1195,7 +1241,7 @@ func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
 	// 首字百分位（毫秒）：仅流式且写入了 frt_ms 的行。
 	// is_stream 与 frt_ms IS NOT NULL 同时给出，与部分索引
 	// idx_logs_frt_created (created_at, frt_ms) WHERE is_stream AND frt_ms IS NOT NULL 对齐。
-	frtQ := LOG_DB.Table("logs").Select(
+	frtQ := logStatisticsQuery(owner).Select(
 		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p50, "+
 			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p95, "+
 			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p99").
@@ -1272,13 +1318,13 @@ func toInt(v interface{}) int {
 
 // sumLatencyHistograms 计算耗时（use_time 秒）与首字（frt 毫秒→秒）分布直方图。四库通用。
 func sumLatencyHistograms(stat *Stat, logType int, startTimestamp, endTimestamp int64,
-	modelName, username, tokenName string, channel int, group string, streamStatus string) error {
+	modelName, username, tokenName string, channel int, group string, streamStatus string, owner ...int) error {
 	effType := logType
 	if logType == LogTypeUnknown {
 		effType = LogTypeConsume
 	}
 	// 耗时直方图（秒）：与 Tag 行 use_time 同口径（受 type 过滤）。
-	utQ := LOG_DB.Table("logs").Select(strings.Join(buildHistBucketExprs("use_time"), ", ")).
+	utQ := logStatisticsQuery(owner).Select(strings.Join(buildHistBucketExprs("use_time"), ", ")).
 		Where("type = ?", effType)
 	utQ = applyStreamStatusFilter(utQ, "other", streamStatus)
 	var err error
@@ -1290,7 +1336,7 @@ func sumLatencyHistograms(stat *Stat, logType int, startTimestamp, endTimestamp 
 	}
 	// 首字直方图（frt 毫秒 → 秒）：仅流式且写入了 frt_ms 的行。
 	// 与 buildFrtExprs 保持同一取值口径：只认物化列。
-	frtQ := LOG_DB.Table("logs").Select(strings.Join(buildHistBucketExprs("frt_ms / 1000.0"), ", ")).
+	frtQ := logStatisticsQuery(owner).Select(strings.Join(buildHistBucketExprs("frt_ms / 1000.0"), ", ")).
 		Where("is_stream = ?", true).
 		Where(frtMsPresentCond)
 	frtQ = applyStreamStatusFilter(frtQ, "other", streamStatus)
@@ -1303,20 +1349,20 @@ func sumLatencyHistograms(stat *Stat, logType int, startTimestamp, endTimestamp 
 	return nil
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string) (stat Stat, err error) {
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string, owner ...int) (stat Stat, err error) {
 	// 主查询：消耗额度 + 用时(秒)平均/最小/最大。用时基于独立列 use_time，四库通用。
-	tx := LOG_DB.Table("logs").Select(
+	tx := logStatisticsQuery(owner).Select(
 		"COALESCE(sum(quota), 0) quota, " +
 			"COALESCE(AVG(use_time), 0) use_time_avg, " +
 			"COALESCE(MIN(use_time), 0) use_time_min, " +
 			"COALESCE(MAX(use_time), 0) use_time_max")
 
 	// 为rpm和tpm创建单独的查询
-	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+	rpmTpmQuery := logStatisticsQuery(owner).Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
 
 	// 首字(frt，毫秒)统计：仅流式且写入 frt_ms 的日志，故用独立查询附加过滤。
 	frtAvgExpr, frtMinExpr, frtMaxExpr := buildFrtExprs()
-	frtQuery := LOG_DB.Table("logs").Select(fmt.Sprintf(
+	frtQuery := logStatisticsQuery(owner).Select(fmt.Sprintf(
 		"%s frt_avg, %s frt_min, %s frt_max", frtAvgExpr, frtMinExpr, frtMaxExpr)).
 		Where("is_stream = ?", true).
 		Where(frtMsPresentCond)
@@ -1416,7 +1462,7 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	})
 	// 访问次数（全量合算，脱钩 type/streamStatus）。
 	g.Go(func() error {
-		if err := sumVisitCounts(&visitStat, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		if err := sumVisitCounts(&visitStat, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, owner...); err != nil {
 			common.SysError("failed to query visit counts: " + err.Error())
 			return err
 		}
@@ -1424,7 +1470,7 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	})
 	// 错误码分布（type=5）。
 	g.Go(func() error {
-		codes, err := sumErrorCodes(startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+		codes, err := sumErrorCodes(startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, owner...)
 		if err != nil {
 			common.SysError("failed to query error codes: " + err.Error())
 			return err
@@ -1434,7 +1480,7 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	})
 	// 百分位（PG-only，非 PG 降级为 0）。
 	g.Go(func() error {
-		if err := sumPercentiles(&pctStat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus); err != nil {
+		if err := sumPercentiles(&pctStat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus, owner...); err != nil {
 			common.SysError("failed to query percentiles: " + err.Error())
 			return err
 		}
@@ -1442,7 +1488,7 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	})
 	// 耗时/首字分布直方图（四库通用）。
 	g.Go(func() error {
-		if err := sumLatencyHistograms(&histStat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus); err != nil {
+		if err := sumLatencyHistograms(&histStat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus, owner...); err != nil {
 			common.SysError("failed to query latency histograms: " + err.Error())
 			return err
 		}

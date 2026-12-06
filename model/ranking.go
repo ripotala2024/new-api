@@ -244,29 +244,7 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 // username 非空时按精确用户名过滤（logs.username 已有索引）；
 // limit 为 0 表示 Top「不限」，返回当前筛选条件下的全部聚合行。
 func GetRanking(scope string, startTime, endTime int64, userId int, username string, limit, offset int, withCount bool) ([]*RankingItem, int, error) {
-	var whereClause string
-	var timeFilter string
-	var args []interface{}
-
-	if startTime > 0 && endTime > 0 {
-		timeFilter = "created_at >= ? AND created_at <= ?"
-		whereClause = "l.created_at >= ? AND l.created_at <= ?"
-		args = append(args, startTime, endTime) // CTE 参数
-		args = append(args, startTime, endTime) // 主查询参数
-	} else if startTime > 0 {
-		timeFilter = "created_at >= ?"
-		whereClause = "l.created_at >= ?"
-		args = append(args, startTime) // CTE 参数
-		args = append(args, startTime) // 主查询参数
-	} else {
-		timeFilter = "1 = 1"
-		whereClause = "1 = 1"
-	}
-
-	if userId > 0 {
-		whereClause += " AND l.user_id = ?"
-		args = append(args, userId)
-	}
+	whereClause, timeFilter, args := rankingLogFilters(startTime, endTime, userId)
 
 	if username != "" {
 		whereClause += " AND l.username = ?"
@@ -325,6 +303,34 @@ func GetRanking(scope string, startTime, endTime int64, userId int, username str
 	}
 
 	return items, total, nil
+}
+
+// rankingLogFilters scopes self-service results and their success lookup to
+// the same local site. Admin ranking retains the all-site data source.
+func rankingLogFilters(start, end int64, userID int) (whereClause, timeFilter string, args []any) {
+	whereClause, timeFilter = "1 = 1", "1 = 1"
+	var timeArgs []any
+	if start > 0 {
+		whereClause, timeFilter = "l.created_at >= ?", "created_at >= ?"
+		timeArgs = append(timeArgs, start)
+		if end > 0 {
+			whereClause += " AND l.created_at <= ?"
+			timeFilter += " AND created_at <= ?"
+			timeArgs = append(timeArgs, end)
+		}
+	}
+
+	args = append(args, timeArgs...)
+	if userID > 0 {
+		timeFilter += " AND " + localLogIdentityPredicate("")
+		args = append(args, common.SiteName)
+	}
+	args = append(args, timeArgs...)
+	if userID > 0 {
+		whereClause += " AND l.user_id = ? AND " + localLogIdentityPredicate("l.")
+		args = append(args, userID, common.SiteName)
+	}
+	return whereClause, timeFilter, args
 }
 
 // GetRankingWithChannelNames 获取渠道排行并填充渠道名称
@@ -417,32 +423,10 @@ func GetTokenModelDetails(tokenIds []int, startTime, endTime int64, userId int) 
 		logGroupCol, logGroupCol, commonAgg, errorDetailCols)
 	groupBy := fmt.Sprintf("l.token_id, l.%s, l.model_name", logGroupCol)
 
-	var whereClause string
-	var timeFilter string
-	var args []interface{}
-
-	if startTime > 0 && endTime > 0 {
-		timeFilter = "created_at >= ? AND created_at <= ?"
-		whereClause = "l.created_at >= ? AND l.created_at <= ?"
-		args = append(args, startTime, endTime)
-		args = append(args, startTime, endTime)
-	} else if startTime > 0 {
-		timeFilter = "created_at >= ?"
-		whereClause = "l.created_at >= ?"
-		args = append(args, startTime)
-		args = append(args, startTime)
-	} else {
-		timeFilter = "1 = 1"
-		whereClause = "1 = 1"
-	}
+	whereClause, timeFilter, args := rankingLogFilters(startTime, endTime, userId)
 
 	whereClause += " AND l.token_id IN ?"
 	args = append(args, tokenIds)
-
-	if userId > 0 {
-		whereClause += " AND l.user_id = ?"
-		args = append(args, userId)
-	}
 
 	cte := fmt.Sprintf(`WITH success_requests AS (
 		SELECT DISTINCT request_id
