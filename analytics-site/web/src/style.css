@@ -58,3 +58,8 @@ tr:hover td { background: #fafcfe; }
  .analytics-query-context{min-width:0;max-width:100%;padding:6px 9px;font-size:11px}
  .analytics-query-context>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
 }
+
+@media(max-width:767px){
+ .kpi{min-width:0;padding:10px}
+ .kpi>.num{min-width:0;font-size:clamp(15px,4.5vw,21px);line-height:1.35;overflow-wrap:anywhere}
+}

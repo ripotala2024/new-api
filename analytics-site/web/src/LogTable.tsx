@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom'
 import {CurrencyContext,quotaCny} from './currency'
 import './log-table.css'
 import {useNarrowLayout} from './useNarrowLayout'
+import {compactTokens,exactNumber} from './rank-format.mjs'
 
 type LogRow=Record<string,any>
 type Props={rows:LogRow[];columns:string[];labels:Record<string,string>;onRow:(row:LogRow)=>void;onCopy:(value:string)=>Promise<boolean>;empty?:React.ReactNode}
@@ -21,6 +22,8 @@ const tones:Record<string,string>={group_name:'group',model_name:'model',token_n
 const monoFields=new Set(['request_id','upstream_request_id','ip','id','source_id','user_id','token_id','task_id','mj_id','user_agent','client_version','sdk_version'])
 function statusTone(value:string){return /^(success|succeeded|done|completed|ok|not_needed)$/i.test(value)?'consume':/^(failed|failure|error|abnormal|cancelled|canceled)$/i.test(value)?'error':/^(warning|pending|running|submitted|in_progress|skipped)$/i.test(value)?'warn':'neutral'}
 function Chevron(){return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+
+function TokenIcon({kind}:{kind:string}){return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{kind==='input'?<path d="M8 2v9m-3-3 3 3 3-3M3 13h10"/>:kind==='output'?<path d="M8 14V5M5 8l3-3 3 3M3 3h10"/>:kind==='cache'?<><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v7c0 2.7 10 2.7 10 0V4M3 7c0 2.7 10 2.7 10 0"/></>:<path d="M8 2v12M2 8h12M4 4l8 8M12 4l-8 8"/>}</svg>}
 
 // Direct user click only. Clipboard API may be absent at an HTTP mirror
 // address; a scoped textarea/execCommand fallback supports those browsers.
@@ -140,7 +143,8 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
    const key=String(row.site||'')+':'+String(row.source_id||row.id||index)+':'+index
    const open=()=>{hideTip();onRow(row)}
    const selected=(col:string)=>columns.includes(col)
-   const head=['model_name','task_id','mj_id','type','status','status_code'].filter(selected)
+   const head=['model_name','task_id','mj_id'].filter(selected)
+   const states=['type','status','status_code'].filter(selected)
    const times=['created_at','submit_time'].filter(selected)
    const amount=selected('quota')
    const primary=['username','user_id','channel_id','channel_name','login_method','platform','action','ip'].filter(selected)
@@ -149,7 +153,13 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
    if(selected('username')&&selected('user_id'))primary.splice(primary.indexOf('user_id'),1)
    if(selected('channel_name')&&selected('channel_id'))primary.splice(primary.indexOf('channel_id'),1)
    if(selected('model_name')&&selected('ip'))primary.splice(primary.indexOf('ip'),1)
-   const shown=new Set([...head,...times,...primary,...(amount?['quota']:[])])
+   const tokens=[
+    {field:'prompt_tokens',label:'输入 Token',kind:'input',tone:'input',show:selected('prompt_tokens')},
+    {field:'completion_tokens',label:'输出 Token',kind:'output',tone:'output',show:selected('completion_tokens')},
+    {field:'cache_tokens',label:'缓存命中 Token',kind:'cache',tone:'cache',show:selected('cache_tokens')||selected('prompt_tokens')&&has(row.cache_tokens)},
+    {field:'cache_creation_tokens',label:'缓存创建 Token',kind:'create',tone:'first',show:selected('cache_creation_tokens')||selected('prompt_tokens')&&(numeric(row.cache_creation_tokens)??0)>0},
+   ].filter(t=>t.show)
+   const shown=new Set([...head,...states,...times,...primary,...tokens.map(t=>t.field),...(amount?['quota']:[])])
    const extra=columns.filter(col=>!shown.has(col))
    const field=(col:string)=><div key={col} className={'lt-mobile-field lt-mobile-'+col}><span className="lt-mobile-label">{col==='channel_id'?'渠道':labels[col]||col}</span>{cell(row,key,col)}</div>
    return <article key={key} className="lt-mobile-row" data-testid="log-mobile-row" data-log-id={row.id}>
@@ -157,8 +167,14 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
      <div className="lt-mobile-identity">{head.length?head.map(col=><div key={col} className={'lt-mobile-head-'+col}>{cell(row,key,col)}</div>):<span className="lt-mobile-label">日志 #{row.id??index+1}</span>}</div>
      {amount&&<div className="lt-mobile-amount">{cell(row,key,'quota')}</div>}
     </div>
-    <div className="lt-mobile-meta"><div className="lt-mobile-times">{times.map(col=><div key={col}>{cell(row,key,col)}</div>)}</div><button type="button" className="lt-detail lt-mobile-detail" onClick={open}>详情 <span aria-hidden="true">›</span></button></div>
+    <div className="lt-mobile-meta"><div className="lt-mobile-times">{times.map(col=>{const date=formatDate(row[col]);return <div key={col}>{valueButton(key,{field:col,label:labels[col]||col,value:date?date.slice(5):'',copy:date,mono:true})}</div>})}{states.map(col=><div key={col}>{cell(row,key,col)}</div>)}</div><button type="button" className="lt-detail lt-mobile-detail" onClick={open}>详情 <span aria-hidden="true">›</span></button></div>
     {!!primary.length&&<div className="lt-mobile-grid">{primary.map(field)}</div>}
+    {!!tokens.length&&<div className="lt-mobile-tokens" aria-label="Token 用量" data-testid="log-mobile-tokens">{tokens.map(t=>{
+     const value=compactTokens(row[t.field]),full=raw(row[t.field])
+     return <div key={t.field} className={'lt-mobile-token lt-mobile-token-'+t.kind} title={t.label+'：'+exactNumber(row[t.field])}>
+      {full&&value!=='—'?valueButton(key,{field:t.field,label:t.label,value,copy:full,tone:t.tone,children:<><TokenIcon kind={t.kind}/>{value}</>}):<span className="lt-mobile-token-missing" aria-label={t.label+'：未记录'}><TokenIcon kind={t.kind}/>—</span>}
+     </div>
+    })}</div>}
     {!!extra.length&&<details className="lt-mobile-more"><summary>更多字段</summary><div className="lt-mobile-grid">{extra.map(field)}</div></details>}
    </article>
   })}

@@ -2,14 +2,14 @@ import { AnalyticsEmbedPage } from '../features/analytics/AnalyticsEmbedPage'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FeedbackProvider } from '../components/Feedback'
 import { Icon } from '../components/Icon'
-import { Btn, cx } from '../components/ui'
+import { Btn, Segmented, cx } from '../components/ui'
 import { isDingTalkWorkspace, redirectToLogin, setDingTalkWorkspace } from '../lib/api'
 import { notifyDingTalkWorkspaceReady } from '../lib/dingtalk-bridge'
 import { AppContext, type AppContextValue } from './context'
 import { LegacyFrame, type LinkedFrame } from './LegacyFrame'
 import { MobileTabbar, Sidebar } from './Navigation'
 import { MiniappMore, MiniappTabbar } from './MiniappNavigation'
-import { MINIAPP_MORE_PATH, MINIAPP_REAUTH_PATH, miniappDefaultPath } from './miniapp-nav'
+import { MINIAPP_MORE_PATH, MINIAPP_REAUTH_PATH, miniappDefaultPath, mobileAnalysisActiveId, mobileAnalysisItems, mobileAnalysisNavItem } from './miniapp-nav'
 import { isSuperAdmin, linkedViewPath, normalizeGroups, preferredMobileIds, type LinkedSite, type MeInfo, type NavGroup, type NavItem } from './nav'
 import { findNativePage } from './pages'
 import { decodeRoute, parseRoute, routeHash, type Route } from './route'
@@ -224,11 +224,14 @@ export function App() {
     }
   }, [loadNavigation])
 
+  const analysisItems = useMemo(() => mobileAnalysisItems(items), [items])
   const mobileItems = useMemo(() => {
+    const analysis = mobileAnalysisNavItem(items)
     const preferred = preferredMobileIds
-      .map((id) => items.find((item) => item.id === id))
+      .map((id) => id === 'analytics-logs' ? analysis : items.find((item) => item.id === id))
       .filter((item): item is NavItem => Boolean(item))
-    return preferred.length >= 2 ? preferred.slice(0, 4) : items.slice(0, 4)
+    const fallback = items.filter(item => item.id !== 'analytics-logs' && item.id !== 'analytics-rank')
+    return analysis ? preferred.slice(0, 4) : preferred.length >= 2 ? preferred.slice(0, 4) : fallback.slice(0, 4)
   }, [items])
 
   const levelOf = useCallback(
@@ -397,6 +400,15 @@ export function App() {
 
             {me && hasAnalytics && !loggingOut && (
               <div hidden={!analyticsActive} className={miniapp ? 'ding-miniapp-analytics-content' : 'mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'} key={me.username+':'+me.role_name+':'+me.is_super_admin}>
+                {analyticsActive && activeItem && analysisItems.length > 1 && analysisItems.some(item => item.id === activeItem.id) && (
+                  <Segmented<string>
+                    ariaLabel="移动端分析分类"
+                    value={activeItem.id}
+                    options={analysisItems.map(item => [item.id, item.title] as const)}
+                    onChange={id => { const item = analysisItems.find(item => item.id === id); if (item) navigate(item.path) }}
+                    className={cx('shrink-0 [&>button]:flex-1 [&>button]:px-2 [&>button]:py-2 [&>button]:text-xs', !miniapp && 'md:hidden')}
+                  />
+                )}
                 <AnalyticsEmbedPage route={route} active={analyticsActive} />
               </div>
             )}
@@ -425,7 +437,7 @@ export function App() {
             )}
 
             {miniapp ? <MiniappTabbar items={items} activeId={activeItem?.id} navRef={bottomNavRef} navigate={navigate} /> :
-              <MobileTabbar items={mobileItems} activeId={activeItem?.id} navRef={bottomNavRef} onNavigate={(item) => navigate(item.path)} />}
+              <MobileTabbar items={mobileItems} activeId={mobileAnalysisActiveId(activeItem?.id)} navRef={bottomNavRef} onNavigate={(item) => navigate(item.path)} />}
           </main>
         </div>
       </FeedbackProvider>
