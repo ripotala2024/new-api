@@ -20,6 +20,8 @@ on:
       - 'model/user_cache.go'
       - 'model/user.go'
       - 'service/upstream_usage_backfill*.go'
+      - 'scripts/database/upstream-channel-type-59-preflight.sql'
+      - 'scripts/database/test_upstream_channel_type_59_preflight.py'
       - '.github/workflows/upstream-usage-reconciliation.yml'
 permissions:
   contents: read
@@ -73,6 +75,14 @@ jobs:
             tokenkit/go.sum
       - name: SQLite receipt, rollback, idempotency and upgrade fixtures
         run: go test -count=1 -v ./model -run 'Test(AdjustTokenQuota|TokenUpdate_DoesNotOverwriteRemainQuota|UsageReconciliation|RecentUsageBackfillFailures|RecordConsumeLogMaterializesUsageBackfillStatus)'
+      - name: Legacy channel inventory on SQLite, PostgreSQL and MySQL
+        env:
+          PREFLIGHT_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          PREFLIGHT_MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          : "${PREFLIGHT_POSTGRES_CONTAINER:?PostgreSQL service is required}"
+          : "${PREFLIGHT_MYSQL_CONTAINER:?MySQL service is required}"
+          python3 scripts/database/test_upstream_channel_type_59_preflight.py -v
       - name: Redis reservation, durability guard and fence regression
         env:
           QUOTA_REDIS_FIXTURE_ADDR: 127.0.0.1:${{ job.services.redis.ports['6379'] }}

@@ -26,7 +26,7 @@ sqlite3 -batch -bail -readonly "$FIXTURE_SQLITE" < "$preflight"
 
 这项检查的输入必须是确认来自旧私有主干的副本。对已经运行过上游版本或来源无法确认的库，先用旧版渠道登记和任务快照逐个确认归属。禁止以 URL、别名或 `type = 59` 做自动重写。
 
-本地验证命令为 `python3 scripts/database/test_upstream_channel_type_59_preflight.py -v`。四项 SQLite fixture 覆盖无关记录、已禁用旧渠道、孤立或状态异常的旧任务及终态任务归档门禁。PostgreSQL、MySQL 副本仍需执行同一只读 SQL 并保留结果。
+本地验证命令为 `python3 scripts/database/test_upstream_channel_type_59_preflight.py -v`。四项用例覆盖无关记录、已禁用旧渠道、孤立或状态异常的旧任务及终态任务归档门禁。数据库 CI 在 SQLite 和两个容器的连接级临时表上运行同一 SQL，仍需对实际 PostgreSQL、MySQL 或 SQLite 副本执行预检并保留结果。
 
 ## 有遗留数据时的验收前置条件
 
