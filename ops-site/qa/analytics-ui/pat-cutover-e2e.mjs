@@ -23,13 +23,23 @@ try {
   ensure(cfg('ACK')==='isolated-retired-fixture')
   const main=origin('NEW_API'),ops=origin('OPS'),analytics=origin('ANALYTICS')
   ensure(new Set([main,ops,analytics]).size===3)
+  // The current station registry accepts HTTPS analytics targets only.
+  // Never bypass that policy to get an isolated test to pass.
+  ensure(new URL(analytics).protocol==='https:')
   const uid=posInt(cfg('UID')),readPAT=cfg('READ_PAT'),writePAT=cfg('WRITE_PAT'),legacy=cfg('LEGACY_SK')
   ensure(readPAT.startsWith('nap_')&&writePAT.startsWith('nap_')&&readPAT!==writePAT&&!legacy.startsWith('nap_'))
   const readStation=safeID(cfg('READ_STATION')),writeStation=safeID(cfg('WRITE_STATION'))
   ensure(readStation!==writeStation)
   const date=cfg('BILL_DATE'),billUser=posInt(cfg('BILL_USER_ID'))
   ensure(/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date)))
-  const pgService=cfg('PG_SERVICE')
+  const pgService=safeID(cfg('PG_SERVICE'))
+  // The fixture service definition is authoritative. Inherited PGHOST,
+  // PGDATABASE, PGUSER, PGOPTIONS, etc. could otherwise query another DB.
+  // Do not expose the test's PATs or login passwords to the psql process.
+  const pgEnv=Object.fromEntries(Object.entries(process.env).filter(([k])=>
+    !k.startsWith('PAT_EMBED_E2E_')&&(!k.startsWith('PG')||['PGSERVICEFILE','PGPASSFILE'].includes(k))))
+  pgEnv.PGCONNECT_TIMEOUT='5'
+  pgEnv.PGOPTIONS='-c default_transaction_read_only=on'
   const require=createRequire(path.join(env('OPS_BROWSER_MODULE_DIR'),'package.json'))
   const {chromium}=require('playwright-core')
   const api='/api/analytics/v1'
@@ -47,7 +57,7 @@ try {
     // the direct management API, rather than a second hidden credential.
     const fingerprint=createHash('sha256').update(pat).digest('hex')
     const sql="BEGIN READ ONLY; SELECT hash FROM public.analytics_embed_grants WHERE token_ref='"+fingerprint+"' AND user_id="+uid+" AND page='"+page+"' AND bill_write="+(write?'true':'false')+" AND parent='"+ops.replaceAll("'","''")+"'; COMMIT;"
-    const output=execFileSync('psql',['-X','-qAt','-v','ON_ERROR_STOP=1'],{input:sql,encoding:'utf8',env:{...process.env,PGSERVICE:pgService,PGCONNECT_TIMEOUT:'5'},timeout:10000,stdio:['pipe','pipe','pipe']})
+    const output=execFileSync('psql',['-X','-qAt','-v','ON_ERROR_STOP=1','-d','service='+pgService],{input:sql,encoding:'utf8',env:pgEnv,timeout:10000,stdio:['pipe','pipe','pipe']})
     return new Set(output.split(/\r?\n/).filter(v=>/^[0-9a-f]{64}$/.test(v)))
   }
 
@@ -64,6 +74,34 @@ try {
   for(const credential of [legacy,readPAT]){
     await ajson('/embed/ticket',[403],{method:'POST',headers:auth(credential),body:{...spec,bill_write:false}})
   }
+  pass(stage)
+
+  stage='real authority receipt and ticket replay fences'
+  const grantSpec={...spec,bill_write:false}
+  // A real issuer, not a SQL-inserted mock receipt. Verify that root role
+  // cannot widen log:read to a privileged page or an Analytics bill write.
+  for(const page of ['error-overview','error-governance','error-alert-delivery']){
+    await json(main,'/api/analytics/embed/grant',[403],{method:'POST',headers:auth(readPAT),body:{...grantSpec,page}})
+  }
+  const minted=await json(main,'/api/analytics/embed/grant',[200],{method:'POST',headers:auth(readPAT),body:grantSpec})
+  ensure(minted.success===true&&/^aeg_[0-9a-f]{64}$/.test(minted.data?.grant))
+  const receipt=minted.data.grant
+  const ticket=async(body,expected=[403],id=uid)=>ajson('/embed/ticket',expected,{method:'POST',headers:auth(receipt,id),body})
+  await ticket(grantSpec,[403],uid+1)
+  await ticket({...grantSpec,page:'logs'})
+  await ticket({...grantSpec,parent_origin:'https://wrong-parent.invalid'})
+  await ticket({...grantSpec,bill_write:true})
+  const issued=await ticket(grantSpec,[200])
+  ensure(typeof issued.frame==='string'&&typeof issued.ticket==='string')
+  const exchanged=await ajson('/embed/session',[200],{method:'POST',body:{skey:issued.ticket,frame:issued.frame,page:'bills'}})
+  ensure(exchanged.role==='embed-readonly'&&typeof exchanged.session==='string')
+  const receiptReplay=await ticket(grantSpec,[401])
+  ensure(receiptReplay.error==='EMBED_SOURCE_GRANT_USED')
+  const ticketReplay=await ajson('/embed/session',[401],{method:'POST',body:{skey:issued.ticket,frame:issued.frame,page:'bills'}})
+  ensure(ticketReplay.error==='EMBED_TICKET_USED')
+  const readonlyHeaders={'X-Analytics-Embed':'1','X-Analytics-Embed-Frame':issued.frame,'X-Analytics-Embed-Session':exchanged.session}
+  ensure((await ajson('/me',[200],{headers:readonlyHeaders})).role==='embed-readonly')
+  await ajson('/bills',[403],{method:'POST',headers:readonlyHeaders,body:{}})
   pass(stage)
 
   browser=await chromium.launch({executablePath:env('CHROME_BIN'),headless:true,args:['--no-sandbox']})
@@ -89,7 +127,9 @@ try {
       const p=u.pathname
       if(key==='bills'&&p===api+'/bills')return Array.isArray(await res.json())
       if(key==='logs'&&p.startsWith(api+'/queries/')&&p.endsWith('/logs'))return (await res.json()).data!=null
-      if((key==='overview'||key==='rank')&&p.startsWith(api+'/query-jobs/')){
+      if((key==='overview'||key==='rank')&&(p===api+'/query-jobs'||p.startsWith(api+'/query-jobs/'))){
+        // Cache hits are returned synchronously by POST /query-jobs (200);
+        // cold queries complete via GET /query-jobs/{id} (200).
         const j=await res.json()
         return j.state==='success'&&j.result!=null&&(key==='overview'?j.operation==='statistics':['rankings','ranking'].includes(j.operation))
       }
@@ -97,13 +137,19 @@ try {
     }
     try{
       const matches=(res,p)=>new URL(res.url()).origin===analytics&&new URL(res.url()).pathname===api+p&&res.status()===200
-      const [exchange,me]=await Promise.all([
-        page.waitForResponse(r=>matches(r,'/embed/session'),{timeout:90000}),
+      // The source grant is short-lived (60s) and cleaned independently of
+      // expensive business queries. Capture evidence immediately on exchange.
+      const exchangeEvidence=page.waitForResponse(r=>matches(r,'/embed/session'),{timeout:90000}).then(async exchange=>{
+        ensure((await exchange.json()).role===role)
+        ensure([...receipts(pat,key,writable)].some(h=>!before.has(h)))
+      })
+      const [,me]=await Promise.all([
+        exchangeEvidence,
         page.waitForResponse(r=>matches(r,'/me'),{timeout:90000}),
         page.waitForResponse(business,{timeout:90000}),
         page.goto(ops+'/app/#'+encodeURIComponent('/analytics/embed?page='+key+'&station='+station)),
       ])
-      ensure((await exchange.json()).role===role&&(await me.json()).role===role)
+      ensure((await me.json()).role===role)
       const frame=page.locator('iframe[data-testid="analytics-cached-frame"][aria-hidden="false"][data-frame-state="ready"]')
       await frame.waitFor({state:'visible',timeout:90000})
       ensure(new URL((await frame.getAttribute('src')),ops).searchParams.get('station')===station)
@@ -113,7 +159,6 @@ try {
       const sent=await me.request().allHeaders()
       const headers=Object.fromEntries(['x-analytics-embed','x-analytics-embed-frame','x-analytics-embed-session'].map(k=>[k,sent[k]]))
       ensure(Object.values(headers).every(Boolean))
-      ensure([...receipts(pat,key,writable)].some(h=>!before.has(h)))
       return headers
     }finally{await page.close()}
   }
@@ -146,7 +191,7 @@ try {
     ensure(['queued','running'].includes(result.state))
     await sleep(1000)
   }
-  ensure(pre&&pre.snapshot_id&&pre.scope_hash)
+  ensure(pre&&pre.snapshot_id&&pre.scope_hash&&pre.rows>0&&pre.incomplete===false)
   const create={...scope,snapshot_id:pre.snapshot_id,scope_hash:pre.scope_hash,preview_job_id:previewID,confirm:true,preview_confirmed:true}
   for(const headers of [read,readWithWritePAT])await ajson('/bills',[403],{headers,method:'POST',body:create})
   // Fresh fixture only: never operate on a reused or preexisting bill.
