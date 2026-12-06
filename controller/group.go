@@ -26,10 +26,14 @@ func GetGroups(c *gin.Context) {
 // 口径必须与 validateTokenGroups 的校验依据保持一致：两者都以「令牌所有者」的
 // group/tag 推导 usable groups。管理员跨用户编辑令牌时若改用管理员自己的口径，
 // 会出现下拉可选项与后端校验不一致的问题。
-func buildUsableGroupsPayload(userId int) (map[string]map[string]interface{}, []string) {
-	usableGroups := make(map[string]map[string]interface{})
-	userGroup, _ := model.GetUserGroup(userId, false)
-	userTag, _ := model.GetUserTag(userId)
+func buildUsableGroupsPayload(userId int) (map[string]map[string]any, []string) {
+	usableGroups := make(map[string]map[string]any)
+	var userGroup, userTag string
+	// Anonymous requests to the public groups endpoint do not have a user ID.
+	if userId > 0 {
+		userGroup, _ = model.GetUserGroup(userId, false)
+		userTag, _ = model.GetUserTag(userId)
+	}
 	userUsableGroups := service.GetUserUsableGroups(userGroup, userTag)
 	// tag 模式：用户有 tag 且有配置，或者有 default 标签配置
 	effectiveTag := userTag
@@ -42,7 +46,7 @@ func buildUsableGroupsPayload(userId int) (map[string]map[string]interface{}, []
 	order := make([]string, 0)
 	for _, groupName := range orderedKeys {
 		if displayName, ok := userUsableGroups[groupName]; ok {
-			groupInfo := map[string]interface{}{
+			groupInfo := map[string]any{
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
 				"desc":  displayName,
 			}

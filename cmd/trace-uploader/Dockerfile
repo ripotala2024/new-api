@@ -14,6 +14,7 @@ ADD go.mod go.sum ./
 # Root go.mod references these local modules before dependency resolution.
 ADD relaykit/go.mod ./relaykit/go.mod
 ADD tokenkit/go.mod ./tokenkit/go.mod
+ADD pluginkit/go.mod ./pluginkit/go.mod
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 

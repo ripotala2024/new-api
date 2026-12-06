@@ -934,7 +934,7 @@ func TestHistoricalSoraMediaRedirectRejectsGatewayHosts(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "https://current-gateway.example/v1/videos/task-1/content", nil)
 	c.Request.Header.Set("X-Forwarded-Host", "proxy-gateway.example")
-	client := taskMediaRedirectClient(http.DefaultClient, "", c, nil, false, recordedGateway)
+	client := taskMediaRedirectClient(http.DefaultClient, "", c, nil, false, nil, recordedGateway)
 	provider := httptest.NewRequest(http.MethodGet, "https://provider.example/v1/videos/video-1/content", nil)
 	for _, host := range []string{"current-gateway.example", "proxy-gateway.example", "configured-gateway.example", "previous-gateway.example"} {
 		redirect := httptest.NewRequest(http.MethodGet, "https://"+host+"/prefix/v1/videos/task-1/content", nil)

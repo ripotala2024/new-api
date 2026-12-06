@@ -95,7 +95,7 @@ func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 const quotaCacheFenceTTL = 30 * time.Second
 
 func getUserQuotaFenceKey(userID int) string {
-	return fmt.Sprintf("quota:user:fence:%d", userID)
+	return fmt.Sprintf("quota:user:fence:{%s}", getUserCacheKey(userID))
 }
 
 func setUserQuotaCacheFence(userID int) error {

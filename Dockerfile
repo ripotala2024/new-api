@@ -27,10 +27,12 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 ADD go.mod go.sum ./
-# relaykit and tokenkit are local submodules referenced via replace; their
-# go.mod files must be present for go mod download to resolve the main module graph.
+# relaykit, tokenkit and pluginkit are local submodules referenced via replace;
+# their go.mod files must be present for go mod download to resolve the main
+# module graph.
 ADD relaykit/go.mod ./relaykit/go.mod
 ADD tokenkit/go.mod ./tokenkit/go.mod
+ADD pluginkit/go.mod ./pluginkit/go.mod
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
@@ -40,8 +42,8 @@ COPY --from=builder /build/web/dist ./web/dist
 ARG VERSION
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go mod download github.com/Calcium-Ion/moejs \
-    && profile_dir="$(go list -m -f '{{.Dir}}' github.com/Calcium-Ion/moejs)" \
+    go mod download github.com/MoeForge/moejs \
+    && profile_dir="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)" \
     && test -n "$profile_dir" && test -f "$profile_dir/default.pgo" \
     && version="${VERSION:-$(cat VERSION)}" \
     && go build -pgo="$profile_dir/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$version'" -o new-api

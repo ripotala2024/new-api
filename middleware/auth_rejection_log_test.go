@@ -23,7 +23,7 @@ func TestTokenAuthRejectionsRecordIdentityWithoutCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		name                                               string
 		userStatus, tokenStatus, deptStatus, quota, status int
-		missing, unknown, readOnly, logsOff                bool
+		missing, unknown, deleted, readOnly, logsOff       bool
 	}{
 		{name: "user_disabled", userStatus: 2, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 403},
 		{name: "department_disabled", userStatus: 1, tokenStatus: 1, deptStatus: 2, quota: 1000, status: 403},
@@ -33,6 +33,7 @@ func TestTokenAuthRejectionsRecordIdentityWithoutCredentials(t *testing.T) {
 		{name: "missing_token", userStatus: 1, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 401, missing: true},
 		{name: "read_only_token_disabled", userStatus: 1, tokenStatus: 2, deptStatus: 1, quota: 1000, status: 401, readOnly: true},
 		{name: "read_only_user_disabled", userStatus: 2, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 403, readOnly: true},
+		{name: "read_only_user_deleted", userStatus: 1, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 401, deleted: true, readOnly: true},
 		{name: "read_only_unknown", userStatus: 1, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 401, readOnly: true, unknown: true},
 		{name: "read_only_missing", userStatus: 1, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 401, readOnly: true, missing: true},
 		{name: "logging_off_keeps_container_diagnostic", userStatus: 2, tokenStatus: 1, deptStatus: 1, quota: 1000, status: 403, logsOff: true},
@@ -66,6 +67,9 @@ func TestTokenAuthRejectionsRecordIdentityWithoutCredentials(t *testing.T) {
 			require.NoError(t, db.Create(&user).Error)
 			require.NoError(t, db.Create(&token).Error)
 			require.NoError(t, db.Create(&dept).Error)
+			if tc.deleted {
+				require.NoError(t, db.Delete(&user).Error)
+			}
 			r := gin.New()
 			r.Use(RequestId())
 			auth := TokenAuth()
