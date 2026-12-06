@@ -38,6 +38,11 @@ jobs:
             relaykit/go.sum
             tokenkit/go.sum
 
+      - name: Check management script syntax
+        run: |
+          bash -n manage.sh
+          for file in scripts/manage/*.sh; do bash -n "$file"; done
+
       - name: Create frontend embed placeholder
         run: |
           mkdir -p web/dist
