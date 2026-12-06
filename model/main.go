@@ -405,6 +405,7 @@ func migrateDB() error {
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
+		&AnalyticsEmbedGrant{},
 	)
 	if err != nil {
 		return err

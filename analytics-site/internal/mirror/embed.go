@@ -91,6 +91,10 @@ func(s Source) embedSourceAdmin(ctx context.Context,uid int64,token string,rootO
  ctx,cancel:=context.WithTimeout(context.WithValue(ctx,sourceTimeoutKey{},5),5*time.Second);defer cancel()
  conn,e:=s.connect(ctx);if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
  defer conn.Close(context.Background())
+ if strings.HasPrefix(token,"nap_")||strings.HasPrefix(token,"aeg_"){return false,nil}
+ active,e:=legacyEmbedAllowed(ctx,conn)
+ if e!=nil{return false,errors.New("EMBED_SOURCE_AUTH_UNAVAILABLE")}
+ if !active{return false,nil}
  var ok bool
  digest:=sha256.Sum256([]byte("analytics-admin-sk-v1|"+token))
  e=conn.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM public.users WHERE id=$1 AND sha256(convert_to('analytics-admin-sk-v1|' || access_token::text,'UTF8'))=$2 AND status=1 AND role IN (10,100) AND (NOT $3::boolean OR role=100) AND deleted_at IS NULL AND btrim(username)<>'')`,uid,digest[:],rootOnly).Scan(&ok)
@@ -110,8 +114,9 @@ func(s *Server) admitEmbedIssue(now time.Time)bool{
 }
 func(s *Server) releaseEmbedIssue(){s.embedIssueMu.Lock();s.embedIssueBusy=false;s.embedIssueMu.Unlock()}
 
-// Called server-to-server by ops-site with its existing registered station
-// SK + UID. No client-supplied authentication endpoint, no shared embed key.
+// Called server-to-server by ops-site with a New API-issued scoped receipt
+// (PAT stations), or the existing SK + UID during the legacy transition.
+// No client-supplied authentication endpoint, no shared embed key.
 func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if !s.embedAvailable(){fail(w,403,"EMBED_MIRROR_REQUIRED");return}
  if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
@@ -123,12 +128,28 @@ func(s *Server) issueEmbed(w http.ResponseWriter,r *http.Request){
  if !s.admitEmbedIssue(time.Now()){fail(w,429,"EMBED_AUTH_BUSY");return};defer s.releaseEmbedIssue()
  // A source binding change requires an independently reviewed restart.
  if s.activationBlocked(){fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
- allowed,e:=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage)
+ var allowed bool
+ var e error
+ sourceGrant:=strings.HasPrefix(token,"aeg_")
+ if strings.HasPrefix(token,"nap_"){fail(w,403,"EMBED_PAT_GRANT_REQUIRED");return}
+ if sourceGrant{
+  if !validEmbedSourceGrant(token){fail(w,403,"EMBED_ADMIN_REQUIRED");return}
+  allowed,e=s.opt.Source.embedSourceGrant(r.Context(),uid,token,b.Page,parent,b.BillWrite)
+ }else{
+  allowed,e=s.opt.Source.embedSourceAdmin(r.Context(),uid,token,b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage)
+ }
  if e!=nil{fail(w,503,"EMBED_SOURCE_AUTH_UNAVAILABLE");return}
  if !allowed{if b.Page==embedErrorGovernancePage||b.Page==embedErrorOverviewPage||b.Page==embedErrorAlertDeliveryPage{fail(w,403,"EMBED_ROOT_REQUIRED")}else{fail(w,403,"EMBED_ADMIN_REQUIRED")};return}
  if s.cache==nil||s.cache.client==nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  if !s.cache.Health(ctx){fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+ // The source receipt is single-use, independently of the existing iframe
+ // ticket nonce. The Redis marker outlives the receipt's entire 60s TTL.
+ if sourceGrant{
+  used,e:=s.cache.client.SetNX(ctx,s.cache.prefix+"embed-source-grant-v1:"+embedSourceGrantHash(token),"1",3*time.Minute).Result()
+  if e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
+  if !used{fail(w,401,"EMBED_SOURCE_GRANT_USED");return}
+ }
  var nonce [16]byte;if _,e=rand.Read(nonce[:]);e!=nil{fail(w,503,"EMBED_AUTH_UNAVAILABLE");return}
  now:=time.Now()
  frame:=embedClaims{Page:b.Page,BillWrite:b.BillWrite,Parent:parent,Nonce:hex.EncodeToString(nonce[:]),UserID:uid,Expires:now.Add(embedSessionTTL+embedTicketTTL).Unix()}
