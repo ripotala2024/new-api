@@ -7,6 +7,22 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
+// normalizeOpenAIChatUsage maps compatible input/output aliases onto the
+// accounting fields without overwriting the standard chat fields.
+func normalizeOpenAIChatUsage(usage *dto.Usage) {
+	if usage == nil || (usage.InputTokens == 0 && usage.OutputTokens == 0 && usage.InputTokensDetails == nil) {
+		return
+	}
+	normalized, ok := dto.NewOpenAIChatBillingUsage(usage).CanonicalUsage()
+	if !ok {
+		return
+	}
+	usage.PromptTokens = normalized.PromptTokens
+	usage.CompletionTokens = normalized.CompletionTokens
+	usage.TotalTokens = normalized.TotalTokens
+	usage.PromptTokensDetails = normalized.PromptTokensDetails
+}
+
 func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, responseBody []byte) {
 	if usage == nil {
 		return

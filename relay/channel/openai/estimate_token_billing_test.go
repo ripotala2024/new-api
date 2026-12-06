@@ -130,3 +130,56 @@ func TestOaiResponsesStreamHandler_DisableEstimateTokenBilling_NoFallbackEstimat
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.Equal(t, 0, usage.TotalTokens)
 }
+
+func TestOpenAIChatUsageAliasesPreserveNativeBillingWithoutEstimates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	if constant.StreamingTimeout <= 0 {
+		constant.StreamingTimeout = 30
+	}
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const chunk = `{"id":"chat-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[],"usage":{"input_tokens":90,"output_tokens":20,"input_tokens_details":{"cached_tokens":40}}}`
+	const emptyChunk = `{"id":"chat-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[]}`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		stream bool
+	}{
+		{"json", `{"id":"chat-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[],"usage":{"input_tokens":90,"output_tokens":20,"input_tokens_details":{"cached_tokens":40}}}`, false},
+		{"final SSE event", "data: " + chunk + "\n\ndata: [DONE]\n\n", true},
+		{"penultimate SSE event", "data: " + chunk + "\n\ndata: " + emptyChunk + "\n\ndata: [DONE]\n\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelEstimateTokenBilling, false)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatOpenAI, IsStream: tc.stream, DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: "gpt-4o", EstimateTokenBilling: common.GetPointer(false),
+				},
+			}
+			contentType := "application/json"
+			handler := OpenaiHandler
+			if tc.stream {
+				contentType = "text/event-stream"
+				handler = OaiStreamHandler
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{contentType}},
+				Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+			}
+			usage, apiErr := handler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 90, usage.PromptTokens)
+			assert.Equal(t, 20, usage.CompletionTokens)
+			assert.Equal(t, 110, usage.TotalTokens)
+			assert.Equal(t, 40, usage.PromptTokensDetails.CachedTokens)
+			assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			assert.False(t, info.UsageEstimateSuppressed)
+		})
+	}
+}

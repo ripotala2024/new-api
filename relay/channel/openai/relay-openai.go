@@ -165,6 +165,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			Usage *dto.Usage `json:"usage"`
 		}
 		err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
+		if err == nil {
+			normalizeOpenAIChatUsage(streamResp.Usage)
+		}
 		if err == nil && streamResp.Usage != nil &&
 			streamResp.Usage.PromptTokens > 0 &&
 			(streamResp.Usage.CompletionTokens > 0 || streamResp.Usage.TotalTokens > 0) {
@@ -327,6 +330,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		forceFormat = true
 	}
 
+	normalizeOpenAIChatUsage(&simpleResponse.Usage)
 	usageModified := false
 	if simpleResponse.Usage.PromptTokens == 0 && simpleResponse.Usage.InputTokens == 0 && simpleResponse.Usage.PromptTokensDetails.CachedTokens == 0 && simpleResponse.Usage.GetCacheCreationTokens() == 0 {
 		completionTokens := simpleResponse.Usage.CompletionTokens
@@ -338,7 +342,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			}
 		}
 		promptTokens := info.GetEstimatePromptTokens()
-		if disabled { promptTokens = 0 }
+		if disabled {
+			promptTokens = 0
+		}
 		// Preserve any reported completion/cache dimensions instead of replacing
 		// the entire upstream DTO with a lossy estimated one.
 		simpleResponse.Usage.PromptTokens = promptTokens
