@@ -80,6 +80,14 @@ try{
  assert.ok(await cost.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
  assert.equal(await chart.isVisible(),false)
  assert.equal(total('/queries'),queries,'returning to a fresh historical result should not repeat a query')
+ await tab('质量与性能').click()
+ const histograms=page.locator('.analytics-histogram')
+ await histograms.first().waitFor()
+ for(const width of [320,390,430]){
+  await page.setViewportSize({width,height:640})
+  const geometry=await histograms.evaluateAll(nodes=>nodes.map(el=>{const r=el.getBoundingClientRect();return {width:r.width,height:r.height,inside:[...el.querySelectorAll('.analytics-histogram-bin>span')].every(s=>{const b=s.getBoundingClientRect();return b.top>=r.top-1&&b.bottom<=r.bottom+1&&b.left>=r.left-1&&b.right<=r.right+1})}}))
+  assert.ok(geometry.every(h=>h.height>=128&&h.width<=width&&h.inside),JSON.stringify(geometry))
+ }
  await tab('模型调用趋势').click()
  await chart.waitFor()
  assert.equal(await page.getByRole('button',{name:'48小时',exact:true}).getAttribute('aria-pressed'),'true','tab should preserve traffic range')

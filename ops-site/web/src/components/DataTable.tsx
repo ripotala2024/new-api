@@ -73,7 +73,7 @@ function CardList<T>({
                   {layer.titleFromFold && <div className="mt-0.5 text-xs text-muted">{titleColumn.title}</div>}
                 </div>
               )}
-              <div className="flex shrink-0 gap-4 text-right">
+              <div className="ops-mobile-card-metrics flex shrink-0 gap-4 text-right">
                 {layer.primary.slice(1).map((column) => (
                   <div key={column.key}>
                     <div className="num font-semibold">{cellOf(column, row, index)}</div>

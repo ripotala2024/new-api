@@ -99,7 +99,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
 
   return (
     <>
-      <div className={miniapp ? 'ding-miniapp-analytics-toolbar' : 'flex flex-wrap items-center justify-between gap-2'}>
+      <div className={miniapp ? 'ding-miniapp-analytics-toolbar' : 'ops-analytics-toolbar flex flex-wrap items-center justify-between gap-2'}>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {stations.length > 0 && (
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1 text-xs">
@@ -166,7 +166,7 @@ export function AnalyticsEmbedPage({ route, active = true }: { route: Route; act
       {stationsState.loading && !stationsState.data && <Panel bodyClassName="p-5"><Skeleton rows={4} /></Panel>}
       {/* Keep the container and each keyed iframe mounted across navigation.
           Inactive entries are invisible and get an explicit sleep message. */}
-      <div hidden={!canEmbed || !active} data-testid="analytics-frame-pool" className={miniapp ? 'ding-miniapp-frame-pool' : undefined}>
+      <div hidden={!canEmbed || !active} data-testid="analytics-frame-pool" className={miniapp ? 'ding-miniapp-frame-pool' : 'ops-analytics-frame-pool'}>
         <Panel className={miniapp ? 'ding-miniapp-analytics-panel relative overflow-hidden' : 'relative min-h-[calc(100vh-9rem)] overflow-hidden'} bodyClassName={miniapp ? 'ding-miniapp-analytics-body' : 'h-[calc(100vh-9rem)] min-h-[600px]'}>
           {frameLoading && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/85 text-sm text-muted">

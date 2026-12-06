@@ -309,7 +309,7 @@ export function App() {
   return (
     <AppContext.Provider value={contextValue}>
       <FeedbackProvider>
-        <div className={cx('min-h-screen', miniapp ? 'ding-miniapp-shell' : 'lg:flex', miniapp && analyticsActive && 'ding-miniapp-analytics')}>
+        <div className={cx('min-h-screen', miniapp ? 'ding-miniapp-shell' : 'lg:flex', miniapp && analyticsActive && 'ding-miniapp-analytics', !miniapp && analyticsActive && 'ops-mobile-analytics')}>
           {!miniapp && <Sidebar
             groups={groups}
             activeId={activeItem?.id}
@@ -399,7 +399,7 @@ export function App() {
             )}
 
             {me && hasAnalytics && !loggingOut && (
-              <div hidden={!analyticsActive} className={miniapp ? 'ding-miniapp-analytics-content' : 'mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'} key={me.username+':'+me.role_name+':'+me.is_super_admin}>
+              <div hidden={!analyticsActive} className={miniapp ? 'ding-miniapp-analytics-content' : 'ops-analytics-content mx-auto w-full max-w-[1680px] min-w-0 flex-1 space-y-5 p-4 pb-20 md:p-6'} key={me.username+':'+me.role_name+':'+me.is_super_admin}>
                 {analyticsActive && activeItem && analysisItems.length > 1 && analysisItems.some(item => item.id === activeItem.id) && (
                   <Segmented<string>
                     ariaLabel="移动端分析分类"

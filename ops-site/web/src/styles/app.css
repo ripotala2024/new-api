@@ -184,3 +184,24 @@ html:has(.ops-frame iframe[data-ops-overlay-open]) {
  .ding-miniapp-analytics-toolbar{gap:3px}
  .ops-viewport-confirm>footer{margin-top:5px;padding:6px 10px}
 }
+
+/* Ordinary mobile H5 uses the same definite frame geometry as DingTalk;
+   a desktop min-height must not exceed the actual remaining viewport. */
+@media(max-width:767px){
+ .ops-mobile-analytics{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+ .ops-mobile-analytics>main{position:fixed;inset:0 0 3.5rem;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-content:not([hidden]){display:flex;flex-direction:column;flex:1 1 0;min-height:0;gap:6px;padding:8px;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-content>*{margin-block:0}
+ .ops-mobile-analytics .ops-analytics-toolbar{flex:0 0 auto;gap:5px}
+ .ops-mobile-analytics .ops-analytics-toolbar button,.ops-mobile-analytics .ops-analytics-toolbar a{font-size:11px;padding:4px 7px}
+ .ops-mobile-analytics .ops-analytics-frame-pool:not([hidden]){position:relative;flex:1 1 0;min-height:0;min-width:0}
+ .ops-mobile-analytics .ops-analytics-frame-pool>section{position:absolute;inset:0;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-frame-pool>section>div{position:absolute;inset:0;height:auto;min-height:0;overflow:hidden}
+ .ops-mobile-analytics .ops-analytics-frame-pool iframe{height:100%;min-height:0;width:100%}
+ .ops-mobile-card-metrics{max-width:55%;min-width:0;flex-shrink:1}
+ .ops-mobile-card-metrics>div{min-width:0;overflow-wrap:anywhere}
+}
+@media(max-height:320px){
+ .ding-miniapp-analytics-content:not([hidden]),.ops-mobile-analytics .ops-analytics-content:not([hidden]){overflow-y:auto}
+ .ding-miniapp-frame-pool:not([hidden]),.ops-mobile-analytics .ops-analytics-frame-pool:not([hidden]){flex:1 0 180px;min-height:180px}
+}

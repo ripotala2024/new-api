@@ -148,6 +148,15 @@ test('retain actual iframe DOM, isolate scopes, refresh data, expire and bound L
   assert.deepEqual(errors,[])
   await navigate('/analytics/embed?page=error-governance')
   await activeDocument()
+  // Regular H5 also has a viewport-sized iframe rather than desktop 600px minimum.
+  await page.setViewportSize({width:390,height:640})
+  await eventually(async()=>await page.evaluate(()=>{
+   const frame=document.querySelector('iframe[data-testid="analytics-cached-frame"][aria-hidden="false"]')
+   const bar=document.querySelector('nav[aria-label="常用入口"]')
+   if(!frame||!bar)return false
+   const f=frame.getBoundingClientRect(),b=bar.getBoundingClientRect()
+   return f.height>150&&f.bottom<=b.top+1&&f.bottom>=b.top-16&&f.width<=innerWidth
+  }))
   assert.equal(issued.at(-1).p,'error-governance')
   assert.ok(await page.getByTestId('analytics-cached-frame').count()<=4)
   await context.close()
