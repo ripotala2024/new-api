@@ -45,7 +45,7 @@ func TestOpenaiStreamHandler_DisableEstimateTokenBilling_NoFallbackEstimation(t 
 		DisableEstimateTokenBilling: true,
 		ChannelMeta: &relaycommon.ChannelMeta{
 			UpstreamModelName:    "gpt-4o",
-			EstimateTokenBilling: false,
+			EstimateTokenBilling: new(bool),
 		},
 	}
 
@@ -77,7 +77,7 @@ func TestOpenaiHandler_DisableEstimateTokenBilling_NoFallbackEstimation(t *testi
 		DisableEstimateTokenBilling: true,
 		ChannelMeta: &relaycommon.ChannelMeta{
 			UpstreamModelName:    "gpt-4o",
-			EstimateTokenBilling: false,
+			EstimateTokenBilling: new(bool),
 		},
 	}
 
@@ -118,7 +118,7 @@ func TestOaiResponsesStreamHandler_DisableEstimateTokenBilling_NoFallbackEstimat
 		DisableEstimateTokenBilling: true,
 		ChannelMeta: &relaycommon.ChannelMeta{
 			UpstreamModelName:    "gpt-4o",
-			EstimateTokenBilling: false,
+			EstimateTokenBilling: new(bool),
 		},
 	}
 	info.SetEstimatePromptTokens(0)
