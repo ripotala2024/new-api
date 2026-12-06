@@ -15,7 +15,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify pinned history and run both read-only merge previews
+      - name: Verify pinned history and preview the actual candidate against current main
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -29,6 +31,10 @@ jobs:
           git merge-base --is-ancestor "$OLD" "$SYNC"
           git merge-base --is-ancestor "$EQUIV" "$MAIN"
           test "$(git diff --name-only "$OLD" "$EQUIV")" = .env.local
+          export CANDIDATE="$(git rev-parse --verify "${PR_HEAD}^{commit}")"
+          export CURRENT_MAIN="$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          test "$CANDIDATE" = "$PR_HEAD"
+          git merge-base "$CANDIDATE" "$CURRENT_MAIN" >/dev/null
           echo "Complete history and content-equivalent baseline verified."
           python3 - <<'PY'
           import collections
@@ -41,8 +47,14 @@ jobs:
           main = "536e4a615bbadcc23035f46c43b306b4a81fd45a"
           equiv = "640e3313ee9393ef37eea7d484a0c2408f56bee6"
           results = {}
-          for name, options in (("real-ancestor", []), ("content-equivalent", ["--merge-base=" + equiv])):
-              command = ["git", "merge-tree", "--write-tree", "--messages", "-z", *options, sync, main]
+          candidate = os.environ["CANDIDATE"]
+          current_main = os.environ["CURRENT_MAIN"]
+          for name, left, right, options in (
+              ("real-ancestor", sync, main, []),
+              ("content-equivalent", sync, main, ["--merge-base=" + equiv]),
+              ("candidate-current-main", candidate, current_main, []),
+          ):
+              command = ["git", "merge-tree", "--write-tree", "--messages", "-z", *options, left, right]
               result = subprocess.run(command, capture_output=True)
               if result.returncode not in (0, 1):
                   raise RuntimeError(f"{name}: git merge-tree error {result.returncode}: {result.stderr.decode(errors='replace')}")
@@ -72,6 +84,11 @@ jobs:
                       records.append({"kind": kind, "paths": record_paths})
                   i += n + 3
               results[name] = {
+                  "left_sha": left,
+                  "right_sha": right,
+                  "merge_base": subprocess.check_output(["git", "merge-base", left, right], text=True).strip(),
+                  "right_is_ancestor": subprocess.run(["git", "merge-base", "--is-ancestor", right, left], check=False).returncode == 0,
+                  "preview_tree": tree,
                   "exit_code": result.returncode,
                   "unmerged_files": len(paths),
                   "conflict_records": sum(categories.values()),
@@ -89,6 +106,7 @@ jobs:
               summary.write("# Read-only merge preview (not resolved)\n\n")
               for name, report_data in results.items():
                   summary.write(f"## {name}\n\n")
+                  summary.write(f"- Candidate/left: `{report_data['left_sha']}`\n- Target/right: `{report_data['right_sha']}`\n- Real merge-base: `{report_data['merge_base']}`\n- Target is ancestor: {report_data['right_is_ancestor']}\n")
                   summary.write(f"- Exit: {report_data['exit_code']}\n- Unmerged files: {report_data['unmerged_files']}\n- Conflict records: {report_data['conflict_records']}\n")
                   for category, count in report_data["categories"].items():
                       summary.write(f"- {category}: {count}\n")

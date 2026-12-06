@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"sort"
 	"sync"
 	"testing"
@@ -28,9 +29,11 @@ func setupTokenTestDB(t *testing.T) {
 	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	DB = db
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, prevLogType)
+	InitCol()
 	t.Cleanup(func() {
 		DB = prevDB
 		common.SetDatabaseTypes(prevMainType, prevLogType)
+		InitCol()
 		_ = sqlDB.Close()
 	})
 }
@@ -217,4 +220,59 @@ func TestAdjustTokenQuotaRejectsStaleIdentityAndBoundOverflow(t *testing.T) {
 	require.NoError(t, DB.First(&token, 1).Error)
 	assert.Equal(t, limit, token.RemainQuota)
 	assert.Equal(t, 77, token.UsedQuota)
+}
+
+// TestAdjustTokenQuotaDatabaseMatrixReceipt exercises the real database
+// dialect selected by the isolated usage-recovery fixture. At the ceiling,
+// two competing increments must produce exactly one committed receipt.
+func TestAdjustTokenQuotaDatabaseMatrixReceipt(t *testing.T) {
+	setupUsageReconciliationDB(t, false)
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	prevUnit := common.QuotaPerUnit
+	dbType := common.DatabaseTypeSQLite
+	if os.Getenv("USAGE_RECOVERY_PG_TEST_DSN") != "" {
+		dbType = common.DatabaseTypePostgreSQL
+	} else if os.Getenv("USAGE_RECOVERY_MYSQL_TEST_DSN") != "" {
+		dbType = common.DatabaseTypeMySQL
+	}
+	common.SetDatabaseTypes(dbType, dbType)
+	InitCol()
+	common.QuotaPerUnit = 1
+	t.Cleanup(func() {
+		common.QuotaPerUnit = prevUnit
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		InitCol()
+	})
+	limit := TokenQuotaAdjustmentLimit()
+	require.Equal(t, 1_000_000_000, limit)
+	require.NoError(t, DB.Model(&Token{}).Where("id = ?", 1).Update("remain_quota", limit-1).Error)
+	type outcome struct {
+		receipt TokenQuotaAdjustResult
+		err     error
+	}
+	start := make(chan struct{})
+	out := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			receipt, err := AdjustTokenQuota(1, "token", 1)
+			out <- outcome{receipt: receipt, err: err}
+		}()
+	}
+	close(start)
+	successes := 0
+	for i := 0; i < 2; i++ {
+		result := <-out
+		if result.err == nil {
+			successes++
+			assert.Equal(t, TokenQuotaAdjustResult{Before: limit - 1, After: limit, Delta: 1}, result.receipt)
+		} else {
+			assert.Equal(t, TokenQuotaAdjustResult{}, result.receipt)
+		}
+	}
+	require.Equal(t, 1, successes)
+	var token Token
+	require.NoError(t, DB.First(&token, 1).Error)
+	assert.Equal(t, limit, token.RemainQuota)
+	assert.Equal(t, 1000, token.UsedQuota)
 }

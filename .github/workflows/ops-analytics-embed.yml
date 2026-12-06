@@ -20,4 +20,4 @@ jobs:
         with:
           go-version-file: ops-site/go.mod
           cache-dependency-path: ops-site/go.sum
-      - run: go test ./internal/shell/server -count=1
+      - run: go test ./internal/shell/server ./internal/shell/upstream ./internal/feature/tokenaggr ./internal/feature/channel -count=1
